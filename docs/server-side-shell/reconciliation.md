@@ -20,7 +20,7 @@ The repository is greenfield. It holds three files: `README.md` ("# besh / Backe
 | Module id | Responsibility | Depends on |
 | --- | --- | --- |
 | `build` | Gradle multi-module skeleton (`core`, `http`), Java 21 toolchain, CI build workflow | none |
-| `record` | The `Record` default implementation, text records, the JSON/NDJSON codec, the text-table and JSON renderers | build |
+| `record` | The JSON/NDJSON codec and the text-table and JSON renderers (the `Record` interface and its small default `OrderedRecord` ship with the public API) | build |
 | `language` | Lexer and parser with token positions, the AST, quoting and expansion syntax, record literals, comments | build |
 | `security` | Default Authorizer, Auditor and Limits behind the host interfaces | build |
 | `engine` | The command interface, annotations, registry, planner type-check, sync and virtual-thread executors, queues, cancellation, exit status, lists, variables and flow control | record, language, security |
