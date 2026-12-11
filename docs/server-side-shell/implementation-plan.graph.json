@@ -341,12 +341,12 @@
           "http/src/main/java/io/github/dimipaun/besh/http/wire/Missing.java",
           "http/src/main/java/io/github/dimipaun/besh/http/wire/EventSink.java",
           "http/src/main/java/io/github/dimipaun/besh/http/wire/ProtocolHandler.java",
-          "http/src/main/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java"
+          "http/src/test/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java"
         ]
       },
       "kind": "contract",
       "stubs": [
-        "http/src/main/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java"
+        "http/src/test/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java"
       ]
     },
     {
@@ -422,7 +422,9 @@
           "http/src/test/java/io/github/dimipaun/besh/http/demo/**",
           "http/src/test/java/io/github/dimipaun/besh/http/e2e/**",
           "docs/pending-workflows/build.yml",
-          "http/src/main/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java"
+          "http/src/test/java/io/github/dimipaun/besh/http/protocol/request/RequestFixturesTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/jdk/DisconnectTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java"
         ]
       },
       "kind": "integration"
@@ -713,6 +715,11 @@
       "task": "T22",
       "needs": "T13",
       "reason": "Render: text uses the table renderer T13 builds (behaviour)"
+    },
+    {
+      "task": "T9",
+      "needs": "T5",
+      "reason": "redirects write NDJSON with the codec (behaviour)"
     },
     {
       "task": "T8",

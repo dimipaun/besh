@@ -2,7 +2,7 @@
 
 Checked against `origin/main` at `a6d2e1e` (Initial commit) on 2026-12-10. Owner: Dimi Paun.
 
-This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** Decisions are `D1`–`D22`, findings `F1`–`F42`, unverified items `U1`–`U6`; no numbers were in use before this block.
+This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** Decisions are `D1`–`D22`, findings `F1`–`F50`, unverified items `U1`–`U6`; no numbers were in use before this block.
 
 ## What the repository already has
 
@@ -63,7 +63,7 @@ Gradle modules (published artifacts): `besh-core` (record, language, security, e
 | F14 | Gap | http | "Single HTTP endpoint" names no server stack. | D7: a framework-neutral protocol handler plus a JDK `com.sun.net.httpserver` adapter. |
 | F15 | Gap | engine | The registry default "classpath scanning" needs a library or a framework. | D17: explicit registration plus `java.util.ServiceLoader`. |
 | F16 | Open | staging | Local output redirection syntax is open. | D11: `> @./out.log` is local, and a plain `> name` is a server-side object. `File: ./x=/dev/null` discards. |
-| F17 | Open | protocol | Confirmation prompts are open. | D12: a 428 entry `{"kind":"confirm","prompt":…,"token":…}`, answered by a `Confirm: <token>` header. Resolution: the token is an HMAC over the user, the script, the `Var` and `Set` headers and an expiry, under a host-supplied key. `File` handles are left out because an upload changes them; a `confirm` item is only issued once files and variables resolve (F38). The default key is random per process, so on several nodes the host must supply one (U3). |
+| F17 | Open | protocol | Confirmation prompts are open. | D12: a 428 entry `{"kind":"confirm","prompt":…,"token":…}`, answered by a `Confirm: <token>` header. Resolution, amended in review round 2 (F44): the token is an HMAC over the user, the script, the `Var`, `Set` and `File` headers and an expiry, under a host-supplied key. A `confirm` item is only issued once files and variables resolve (F38), so the handles are already stable. The default key is random per process, so on several nodes the host must supply one (U3). |
 | F18 | Open | engine | Thread-bound host state does not follow stages onto threads. | D13: an explicit Context plus a `ContextPropagator` hook. A host transaction does not span stage threads; this is documented. |
 | F19 | Open | engine | Failure mid-pipe and dry-run are open. | D14: a failing stage cancels all stages, and side effects are not undone. No dry-run in v1. |
 | F20 | Open | protocol | Header names and name/value syntax are open. | D15: `Var: name=<json>`. `File: <path>=<handle>`, with a JSON-string path when it holds `=`, a space or non-ASCII. `Set:` takes space-separated flags. UTF-8. |
@@ -89,6 +89,14 @@ Gradle modules (published artifacts): `besh-core` (record, language, security, e
 | F40 | Gap | protocol | The edge cases of `Var` headers and of a partly denied script are unspecified. | Resolution: names match `[A-Za-z_][A-Za-z0-9_]*`. A duplicate name is a 400, and value nesting depth counts against `Limits`. Values are data and are never re-parsed as script. The blank line is mandatory even with no headers. A script with any denied command runs nothing and gets a 403 listing every denied command (F10). |
 | F41 | Gap | language | `each { … }` needs a block syntax that the lexer rule ("a brace followed by a quoted key is a record literal") does not give. | Resolution: a brace at word start followed by a quoted key is a record literal; any other brace at word start opens a block. Plan-time and run-time authorization walk into blocks and substitutions. |
 | F42 | Gap | protocol | `> @path` output has no event to deliver its download URL, and the in-memory stager's upload targets have no server. | Resolution: a `{"type":"file","name":…,"download":…}` event precedes `end`. A test-grade HTTP endpoint serves the in-memory stager's upload and download targets (T27). |
+| F43 | Gap | engine | Nothing requires the command word to be literal: `c=drop-db; $c` would escape plan-time authorization (F10) and `@Confirm` detection. `cat @$f` has the same problem. | Resolution: the command word and the path after `@` must be literal; an expansion there is a parse-time error. Dynamic dispatch is not in v1. The planner's walk into blocks and substitutions covers confirm items too. |
+| F44 | Gap | protocol | F17 as first written left `File` handles out of the confirm token, so a confirmed command could be resent with different staged content. | Resolution: the token covers the `File` headers (F17 amended). It expires after 60 s by default. Replaying an identical request inside that window is accepted, since it is the request the user confirmed; single-use tokens would need server state, against the stateless design. |
+| F45 | Gap | security | Limits bound single values but not totals. | Resolution: `Limits` also bounds `$(…)` capture and variable size, rows buffered by sort, uniq, group and tail, staged objects per user (count and bytes, with expired objects evicted), and concurrent requests (per user and in total). The defaults are conservative because T26's quick start uses them. |
+| F46 | Gap | engine | No rule says how non-string argument values (records, lists, spread elements, blocks) reach a picocli-bound command. | Resolution: arguments are JSON values. picocli binds strings: a string passes as-is, and anything else as compact JSON. `Context.rawArgs()` gives the typed values. A block arrives as an opaque `api.Block` handle, and `Context.runBlock` runs it. The AST stays internal. |
+| F47 | Gap | protocol | The staging wire (method, body, authorization) is undefined. | Resolution: upload and download URLs are capability URLs whose path holds the signed handle, which binds the user, the direction and an expiry (F39). The upload is a raw `PUT` body and the download a `GET`, with no credentials. When a script references a handle, the server checks the handle's user against the request's user. |
+| F48 | Gap | client-spec | A hostile server could send a `file` event naming any local path, such as `../../.bashrc`. | Resolution: a client writes a `file` event only to a `> @path` target the user typed literally, the mirror of the upload rule. C1 states it, and T24 enforces it. |
+| F49 | Gap | language | Newline as a command separator is never named, and `>>` has no meaning. | Resolution: a newline separates commands like `;`, which multi-line scripts and `if`/`for` across lines need. `>>` (append) is not in v1; the spec's v1 list names only output and input redirection. |
+| F50 | Gap | security | An unknown command (an error) and a denied one (a 403) answer differently, telling a caller that hidden commands exist, against the spec's "one filter everywhere". | Resolution: unknown and denied commands get the same 403 "not available: <name>". Plan-time authorization (403) is decided before any 428, so a denied script never gets upload targets. |
 
 ## Decisions
 
@@ -97,7 +105,7 @@ All answers were given on 2026-12-10 by Dimi Paun.
 | # | Question | Recommendation | Answer |
 | --- | --- | --- | --- |
 | D1 | Who owns the spec? | Dimi Paun | **Dimi Paun.** The repository's author. |
-| D2 | The capability map | Approve the 12 modules | **Approved.** Amended by D19: `client` became `client-spec`. |
+| D2 | The capability map | Approve the 13 module ids | **Approved.** Amended by D19: `client` became `client-spec`. |
 | D3 | How far the plan goes | v1 + release; how, MCP and second-round features as follow-ons | **v1 + release.** Ship sooner, and plan the rest against what v1 teaches. |
 | D4 | Migrating the host app (F1) | Out of scope; ship `BaseCommand` and a note | **Out of scope.** That code lives in another repository. |
 | D5 | Java baseline (F12) | 21 | **21.** For virtual threads, records and sealed types in the AST. |
@@ -116,7 +124,7 @@ All answers were given on 2026-12-10 by Dimi Paun.
 | D18 | Maven coordinates | `io.github.dimipaun`, `besh-*` | **`io.github.dimipaun`**, with artifacts `besh-core` and `besh-http` and packages `io.github.dimipaun.besh.*`. |
 | D19 | Client distribution | Runnable jar + launcher | **Not the recommendation.** No shipped client. Instead, a versioned client protocol spec, fixtures the server tests replay, and one unpublished example client. The owner proposed it; it follows the spec's own rule that clients may be in any language. |
 | D20 | Who renders the table (F23) | The server, on request | **The server renders on `Render: text`.** Raw records stay the default. |
-| D21 | Example client language | Node, one file | **Node, one file**, Node 20+ standard library only. |
+| D21 | Example client language | Node, one file | **Node, one file**, standard library only. **Amended after review:** the version moves from Node 20+ to Node 22+, because Node 20 reached end of life in April 2026 and `node --test <directory>` fails on Node 21+. The intent is kept; confirm in O4. |
 | D22 | What built-ins may reach (F35); asked after review round 1 | Staged objects only | **Staged objects only.** Server files are reached through host commands the host chooses to allow. |
 
 ### Answers to the spec's own open questions
@@ -144,6 +152,7 @@ None. D19 departs from the recommendation but conflicts with no other answer. It
 - O1. The confirmation key on multiple nodes (F17, U3). The host must supply it, and the embedding guide (T26) says so.
 - O2. Follow-on slices with no tasks (D3): `how`, the MCP adapter, the second-round bash features (subshells, functions, here documents, stderr redirect, default-value expansion, `case`, globbing over objects), Servlet and Spring adapters, a GCS/S3 FileStager, native client binaries, and dry-run (D14).
 - O3. The spec's "survey existing libraries (picocli, JLine, Spring Shell and similar) before committing" step. It is the owner's call before the first release, and not agent work.
+- O4. Confirm the amended D21 (Node 22+ instead of Node 20+).
 
 ## UNVERIFIED
 
