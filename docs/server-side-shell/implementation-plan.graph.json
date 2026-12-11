@@ -1,0 +1,764 @@
+{
+  "schema_version": 3,
+  "plan": "docs/server-side-shell/implementation-plan.md",
+  "stream": null,
+  "nodes": [
+    {
+      "id": "T1",
+      "title": "Gradle multi-module skeleton, Java 21, dependency catalog",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "settings.gradle.kts",
+          "build.gradle.kts",
+          "gradle.properties",
+          "gradle/**",
+          "gradlew",
+          "gradlew.bat",
+          "core/build.gradle.kts",
+          "http/build.gradle.kts",
+          "core/src/test/java/io/github/dimipaun/besh/BuildSmokeTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T2",
+      "title": "CI build workflow (pending file, owner copies)",
+      "run": null,
+      "version": null,
+      "size": 0.5,
+      "tier": "trivial",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "docs/pending-workflows/build.yml"
+        ]
+      }
+    },
+    {
+      "id": "T3",
+      "title": "Public API: command, record and host interfaces",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/api/**",
+          "core/src/main/java/io/github/dimipaun/besh/spi/**",
+          "docs/api.md"
+        ]
+      }
+    },
+    {
+      "id": "T4",
+      "title": "AST, tokens, positions, Parser interface",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/lang/ast/**",
+          "core/src/main/java/io/github/dimipaun/besh/lang/Token.java",
+          "core/src/main/java/io/github/dimipaun/besh/lang/Position.java",
+          "core/src/main/java/io/github/dimipaun/besh/lang/Parser.java",
+          "core/src/main/java/io/github/dimipaun/besh/lang/ParseException.java"
+        ]
+      }
+    },
+    {
+      "id": "T5",
+      "title": "Record default implementation and JSON/NDJSON codec",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/record/**",
+          "core/src/test/java/io/github/dimipaun/besh/record/**",
+          "core/src/main/resources/META-INF/services/io.github.dimipaun.besh.api.RecordFactory"
+        ]
+      }
+    },
+    {
+      "id": "T6",
+      "title": "Lexer with positions, quoting, literals, comments",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/lang/lex/**",
+          "core/src/test/java/io/github/dimipaun/besh/lang/lex/**"
+        ]
+      }
+    },
+    {
+      "id": "T7",
+      "title": "Parser: pipelines, lists, redirects, flow control, literals",
+      "run": null,
+      "version": null,
+      "size": 3,
+      "tier": "large",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/lang/parse/**",
+          "core/src/test/java/io/github/dimipaun/besh/lang/parse/**"
+        ]
+      }
+    },
+    {
+      "id": "T8",
+      "title": "Executors, bounded pipes, cancellation, exit status, pipefail",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/engine/exec/**",
+          "core/src/test/java/io/github/dimipaun/besh/engine/exec/**"
+        ]
+      }
+    },
+    {
+      "id": "T9",
+      "title": "Interpreter: variables, expansion, substitution, if/for/while, lists",
+      "run": null,
+      "version": null,
+      "size": 3,
+      "tier": "large",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/engine/interp/**",
+          "core/src/test/java/io/github/dimipaun/besh/engine/interp/**"
+        ]
+      }
+    },
+    {
+      "id": "T10",
+      "title": "Planner: kind check, plan-time authorization, converter hints",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/engine/plan/**",
+          "core/src/test/java/io/github/dimipaun/besh/engine/plan/**"
+        ]
+      }
+    },
+    {
+      "id": "T11",
+      "title": "Registry, picocli adapter, optional BaseCommand",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/engine/registry/**",
+          "core/src/test/java/io/github/dimipaun/besh/engine/registry/**"
+        ]
+      }
+    },
+    {
+      "id": "T12",
+      "title": "Security defaults: authorizers, auditor, limits",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/security/**",
+          "core/src/test/java/io/github/dimipaun/besh/security/**"
+        ]
+      }
+    },
+    {
+      "id": "T13",
+      "title": "Renderers: text table, JSON",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/render/**",
+          "core/src/test/java/io/github/dimipaun/besh/render/**"
+        ]
+      }
+    },
+    {
+      "id": "T14",
+      "title": "Filter expression language with $var resolution",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/expr/**",
+          "core/src/test/java/io/github/dimipaun/besh/expr/**"
+        ]
+      }
+    },
+    {
+      "id": "T15",
+      "title": "Toolbox: echo, cat, t2r, r2t, split, describe",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/toolbox/convert/**",
+          "core/src/test/java/io/github/dimipaun/besh/toolbox/convert/**"
+        ]
+      }
+    },
+    {
+      "id": "T16",
+      "title": "Toolbox: select, get, sort, uniq, head, tail, count, group",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/toolbox/filter/**",
+          "core/src/test/java/io/github/dimipaun/besh/toolbox/filter/**"
+        ]
+      }
+    },
+    {
+      "id": "T17",
+      "title": "Toolbox: grep/where, test, each",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/toolbox/logic/**",
+          "core/src/test/java/io/github/dimipaun/besh/toolbox/logic/**"
+        ]
+      }
+    },
+    {
+      "id": "T18",
+      "title": "Staging: in-memory FileStager, handle validation",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/staging/**",
+          "core/src/test/java/io/github/dimipaun/besh/staging/**"
+        ]
+      }
+    },
+    {
+      "id": "T19",
+      "title": "Completion engine",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/complete/**",
+          "core/src/test/java/io/github/dimipaun/besh/complete/**"
+        ]
+      }
+    },
+    {
+      "id": "T20",
+      "title": "Shell facade: wire the core, spec examples end to end",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/Shell.java",
+          "core/src/main/java/io/github/dimipaun/besh/ShellBuilder.java",
+          "core/src/test/java/io/github/dimipaun/besh/e2e/**"
+        ]
+      }
+    },
+    {
+      "id": "C1",
+      "title": "C-wire: client protocol spec, fixtures, wire types, ShellService stub",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "docs/protocol.md",
+          "docs/protocol/fixtures/01-run.txt",
+          "docs/protocol/fixtures/02-missing-file.txt",
+          "docs/protocol/fixtures/03-missing-var.txt",
+          "docs/protocol/fixtures/04-confirm.txt",
+          "docs/protocol/fixtures/05-syntax-error.txt",
+          "docs/protocol/fixtures/06-render-text.txt",
+          "docs/protocol/fixtures/07-complete.txt",
+          "docs/protocol/fixtures/08-cancel.txt",
+          "http/src/main/java/io/github/dimipaun/besh/http/wire/ScriptRequest.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/wire/Event.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/wire/Missing.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/wire/EventSink.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/wire/ProtocolHandler.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java"
+        ]
+      },
+      "kind": "contract",
+      "stubs": [
+        "http/src/main/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java"
+      ]
+    },
+    {
+      "id": "T21",
+      "title": "Protocol request side: headers, 428 resolve, confirm tokens, 400s",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "http/src/main/java/io/github/dimipaun/besh/http/protocol/request/**",
+          "http/src/test/java/io/github/dimipaun/besh/http/protocol/request/**"
+        ]
+      }
+    },
+    {
+      "id": "T22",
+      "title": "Protocol response side: NDJSON writer, ping, end line, Render: text",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "http/src/main/java/io/github/dimipaun/besh/http/protocol/response/**",
+          "http/src/test/java/io/github/dimipaun/besh/http/protocol/response/**"
+        ]
+      }
+    },
+    {
+      "id": "T23",
+      "title": "JDK HttpServer transport adapter",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "http/src/main/java/io/github/dimipaun/besh/http/jdk/**",
+          "http/src/test/java/io/github/dimipaun/besh/http/jdk/**"
+        ]
+      }
+    },
+    {
+      "id": "T24",
+      "title": "Node example client",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "examples/node/**"
+        ]
+      }
+    },
+    {
+      "id": "I1",
+      "title": "I-wire: real core behind protocol and transport, fixture replay, Node client end to end",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "http/src/main/java/io/github/dimipaun/besh/http/Besh.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/demo/**",
+          "http/src/test/java/io/github/dimipaun/besh/http/e2e/**",
+          "docs/pending-workflows/build.yml",
+          "http/src/main/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java"
+        ]
+      },
+      "kind": "integration"
+    },
+    {
+      "id": "T25",
+      "title": "Maven Central publishing config and release workflow",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/build.gradle.kts",
+          "http/build.gradle.kts",
+          "gradle/libs.versions.toml",
+          "gradle.properties",
+          "docs/pending-workflows/release.yml",
+          "RELEASING.md"
+        ]
+      }
+    },
+    {
+      "id": "T26",
+      "title": "README and embedding guide",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "README.md",
+          "docs/embedding.md"
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "task": "T2",
+      "needs": "T1",
+      "reason": "the workflow runs the Gradle build T1 creates"
+    },
+    {
+      "task": "T3",
+      "needs": "T1",
+      "reason": "the API compiles in the core module T1 creates"
+    },
+    {
+      "task": "T4",
+      "needs": "T1",
+      "reason": "the AST compiles in the core module T1 creates"
+    },
+    {
+      "task": "T25",
+      "needs": "T1",
+      "reason": "publishing config extends the build files T1 creates"
+    },
+    {
+      "task": "T5",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T7",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T8",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T9",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T10",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T11",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T12",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T13",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T14",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T15",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T16",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T17",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T18",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T19",
+      "needs": "T3",
+      "reason": "built against the public API interfaces, a deliverable rather than a stub"
+    },
+    {
+      "task": "T6",
+      "needs": "T4",
+      "reason": "produces or walks the AST and token types T4 declares"
+    },
+    {
+      "task": "T7",
+      "needs": "T4",
+      "reason": "produces or walks the AST and token types T4 declares"
+    },
+    {
+      "task": "T9",
+      "needs": "T4",
+      "reason": "produces or walks the AST and token types T4 declares"
+    },
+    {
+      "task": "T10",
+      "needs": "T4",
+      "reason": "produces or walks the AST and token types T4 declares"
+    },
+    {
+      "task": "T7",
+      "needs": "T6",
+      "reason": "the parser consumes the lexer's token stream (behaviour)"
+    },
+    {
+      "task": "T19",
+      "needs": "T6",
+      "reason": "completion lexes the partial line up to the cursor (behaviour)"
+    },
+    {
+      "task": "T20",
+      "needs": "T5",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T7",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T8",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T9",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T10",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T11",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T12",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T13",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T14",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T15",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T16",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T17",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T18",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "T20",
+      "needs": "T19",
+      "reason": "the facade wires every core part and runs the spec's examples through them"
+    },
+    {
+      "task": "C1",
+      "needs": "T3",
+      "reason": "the ShellService stub implements the public ShellService interface"
+    },
+    {
+      "task": "T21",
+      "needs": "C1",
+      "reason": "built against the protocol document, fixtures and wire types C1 settles"
+    },
+    {
+      "task": "T22",
+      "needs": "C1",
+      "reason": "built against the protocol document, fixtures and wire types C1 settles"
+    },
+    {
+      "task": "T23",
+      "needs": "C1",
+      "reason": "built against the protocol document, fixtures and wire types C1 settles"
+    },
+    {
+      "task": "T24",
+      "needs": "C1",
+      "reason": "built against the protocol document, fixtures and wire types C1 settles"
+    },
+    {
+      "task": "T21",
+      "needs": "T3",
+      "reason": "calls the public ShellService interface"
+    },
+    {
+      "task": "T22",
+      "needs": "T5",
+      "reason": "writes records with the codec T5 builds (behaviour)"
+    },
+    {
+      "task": "I1",
+      "needs": "T20",
+      "reason": "the integration runs the real core behind the real protocol and transport"
+    },
+    {
+      "task": "I1",
+      "needs": "T21",
+      "reason": "the integration runs the real core behind the real protocol and transport"
+    },
+    {
+      "task": "I1",
+      "needs": "T22",
+      "reason": "the integration runs the real core behind the real protocol and transport"
+    },
+    {
+      "task": "I1",
+      "needs": "T23",
+      "reason": "the integration runs the real core behind the real protocol and transport"
+    },
+    {
+      "task": "I1",
+      "needs": "T24",
+      "reason": "the integration runs the real core behind the real protocol and transport"
+    },
+    {
+      "task": "I1",
+      "needs": "T2",
+      "reason": "adds a Node step to the pending build workflow T2 writes"
+    },
+    {
+      "task": "T26",
+      "needs": "I1",
+      "reason": "the guide documents the API as wired and tested"
+    }
+  ],
+  "decoupling": [
+    {
+      "contract": "C1",
+      "was": {
+        "task": "T21",
+        "needs": "T20"
+      },
+      "integration": "I1",
+      "reason": "the protocol handler needs the ShellService interface and a stand-in, not the wired core"
+    },
+    {
+      "contract": "C1",
+      "was": {
+        "task": "T22",
+        "needs": "T21"
+      },
+      "integration": "I1",
+      "reason": "the response writer implements the EventSink interface; it needs no request parsing"
+    },
+    {
+      "contract": "C1",
+      "was": {
+        "task": "T23",
+        "needs": "T21"
+      },
+      "integration": "I1",
+      "reason": "the transport adapter needs the ProtocolHandler signature only"
+    },
+    {
+      "contract": "C1",
+      "was": {
+        "task": "T24",
+        "needs": "T23"
+      },
+      "integration": "I1",
+      "reason": "the example client is written from the protocol document and fixtures, not a running server"
+    }
+  ],
+  "contract_changes": []
+}
