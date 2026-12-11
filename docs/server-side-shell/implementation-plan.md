@@ -4,12 +4,12 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 
 ## Status
 
-**Nothing is implemented, and no task is approved.** Each task, contract and integration below needs the owner's explicit go before a run starts. The answers that shaped it: D3 (v1 + release only), D4 (no host migration), D5 Java 21, D6 Jackson, D7 neutral handler + JDK server, D16 startup rigor, D17 explicit + ServiceLoader registry, D18 `io.github.dimipaun`, D19 no shipped client (client spec + fixtures + example), D20 server-side `Render: text`, D21 Node example client.
+**Nothing is implemented, and no task is approved.** Each task, contract and integration below needs the owner's explicit go before a run starts. The answers that shaped it: D3 (v1 + release only), D4 (no host migration), D5 Java 21, D6 Jackson, D7 neutral handler + JDK server, D16 startup rigor, D17 explicit + ServiceLoader registry, D18 `io.github.dimipaun`, D19 no shipped client (client spec + fixtures + example), D20 server-side `Render: text`, D21 Node example client, D22 built-ins reach staged objects only.
 
 ## Conventions every part follows
 
 - **Layout.** Gradle Kotlin DSL with a version catalog (`gradle/libs.versions.toml`) and a Java 21 toolchain. Two modules: `core` (artifact `besh-core`) and `http` (artifact `besh-http`, depends on `core`). Packages are `io.github.dimipaun.besh.<area>`. Tests use JUnit 5 and live in the same module's `src/test/java`, mirroring the package.
-- **Dependencies.** T1 declares every library v1 needs: picocli, Jackson databind, JUnit 5, and AssertJ for tests. No later task adds one. A new dependency is an *ask-first* change, raised to the owner and never added by a run.
+- **Dependencies.** T1 declares every library v1 needs: picocli, Jackson databind, JUnit 5, and AssertJ for tests. No later task adds one, except T25's publishing plugin. A new dependency is an *ask-first* change, raised to the owner and never added by a run.
 - **Public API.** `api` and `spi` (T3) are the versioned public API (spec, "Design Rules for Interfaces"). Everything else is internal. Only T3, and a later task named for it, changes those packages.
 - **Commands.** `./gradlew build` runs everything. Each task names its own targeted `./gradlew :<module>:test --tests '<pattern>'` command. The Node example runs with `node --test examples/node/`.
 - **Boundaries.**
@@ -33,6 +33,11 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 | Request limits fail closed (F25) | T12 defaults, T21 tests |
 | Variables never grant authority (F11) | T21, I1 |
 | The wire protocol cannot drift from the server | I1 `FixtureReplayTest` |
+| Built-ins reach only staged objects; `cat /etc/passwd` is refused (D22) | T15, T9 |
+| Cross-origin requests cannot run commands (F36) | T21 `CsrfTest` |
+| Handles bind user, direction and expiry (F39) | T18 `HandleValidationTest` |
+| Execution time, output bytes and regex time are bounded (F25) | T8, T22, T14/T15/T17 |
+| Authorization walks into `each` blocks and substitutions (F41) | T9, T10 |
 
 ## Slices
 
@@ -42,18 +47,18 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 | S2 Public API | The interfaces embedders code against | T3, T4 |
 | S3 Core parts | Each core part, tested alone against the API | T5–T19 |
 | S4 Core wired | An embeddable in-process shell running the spec's v1 examples | T20 |
-| S5 Wire | The HTTP protocol, its client spec, the transport and an example client | C1, T21–T24, I1 |
+| S5 Wire | The HTTP protocol, its client spec, the transport, a test staging endpoint and an example client | C1, T21–T24, T27, I1 |
 | S6 Release and docs | Maven Central publishing, the README and the embedding guide | T25, T26 |
 
 ## Tasks
 
 ### T1: Gradle multi-module skeleton
-- Acceptance: `./gradlew build` succeeds on Java 21 with modules `core` and `http`, the version catalog declares picocli, Jackson, JUnit 5 and AssertJ, and `BuildSmokeTest` runs.
-- Files: `settings.gradle.kts` (new), `build.gradle.kts` (new), `gradle.properties` (new), `gradle/libs.versions.toml` (new), `gradle/wrapper/*` (new), `gradlew`, `gradlew.bat` (new), `core/build.gradle.kts` (new), `http/build.gradle.kts` (new), `core/src/test/java/io/github/dimipaun/besh/BuildSmokeTest.java` (new).
+- Acceptance: `./gradlew build` succeeds on a Java 21 toolchain with modules `core` and `http`, the version catalog declares picocli, Jackson, JUnit 5 and AssertJ, and `BuildSmokeTest` runs. `.gitignore` keeps `gradle/wrapper/gradle-wrapper.jar` (`!gradle/wrapper/gradle-wrapper.jar`) and ignores `build/` and `.gradle/` (F34).
+- Files: `.gitignore`, `settings.gradle.kts` (new), `build.gradle.kts` (new), `gradle.properties` (new), `gradle/libs.versions.toml` (new), `gradle/wrapper/*` (new), `gradlew`, `gradlew.bat` (new), `core/build.gradle.kts` (new), `http/build.gradle.kts` (new), `core/src/test/java/io/github/dimipaun/besh/BuildSmokeTest.java` (new).
 - Interfaces: produces the build every task compiles in.
 - Tests: `BuildSmokeTest`.
-- Command: `./gradlew build`
-- Red step: `BuildSmokeTest` asserts `Runtime.version().feature() >= 21` and fails until the toolchain is set.
+- Command: `./gradlew build && ! git check-ignore -q gradle/wrapper/gradle-wrapper.jar`
+- Red step: none; this is scaffolding. The command above is the check, and its second half fails against the inherited `.gitignore`.
 - Depends on: none.
 - Commit: `build: Gradle multi-module skeleton on Java 21`
 - Reviewer tier: standard.
@@ -71,18 +76,18 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Owner-run: after merge, the owner types `mkdir -p .github/workflows && git mv docs/pending-workflows/build.yml .github/workflows/build.yml`, then commits and pushes.
 
 ### T3: Public API interfaces
-- Acceptance: the `api` and `spi` packages compile and hold, with Javadoc on every public type: `Record` (ordered field map, `isText()`, `line()`, factory `Record.of`/`Record.text` backed by a `RecordFactory` found through ServiceLoader), `ShellCommand.run(Input, Output, Context)`, `Input` (records or lines), `Output` (`emit`, `print`, `err`), `Context` (user, variables, cancellation, `expressions()`), `@Accepts`/`@Emits` with `InputKind`/`OutputKind` = `NONE`, `TEXT`, `RECORDS`, `ANY` (F28), `CommandRegistry` and `CommandProvider` (D17), `ExpressionEngine` (D8), `Executor`, `ShellService` (prepare → missing items; run → event sink) and `Completer`, plus SPI `Authenticator`, `Authorizer` (plan-time `mayRun(user, command)` and run-time `mayRun(user, command, args)`, F10), `Auditor` (request and command entries, D10), `Limits` (F25), `ContextPropagator` (D13), `FileStager` (mint upload, validate handle, open, mint download; F9) and `Renderer`. `docs/api.md` states what each interface guarantees.
-- Files: `core/src/main/java/io/github/dimipaun/besh/api/**` (new), `core/src/main/java/io/github/dimipaun/besh/spi/**` (new), `docs/api.md` (new).
-- Interfaces: produces the public API. Declarations only; no logic beyond defaults on interfaces.
-- Tests: none beyond compilation; consumers test against it.
-- Command: `./gradlew :core:compileJava`
-- Red step: none; this is a declarations-only task. Its correctness is checked when T5–T20 compile against it.
+- Acceptance: the `api` and `spi` packages compile and hold, with Javadoc on every public type: `Record` (ordered field map, `isText()`, `line()`) with its small default `OrderedRecord` (immutable, ordered, with equality) behind the static factories `Record.of`/`Record.text`, so every task can build records without waiting on T5, `ShellCommand.run(Input, Output, Context)`, `Input` (records or lines), `Output` (`emit`, `print`, `err`), `Context` (user, variables, cancellation, `expressions()`, and `runBlock(block, bindings, output)` for `each`, F41), `@Confirm(prompt)` (F38), `@Accepts`/`@Emits` with `InputKind`/`OutputKind` = `NONE`, `TEXT`, `RECORDS`, `ANY` (F28), `CommandRegistry` (exposing per command its name, options with descriptions and declared values, and kinds, for T10 and T19) and `CommandProvider` (D17), `ExpressionEngine` (D8), `Executor`, `ShellService` (prepare → missing items; run → a core `ResultSink` of records, errors, file downloads and the end) and `Completer`, plus SPI `Authenticator`, `Authorizer` (plan-time `mayRun(user, command)` and run-time `mayRun(user, command, args)`, F10), `Auditor` (request and command entries, D10), `Limits` (F25, including execution time, output bytes, nesting depth and regex input length), `ContextPropagator` (D13), `FileStager` (mint upload, validate handle, open, mint download, each taking the user and the direction, with handles carrying an expiry; F9, F39) and `Renderer`. `docs/api.md` states what each interface guarantees.
+- Files: `core/src/main/java/io/github/dimipaun/besh/api/**` (new), `core/src/main/java/io/github/dimipaun/besh/spi/**` (new), `core/src/test/java/io/github/dimipaun/besh/api/**` (new), `docs/api.md` (new).
+- Interfaces: produces the public API. Declarations, plus `OrderedRecord`.
+- Tests: `OrderedRecordTest` (order, immutability, equality, text flag).
+- Command: `./gradlew :core:test --tests 'io.github.dimipaun.besh.api.*'`
+- Red step: `OrderedRecordTest.keepsInsertionOrder` fails first.
 - Depends on: T1, because it compiles in `core`.
 - Commit: `feat(api): public command, record and host interfaces`
-- Reviewer tier: standard. Note: this task writes about 23 small declaration files. The five-file guideline is about logic, and every file here is an interface of a few lines.
+- Reviewer tier: standard. Note: this task writes about 25 small declaration files. The five-file guideline is about logic, and every file here is an interface of a few lines.
 
 ### T4: AST, tokens and the Parser interface
-- Acceptance: `lang.ast` holds a sealed `Node` hierarchy as Java records (Script, List with `;`/`&&`/`||`, Pipeline, Command, Word with parts: literal, single-quoted, double-quoted, `$var`/`$var.field`/`${…}`, `$(…)`, spread `...`, record and list literals, `@path`; Redirect in/out with local flag (D11); Assignment; If; For; While; Comment-free). Every node carries a `Position` (offset, line, column). `Token`, `Parser.parse(String) → Script` and `ParseException(position, message)` exist.
+- Acceptance: `lang.ast` holds a sealed `Node` hierarchy as Java records (Script, List with `;`/`&&`/`||`, Pipeline, Command, Word with parts: literal, single-quoted, double-quoted, `$var`/`$var.field`/`${…}`, `$(…)`, spread `...`, record and list literals, `@path`; Redirect in/out with local flag (D11); Assignment; If; For; While; Block for `each`, F41). Every node carries a `Position` (offset, 1-based line and column, F37). `Token`, `Parser.parse(String) → Script` and `ParseException(position, message)` exist.
 - Files: `core/src/main/java/io/github/dimipaun/besh/lang/ast/**` (new), `.../lang/Token.java`, `.../lang/Position.java`, `.../lang/Parser.java`, `.../lang/ParseException.java` (new).
 - Interfaces: produces the AST that T6, T7, T9 and T10 use.
 - Tests: none beyond compilation.
@@ -92,55 +97,55 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Commit: `feat(lang): AST, tokens and parser interface`
 - Reviewer tier: standard.
 
-### T5: Record implementation and JSON codec
-- Acceptance: `OrderedRecord` keeps field order, is immutable, and implements equality. A text record is `{line: …}` flagged as text. `RecordJson` reads and writes records as compact JSON and NDJSON with Jackson, and round-trips nested objects, arrays, numbers (no float drift for integers), unicode and null. It is registered as the `RecordFactory` provider.
-- Files: `core/src/main/java/io/github/dimipaun/besh/record/**` (new), `core/src/test/java/io/github/dimipaun/besh/record/**` (new), `core/src/main/resources/META-INF/services/io.github.dimipaun.besh.api.RecordFactory` (new).
-- Interfaces: consumes T3's `Record`; produces the default record and codec.
-- Tests: `OrderedRecordTest`, `RecordJsonTest`.
+### T5: JSON and NDJSON codec
+- Acceptance: `RecordJson` reads and writes records as compact JSON and NDJSON with Jackson, and round-trips nested objects, arrays, numbers (no float drift for integers), unicode and null. A text record renders as its compact JSON `{"line":…}` between commands.
+- Files: `core/src/main/java/io/github/dimipaun/besh/record/**` (new), `core/src/test/java/io/github/dimipaun/besh/record/**` (new).
+- Interfaces: consumes T3's `Record`; produces the codec.
+- Tests: `RecordJsonTest`.
 - Command: `./gradlew :core:test --tests 'io.github.dimipaun.besh.record.*'`
 - Red step: `RecordJsonTest.roundTripsNestedRecordInOrder` fails while there is no codec.
-- Depends on: T3, because it implements `Record`.
-- Commit: `feat(record): ordered record and NDJSON codec`
+- Depends on: T3, for `Record`.
+- Commit: `feat(record): JSON and NDJSON codec`
 - Reviewer tier: standard.
 
 ### T6: Lexer
-- Acceptance: the lexer emits tokens with positions for words, the operators `| ; && || > < >>`, single and double quotes (backslash escapes only in double quotes), `$name`, `$name.field`, `${…}`, `$(…)` with nesting, `...`, `@path`, record literals (a brace at word start followed by a quoted key, spec "Lexer rule"), list literals and comments (`#` only at a word start, never inside quotes or literals). An unterminated quote or literal gives a `ParseException` with its column.
+- Acceptance: the lexer emits tokens with positions for words, the operators `| ; && || > < >>`, single and double quotes (backslash escapes only in double quotes), `$name`, `$name.field`, `${…}`, `$(…)` with nesting, `...`, `@path`, record literals (a brace at word start followed by a quoted key, spec "Lexer rule"), list literals, block braces (any other brace at word start, F41) and comments (`#` only at a word start, never inside quotes or literals). An unterminated quote or literal gives a `ParseException` with its column. Nesting of literals and substitutions is bounded by `Limits` (F25).
 - Files: `core/src/main/java/io/github/dimipaun/besh/lang/lex/**` (new), `core/src/test/java/io/github/dimipaun/besh/lang/lex/**` (new).
-- Interfaces: consumes T4's `Token` and `Position`; produces `Lexer`.
+- Interfaces: consumes T4's `Token` and `Position`, and T3's `Limits`; produces `Lexer`.
 - Tests: `LexerTest`, `LexerCommentTest`, `LexerLiteralTest`.
 - Command: `./gradlew :core:test --tests 'io.github.dimipaun.besh.lang.lex.*'`
 - Red step: `LexerCommentTest.hashInsideQuotesIsLiteral` fails first.
-- Depends on: T4, for the token types.
+- Depends on: T4, for the token types; T3, for `Limits`.
 - Commit: `feat(lang): lexer with positions, quotes, literals and comments`
 - Reviewer tier: standard.
 
 ### T7: Parser
-- Acceptance: the parser builds T4's AST for every v1 construct (spec, "First version"): pipes, lists, assignment, command substitution, redirection (`> @path` is local, plain `> name` is a server object), `if`/`then`/`elif`/`else`/`fi`, `for x in …; do …; done`, `while …; do …; done`, record and list literals with interpolated `$var` and `$(…)`, and spread. Each spec example in "Record Literals: Syntax Examples" parses. `echo {"name": "alice", "age": }` fails with "expected value after ':'" at column 28. A bare scalar pipeline source is a parse-time error saying pipe elements must be records. Here documents, subshells, functions and `case` are rejected with "not supported in v1" (F6).
+- Acceptance: the parser builds T4's AST for every v1 construct (spec, "First version"): pipes, lists, assignment, command substitution, redirection (`> @path` is local, plain `> name` is a server object), `if`/`then`/`elif`/`else`/`fi`, `for x in …; do …; done`, `while …; do …; done`, record and list literals with interpolated `$var` and `$(…)`, spread, and `each { … }` blocks (F41). Each spec example in "Record Literals: Syntax Examples" parses. `echo {"name": "alice", "age": }` fails with "expected value after ':'" at the `}`, 1-based column 31 (F37). Bash array syntax (`a[0]=…`, `${a[@]}`) is rejected (F5). A bare scalar pipeline source is a parse-time error saying pipe elements must be records. Here documents, subshells, functions and `case` are rejected with "not supported in v1" (F6).
 - Files: `core/src/main/java/io/github/dimipaun/besh/lang/parse/**` (new), `core/src/test/java/io/github/dimipaun/besh/lang/parse/**` (new).
 - Interfaces: consumes T6's `Lexer` and T4's AST; implements `Parser`.
 - Tests: `ParserTest`, `ParserErrorTest`, `SpecLiteralExamplesTest`.
 - Command: `./gradlew :core:test --tests 'io.github.dimipaun.besh.lang.parse.*'`
-- Red step: `ParserErrorTest.missingValueReportsColumn28` fails first.
-- Depends on: T4 (AST), and T6, because the parser consumes the lexer's behaviour.
+- Red step: `ParserErrorTest.missingValueReportsColumn31` fails first.
+- Depends on: T4 (AST); T3 (`Limits`); and T6, because the parser consumes the lexer's behaviour.
 - Commit: `feat(lang): recursive-descent parser for the v1 grammar`
 - Reviewer tier: standard.
 
 ### T8: Executors, pipes and cancellation
-- Acceptance: `SyncExecutor` runs stages on the caller's thread by direct push. `VirtualThreadExecutor` runs one virtual thread per stage, joined by `BoundedPipe` (default capacity 64), and wraps each stage's `Runnable` with the `ContextPropagator` (D13). `emit` returns false once downstream finishes, and the producer stops (`head -n 1` over an endless source ends). A failing stage cancels every other stage (D14). The pipeline status is the last stage's; with `pipefail` it is the first non-zero status (F26). Errors go to a separate channel, kept in order with output. Cancellation through `Context` interrupts all stages and unwinds the queues.
+- Acceptance: `SyncExecutor` runs stages on the caller's thread by direct push. `VirtualThreadExecutor` runs one virtual thread per stage, joined by `BoundedPipe` (default capacity 64), and wraps each stage's `Runnable` with the `ContextPropagator` (D13). `emit` returns false once downstream finishes, and the producer stops (`head -n 1` over an endless source ends). A failing stage cancels every other stage (D14). The pipeline status is the last stage's; with `pipefail` it is the first non-zero status (F26). Errors go to a separate channel, kept in order with output. Cancellation through `Context` interrupts all stages and unwinds the queues. When the `Limits` execution time passes, the pipeline is cancelled with status 124 and an error. The lines view of `Input` renders a structured record as one compact JSON line with T5's codec (the automatic records-to-text fallback).
 - Files: `core/src/main/java/io/github/dimipaun/besh/engine/exec/**` (new), `core/src/test/java/io/github/dimipaun/besh/engine/exec/**` (new).
 - Interfaces: consumes T3's `Executor`, `ShellCommand`, `Input`, `Output`, `Context`, `Limits` and `ContextPropagator`; implements `Executor`.
-- Tests: `SyncExecutorTest`, `VirtualThreadExecutorTest`, `EarlyTerminationTest`, `PipefailTest`, `CancellationTest`, using test-local fake commands and records.
+- Tests: `SyncExecutorTest`, `VirtualThreadExecutorTest`, `EarlyTerminationTest`, `PipefailTest`, `CancellationTest`, `TimeLimitTest`, `TextFallbackTest`, using test-local fake commands.
 - Command: `./gradlew :core:test --tests 'io.github.dimipaun.besh.engine.exec.*'`
 - Red step: `EarlyTerminationTest.endlessProducerStopsAfterHead` times out first.
-- Depends on: T3, for the interfaces.
+- Depends on: T3, for the interfaces; T5, because the text fallback uses the codec.
 - Commit: `feat(engine): sync and virtual-thread executors with back-pressure`
 - Reviewer tier: standard.
 
 ### T9: Interpreter
-- Acceptance: the interpreter evaluates a T4 AST through T3's `Executor`. Variables hold any JSON value (D9), with `$name.field` access. No implicit word splitting; `...` spreads a list into arguments. `$(cmd)` yields a string for exactly one text record and otherwise a list of records. `;`, `&&` and `||` follow exit status, and `$?` holds the last status. `if` and `while` test a pipeline's status. `for` iterates a list value or a substitution's records. `errexit` and `nounset` are honoured. Loop iterations are bounded by `Limits`. `@path` and redirects are resolved through `FileStager`. Run-time authorization calls `Authorizer.mayRun(user, command, resolvedArgs)` before each command (F10), and each command is audited (D10).
+- Acceptance: the interpreter evaluates a T4 AST through T3's `Executor`. Variables hold any JSON value (D9), with `$name.field` access. No implicit word splitting; `...` spreads a list into arguments. `$(cmd)` yields a string for exactly one text record and otherwise a list of records. `;`, `&&` and `||` follow exit status, and `$?` holds the last status. `if` and `while` test a pipeline's status. `for` iterates a list value or a substitution's records. `errexit` and `nounset` are honoured. Loop iterations are bounded by `Limits`. `@path` and redirects are resolved through `FileStager` only: `> name` writes a user-scoped staged object, never a server file (D22). String values from `Var` headers are data and are never re-parsed as script (F40). Run-time authorization, including commands inside `each` blocks and substitutions, calls `Authorizer.mayRun(user, command, resolvedArgs)` before each command (F10), and each command is audited (D10).
 - Files: `core/src/main/java/io/github/dimipaun/besh/engine/interp/**` (new), `core/src/test/java/io/github/dimipaun/besh/engine/interp/**` (new).
 - Interfaces: consumes T3 (Executor, FileStager, Authorizer, Auditor, Limits) and T4 (AST); produces `Interpreter`.
-- Tests: `ExpansionTest`, `ControlFlowTest`, `SubstitutionTest`, `ErrexitNounsetTest`, `RuntimeAuthorizationTest`, against hand-built ASTs and fake executors.
+- Tests: `ExpansionTest`, `ControlFlowTest`, `SubstitutionTest`, `ErrexitNounsetTest`, `RuntimeAuthorizationTest`, `VarNeverReparsedTest`, against hand-built ASTs and fake executors.
 - Command: `./gradlew :core:test --tests 'io.github.dimipaun.besh.engine.interp.*'`
 - Red step: `ExpansionTest.variableNeverSplits` fails first.
 - Depends on: T3 (interfaces), T4 (AST).
@@ -148,10 +153,10 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Reviewer tier: standard.
 
 ### T10: Planner
-- Acceptance: before anything runs, the planner rejects a pipeline whose kinds do not fit (for example, piping into a `NONE` command). The error points at the pipe's position and suggests the converter to insert (`t2r` or `r2t`). Records-to-text is accepted as the automatic compact-JSON fallback (spec, "Default rendering"). Every command in the script is checked with plan-time `Authorizer.mayRun(user, command)`, so a denied script runs nothing (F10). Unknown commands are errors with positions. Pipeline depth is checked against `Limits`.
+- Acceptance: before anything runs, the planner rejects a pipeline whose kinds do not fit (for example, piping into a `NONE` command). The error points at the pipe's position and suggests the converter to insert (`t2r` or `r2t`). Records-to-text is accepted as the automatic compact-JSON fallback (spec, "Default rendering"). Every command in the script, including those inside `each` blocks and substitutions, is checked with plan-time `Authorizer.mayRun(user, command)`. A script with any denied command runs nothing, and the error lists every denied command (F10, F40). Each `@Confirm` command yields a `confirm` item once no file or variable is missing (F38). Unknown commands are errors with positions. Pipeline depth is checked against `Limits`.
 - Files: `core/src/main/java/io/github/dimipaun/besh/engine/plan/**` (new), `core/src/test/java/io/github/dimipaun/besh/engine/plan/**` (new).
 - Interfaces: consumes T3 (CommandRegistry, Authorizer, Limits, kinds) and T4 (AST); produces `Planner`.
-- Tests: `KindCheckTest`, `PlanTimeAuthorizationTest`, `ConverterHintTest`.
+- Tests: `KindCheckTest`, `PlanTimeAuthorizationTest`, `ConverterHintTest`, `ConfirmItemTest`.
 - Command: `./gradlew :core:test --tests 'io.github.dimipaun.besh.engine.plan.*'`
 - Red step: `KindCheckTest.pipingIntoNoInputCommandIsRejected` fails first.
 - Depends on: T3, T4.
@@ -192,7 +197,7 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Reviewer tier: standard.
 
 ### T14: Filter expression language
-- Acceptance: `SimpleExpressionEngine` parses and evaluates field names, `==`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`, parentheses, `contains` and `matches`, and string, number, boolean and null literals. `$name` and `$name.field` resolve from the context's variables (D8), so values are never spliced into expression text. `status == "active" and age > 30` works. Errors carry the position within the expression.
+- Acceptance: `SimpleExpressionEngine` parses and evaluates field names, `==`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`, parentheses, `contains` and `matches`, and string, number, boolean and null literals. `$name` and `$name.field` resolve from the context's variables (D8), so values are never spliced into expression text. `status == "active" and age > 30` works. Errors carry the position within the expression. `matches` runs over a deadline-checked character sequence (F25).
 - Files: `core/src/main/java/io/github/dimipaun/besh/expr/**` (new), `core/src/test/java/io/github/dimipaun/besh/expr/**` (new).
 - Interfaces: implements T3's `ExpressionEngine`.
 - Tests: `ExpressionTest`, `ExpressionVariableTest`, `ExpressionErrorTest`.
@@ -203,10 +208,10 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Reviewer tier: standard.
 
 ### T15: Toolbox: sources and converters
-- Acceptance: `echo` turns a string into a text record, a record literal into a record, and a list literal into one record per element. `cat` emits a file's or staged object's lines as text. `t2r` splits on whitespace into `f1…` by default, with options for CSV, JSON, a delimiter, a pattern, field names or a header line. `r2t` produces compact JSON by default, with options for CSV, JSON or a template. `split` chops a string on whitespace or a delimiter. `describe` emits each distinct field set with its types. Each command declares `@Accepts`/`@Emits` (F7, F29).
+- Acceptance: `echo` turns a string into a text record, a record literal into a record, and a list literal into one record per element. `cat` emits a staged object's lines as text, and refuses a server path (`cat /etc/passwd` fails, D22). `t2r` splits on whitespace into `f1…` by default, with options for CSV, JSON, a delimiter, a pattern, field names or a header line. `r2t` produces compact JSON by default, with options for CSV, JSON or a template. `split` chops a string on whitespace or a delimiter. `describe` emits each distinct field set with its types. `t2r --pattern` uses a deadline-checked character sequence. Each command declares `@Accepts`/`@Emits` (F7, F29).
 - Files: `core/src/main/java/io/github/dimipaun/besh/toolbox/convert/**` (new), `core/src/test/java/io/github/dimipaun/besh/toolbox/convert/**` (new).
-- Interfaces: consumes T3; produces `ShellCommand`s and a `CommandProvider` for them.
-- Tests: one test class per command.
+- Interfaces: consumes T3; produces `ShellCommand`s and `ConvertCommands.all()`, which T20 registers explicitly (no ServiceLoader file).
+- Tests: one test class per command, including `CatTest.serverPathRefused`.
 - Command: `./gradlew :core:test --tests 'io.github.dimipaun.besh.toolbox.convert.*'`
 - Red step: `T2rTest.csvHeaderNamesFields` fails first.
 - Depends on: T3.
@@ -216,7 +221,7 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 ### T16: Toolbox: record filters
 - Acceptance: `select` picks and renames fields. `get` reaches nested values by a dotted path. `sort`, `uniq`, `head`, `tail` and `count` take a field name on records and work on text otherwise (spec, "Naming Principle"). `group` counts or sums by a field. `head` stops its upstream through `emit` returning false.
 - Files: `core/src/main/java/io/github/dimipaun/besh/toolbox/filter/**` (new), `core/src/test/java/io/github/dimipaun/besh/toolbox/filter/**` (new).
-- Interfaces: consumes T3; produces commands and a `CommandProvider`.
+- Interfaces: consumes T3; produces commands and `FilterCommands.all()`, which T20 registers explicitly.
 - Tests: one test class per command.
 - Command: `./gradlew :core:test --tests 'io.github.dimipaun.besh.toolbox.filter.*'`
 - Red step: `SortTest.sortsRecordsByField` fails first.
@@ -225,9 +230,9 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Reviewer tier: standard.
 
 ### T17: Toolbox: grep, test, each
-- Acceptance: `grep PATTERN` matches each record's compact-JSON rendering. `grep --where EXPR` (alias `where`) evaluates through `Context.expressions()`. The status is 0 if anything matched and 1 otherwise, and `-q` suppresses output. `test EXPR` reports through its status alone. `each { … }` runs a block once per record with it bound to `$it` (or a named variable) via a `Context` callback, and the block's output continues down the pipe.
+- Acceptance: `grep PATTERN` matches each record's compact-JSON rendering, over a deadline-checked character sequence. `grep --where EXPR` (alias `where`) evaluates through `Context.expressions()`. The status is 0 if anything matched and 1 otherwise, and `-q` suppresses output. `test EXPR` reports through its status alone. `each { … }` runs a block once per record with it bound to `$it` (or a named variable) via `Context.runBlock`, and the block's output continues down the pipe.
 - Files: `core/src/main/java/io/github/dimipaun/besh/toolbox/logic/**` (new), `core/src/test/java/io/github/dimipaun/besh/toolbox/logic/**` (new).
-- Interfaces: consumes T3 (`ExpressionEngine`, `Context`); produces commands and a `CommandProvider`.
+- Interfaces: consumes T3 (`ExpressionEngine`, `Context`); produces commands and `LogicCommands.all()`, which T20 registers explicitly.
 - Tests: `GrepTest`, `TestCommandTest`, `EachTest`, with a fake expression engine.
 - Command: `./gradlew :core:test --tests 'io.github.dimipaun.besh.toolbox.logic.*'`
 - Red step: `GrepTest.noMatchExitsOne` fails first.
@@ -236,7 +241,7 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Reviewer tier: standard.
 
 ### T18: Staging
-- Acceptance: `InMemoryFileStager` mints an upload target per missing file, issues opaque handles signed with an HMAC under a per-instance key, validates a handle before resolving it, and refuses any other URL or handle (F9). It treats `/dev/null` as a discard sink, opens staged objects as streams, and mints download targets for `> @path` output (D11). Object size is bounded by `Limits`. It is documented as test-only.
+- Acceptance: `InMemoryFileStager` mints an upload target per missing file, issues opaque handles signed with an HMAC under a per-instance key and bound to the user, the direction and an expiry, validates a handle before resolving it, and refuses any other URL, a foreign user's handle, a wrong-direction handle or an expired one (F9, F39). Plain `> name` objects are namespaced per user (D22). It treats `/dev/null` as a discard sink, opens staged objects as streams, and mints download targets for `> @path` output (D11). Object size is bounded by `Limits`. It is documented as test-only.
 - Files: `core/src/main/java/io/github/dimipaun/besh/staging/**` (new), `core/src/test/java/io/github/dimipaun/besh/staging/**` (new).
 - Interfaces: implements T3's `FileStager`.
 - Tests: `InMemoryFileStagerTest`, `HandleValidationTest`.
@@ -258,9 +263,9 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Reviewer tier: standard.
 
 ### T20: Shell facade and core end to end
-- Acceptance: `Shell.builder()` assembles registry, executor (sync by default), security, stager, limits and renderers, and implements `ShellService`. `prepare` parses, plans and returns missing files, variables (under `nounset`) and confirmations, executing nothing. `run` executes and reports events. Every v1 example in `spec.md` runs as a test, including the protocol section's script with an in-memory staged CSV, `for u in $(list-users)`, `...$ids` and `grep --where 'role == $owner.role'`. A denied command runs nothing, and the audit holds a request entry plus command entries.
+- Acceptance: `Shell.builder()` assembles registry, executor (sync by default), security, stager, limits and renderers, and implements `ShellService`. `prepare` parses, plans and returns missing files, variables (under `nounset`) and confirmations, executing nothing. `run` executes and reports events. It registers the built-ins from `ConvertCommands.all()`, `FilterCommands.all()` and `LogicCommands.all()`. Every v1 example in `spec.md` runs as a test, with host commands such as `list-users` and `audit-log`, and a stand-in for `$(date)`, registered by the test (F29). This includes the protocol section's script with an in-memory staged CSV, `for u in $(list-users)`, `...$ids` and `grep --where 'role == $owner.role'`. A denied command runs nothing, and the audit holds a request entry plus command entries.
 - Files: `core/src/main/java/io/github/dimipaun/besh/Shell.java` (new), `.../ShellBuilder.java` (new), `core/src/test/java/io/github/dimipaun/besh/e2e/**` (new).
-- Interfaces: consumes T5, T7–T19; implements `ShellService` and `Completer` delegation.
+- Interfaces: consumes T5, T7–T19; implements `ShellService` (reporting to T3's `ResultSink`) and `Completer` delegation.
 - Tests: `SpecExamplesTest`, `DenyByDefaultE2ETest`, `AuditE2ETest`.
 - Command: `./gradlew :core:test --tests 'io.github.dimipaun.besh.e2e.*'`
 - Red step: `SpecExamplesTest.protocolSectionExample` fails first.
@@ -270,15 +275,15 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 
 ### C1: C-wire, the client protocol contract
 - Acceptance: `docs/protocol.md` (client spec v0.1) defines:
-  - the request: `POST`, a header block, a blank line, the script as typed;
-  - the headers: `Var: name=<json>`, `File: <path or JSON string>=<handle>`, `Set: errexit nounset pipefail`, `Confirm: <token>`, `Render: text`, `Complete: <offset>`, all UTF-8 (D15, D20, F24);
-  - status codes: 200 started, 400 with a position, 401/403, and 428 with `missing[]` kinds `file` (with `upload`), `variable` and `confirm` (with `prompt` and `token`) (D12);
-  - the NDJSON events: `out`, `err`, `candidate`, `ping` and `end` (with `status` and all script-level `vars`, F27); clients ignore unknown types (F21); a response without `end` was cut off;
+  - the request: `POST` with `Content-Type: application/x-besh`, a header block, a mandatory blank line (even with no headers), the script as typed; a request with an `Origin` header is refused unless the host allow-lists it (F36, F40);
+  - the headers: `Var: name=<json>`, `File: <path or JSON string>=<handle>`, `Set: errexit nounset pipefail`, `Confirm: <token>`, `Render: text`, `Complete: <offset>`, all UTF-8 (D15, D20, F24); `Var` names match `[A-Za-z_][A-Za-z0-9_]*`, a duplicate name is a 400, and values are never re-parsed as script (F40);
+  - status codes: 200 started, 400 with a position, 401, 403 listing every denied command when any is denied (F40), and 428 with `missing[]` kinds `file` (with `upload`), `variable` and `confirm` (with `prompt` and `token`), where a `confirm` item appears only once no file or variable is missing (D12, F38);
+  - the NDJSON events: `out`, `err`, `file` (a `> @path` result with its download URL, F42), `candidate`, `ping` and `end` (with `status` and all script-level `vars`, F27); clients ignore unknown types (F21); a response without `end` was cut off;
   - cancellation by disconnect;
   - the fixture format.
 
-  Eight fixtures cover the cases listed in the files below. The wire types `ScriptRequest`, `Event`, `Missing`, `EventSink` and `ProtocolHandler` (a neutral signature: method, headers, body stream, response status and stream) compile. `ShellServiceStub` returns canned prepare and run results matching the fixtures.
-- Files: `docs/protocol.md` (new); `docs/protocol/fixtures/01-run.txt`, `02-missing-file.txt`, `03-missing-var.txt`, `04-confirm.txt`, `05-syntax-error.txt`, `06-render-text.txt`, `07-complete.txt`, `08-cancel.txt` (new); `http/src/main/java/io/github/dimipaun/besh/http/wire/ScriptRequest.java`, `Event.java`, `Missing.java`, `EventSink.java`, `ProtocolHandler.java` (new); stub `http/src/main/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java` (new).
+  Nine fixtures cover the cases listed in the files below. The wire types `ScriptRequest`, `Event`, `Missing`, `EventSink` and `ProtocolHandler` (a neutral signature: method, headers, body stream, response status and stream) compile. `ShellServiceStub` returns canned prepare and run results matching the fixtures.
+- Files: `docs/protocol.md` (new); `docs/protocol/fixtures/01-run.txt`, `02-missing-file.txt`, `03-missing-var.txt`, `04-confirm.txt`, `05-syntax-error.txt`, `06-render-text.txt`, `07-complete.txt`, `08-cancel.txt`, `09-download.txt` (new); `http/src/main/java/io/github/dimipaun/besh/http/wire/ScriptRequest.java`, `Event.java`, `Missing.java`, `EventSink.java`, `ProtocolHandler.java` (new); stub `http/src/main/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java` (new).
 - Interfaces: produces what T21–T24 build against. It consumes T3's `ShellService` for the stub only.
 - Tests: `./gradlew :http:compileJava`; a reviewer reads each fixture against `docs/protocol.md`.
 - Command: `./gradlew :http:compileJava`
@@ -288,10 +293,10 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Reviewer tier: opus. It is a wire format, so it gets an independent review (`fugaro review --pr N`) before T21–T24 are launched against it.
 
 ### T21: Protocol request side
-- Acceptance: `DefaultProtocolHandler` parses headers per D15, including JSON-string file names. Malformed headers, oversize bodies and too many headers are 400s with reasons (F25). It calls `ShellService.prepare`. Missing items become 428 with upload targets from the stager, and `File` handles are validated (F9). Confirm tokens are HMACs over the user, script, headers and expiry under a host-supplied key, random per process by default (F17). The Authenticator reads only transport credentials (F11): an unauthenticated request is a 401, and an authenticated one whose every command is denied is a 403. Fixtures 02–05 pass against `ShellServiceStub`.
+- Acceptance: `DefaultProtocolHandler` parses headers per D15, including JSON-string file names. Malformed headers, oversize bodies and too many headers are 400s with reasons (F25). It calls `ShellService.prepare`. Missing items become 428 with upload targets from the stager, and `File` handles are validated (F9). Confirm tokens are HMACs over the user, script, headers and expiry under a host-supplied key, random per process by default (F17). The Authenticator reads only transport credentials (F11): an unauthenticated request is a 401, and an authenticated one whose every command is denied is a 403. `Complete:` requests are routed to the `Completer` path of `ShellService`. The `Content-Type` and `Origin` rules hold (F36), and so do the `Var` rules (F40). Fixtures 02–05 and 07 pass against `ShellServiceStub`.
 - Files: `http/src/main/java/io/github/dimipaun/besh/http/protocol/request/**` (new), `http/src/test/java/io/github/dimipaun/besh/http/protocol/request/**` (new).
 - Interfaces: consumes C1 (wire types, fixtures, stub) and T3 (`ShellService`, `Authenticator`, `FileStager`); implements `ProtocolHandler`.
-- Tests: `HeaderParserTest`, `ResolveTest`, `ConfirmTokenTest`, `RequestFixturesTest`.
+- Tests: `HeaderParserTest`, `ResolveTest`, `ConfirmTokenTest`, `CsrfTest`, `VarRulesTest`, `CompletionRoutingTest`, `RequestFixturesTest`.
 - Command: `./gradlew :http:test --tests 'io.github.dimipaun.besh.http.protocol.request.*'`
 - Red step: `HeaderParserTest.fileNameWithEqualsAsJsonString` fails first.
 - Depends on: C1, for the contract; T3, for `ShellService`.
@@ -299,13 +304,13 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Reviewer tier: opus with a mandatory independent review (authentication and the SSRF guard on the wire).
 
 ### T22: Protocol response side
-- Acceptance: `NdjsonEventWriter` implements `EventSink`. It writes one JSON object per line, flushes after each line (or every 50 ms under load), sends `{"type":"ping"}` after 5 s of silence, and writes `end` exactly once with status and vars. A failed write signals cancellation. `Render: text` passes records through T13's table renderer at the end of the pipeline, buffered up to the `Limits` row cap, and falls back to JSON lines with an `err` notice beyond it (D20). Fixtures 01 and 06 pass.
+- Acceptance: `NdjsonEventWriter` implements `EventSink`. It writes one JSON object per line, flushes after each line (or every 50 ms under load), sends `{"type":"ping"}` after 5 s of silence, and writes `end` exactly once with status and vars. A failed write signals cancellation. `Render: text` passes records through T13's table renderer at the end of the pipeline, buffered up to the `Limits` row cap, and falls back to JSON lines with an `err` notice beyond it (D20). It writes `file` events for `> @path` downloads (F42). Total output bytes, including the end line's vars, are bounded by `Limits` (F25, F27). Fixtures 01, 06 and 09 pass.
 - Files: `http/src/main/java/io/github/dimipaun/besh/http/protocol/response/**` (new), `http/src/test/java/io/github/dimipaun/besh/http/protocol/response/**` (new).
-- Interfaces: consumes C1 (`EventSink`, `Event`) and T5 (codec).
-- Tests: `NdjsonEventWriterTest`, `PingTest`, `RenderTextTest`, `ResponseFixturesTest`.
+- Interfaces: consumes C1 (`EventSink`, `Event`), T5 (codec) and T13 (table renderer).
+- Tests: `NdjsonEventWriterTest`, `PingTest`, `RenderTextTest`, `OutputLimitTest`, `ResponseFixturesTest`.
 - Command: `./gradlew :http:test --tests 'io.github.dimipaun.besh.http.protocol.response.*'`
 - Red step: `NdjsonEventWriterTest.endLineWrittenExactlyOnce` fails first.
-- Depends on: C1 (contract), and T5 for codec behaviour.
+- Depends on: C1 (contract); T5 for codec behaviour; T13 for the table renderer.
 - Commit: `feat(protocol): NDJSON event stream, pings and server-side rendering`
 - Reviewer tier: standard.
 
@@ -321,7 +326,7 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Reviewer tier: standard.
 
 ### T24: Node example client
-- Acceptance: `examples/node/besh.mjs` uses only the Node 20+ standard library (D21). It reads lines with `readline`, posts with `fetch` and the headers from `docs/protocol.md`, and streams NDJSON (printing `out` and `err`, ignoring unknown types, reporting a missing `end` as cut off). On 428 it uploads literally-typed `@` paths and reposts, asking the user about `confirm` items. It carries `vars` between commands and sends `Render: text` by default. `besh.test.mjs` replays every fixture against an in-test fake server. The README says it is an example and unpublished.
+- Acceptance: `examples/node/besh.mjs` uses only the Node 20+ standard library (D21). It reads lines with `readline`, posts with `fetch` and the headers from `docs/protocol.md`, and streams NDJSON (printing `out` and `err`, ignoring unknown types, reporting a missing `end` as cut off). On 428 it uploads (HTTP `PUT`) only `@` paths typed literally, then reposts. It writes `file` events to their local path, asking the user about `confirm` items. It carries `vars` between commands and sends `Render: text` by default. `besh.test.mjs` replays every fixture against an in-test fake server, or runs the same cases against a real server when `BESH_URL` is set. The README says it is an example and unpublished.
 - Files: `examples/node/besh.mjs`, `examples/node/besh.test.mjs`, `examples/node/README.md` (new).
 - Interfaces: consumes C1 (document and fixtures).
 - Tests: `besh.test.mjs`.
@@ -331,14 +336,25 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Commit: `docs(examples): Node example client for the Besh protocol`
 - Reviewer tier: standard.
 
+### T27: Test staging endpoint
+- Acceptance: `InMemoryStagingEndpoint` serves the in-memory stager's targets over HTTP: `PUT` stores an upload, `GET` serves a download, and both validate the handle (user, direction, expiry). It mounts on the JDK `HttpServer` beside the script endpoint, and is documented as test-grade. A production stager hands out cloud URLs instead.
+- Files: `http/src/main/java/io/github/dimipaun/besh/http/staging/**` (new), `http/src/test/java/io/github/dimipaun/besh/http/staging/**` (new).
+- Interfaces: consumes T18's `InMemoryFileStager` and T3's `FileStager`.
+- Tests: `InMemoryStagingEndpointTest`, which covers a round trip and refuses a foreign handle.
+- Command: `./gradlew :http:test --tests 'io.github.dimipaun.besh.http.staging.*'`
+- Red step: `InMemoryStagingEndpointTest.putThenResolve` fails first.
+- Depends on: T18, because it serves that stager's behaviour.
+- Commit: `feat(http): test-grade endpoint for the in-memory stager`
+- Reviewer tier: opus with a mandatory independent review (handle validation on the wire).
+
 ### I1: I-wire integration
-- Acceptance: `ShellServiceStub` is deleted. `Besh.http(shell)` wires T20's `Shell` behind T21's handler, T22's writer and T23's transport. A demo host in the test sources registers the fixture commands. `FixtureReplayTest` replays all eight fixtures against the real server, so the server cannot drift from the spec. `CancelOnDisconnectTest` proves a dropped connection stops a running pipeline (U4). `NodeClientE2ETest` runs `node --test examples/node/` against the real server when Node is present. `docs/pending-workflows/build.yml` gains a Node 20 setup step.
+- Acceptance: `ShellServiceStub` is deleted. `Besh.http(shell)` wires T20's `Shell` behind T21's handler, T22's writer (adapting T3's `ResultSink` to C1's `EventSink`), T23's transport and T27's staging endpoint. A demo host in the test sources registers the fixture commands. `FixtureReplayTest` replays all nine fixtures against the real server, so the server cannot drift from the spec. `CancelOnDisconnectTest` proves a dropped connection stops a running pipeline (U4). `NodeClientE2ETest` runs `node --test examples/node/` with `BESH_URL` pointing at the real server, including the 428 upload and the download. It skips only outside CI; with `CI=true` and no Node it fails. `docs/pending-workflows/build.yml` gains a Node 20 setup step.
 - Files: `http/src/main/java/io/github/dimipaun/besh/http/Besh.java` (new), `http/src/test/java/io/github/dimipaun/besh/http/demo/**` (new), `http/src/test/java/io/github/dimipaun/besh/http/e2e/**` (new), `docs/pending-workflows/build.yml`; deletes `http/src/main/java/io/github/dimipaun/besh/http/stub/ShellServiceStub.java`.
-- Interfaces: consumes T20, T21, T22, T23, T24 and C1.
+- Interfaces: consumes T20, T21, T22, T23, T24, T27 and C1.
 - Tests: `FixtureReplayTest`, `CancelOnDisconnectTest`, `NodeClientE2ETest`.
 - Command: `./gradlew :http:test --tests 'io.github.dimipaun.besh.http.e2e.*'`
 - Red step: `FixtureReplayTest` fails while the stub is still wired.
-- Depends on: T20, T21, T22, T23, T24 (both sides of every broken edge), and T2, since it edits that workflow file.
+- Depends on: T20, T21, T22, T23, T24 (both sides of every broken edge); T27, for the uploads; and T2, since it edits that workflow file.
 - Commit: `feat(http): wire the core behind the protocol; fixture replay end to end`
 - Reviewer tier: opus with a mandatory independent review (CI file, authentication wiring).
 - Owner-run: if T2's workflow is already copied, the owner copies the updated file the same way.
@@ -348,7 +364,7 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Files: `core/build.gradle.kts`, `http/build.gradle.kts`, `gradle/libs.versions.toml`, `gradle.properties`, `docs/pending-workflows/release.yml` (new), `RELEASING.md` (new).
 - Interfaces: consumes T1's build.
 - Tests: `./gradlew publishToMavenLocal` and a check that both POMs hold the license and SCM; `actionlint` on the workflow.
-- Command: `./gradlew publishToMavenLocal && actionlint docs/pending-workflows/release.yml`
+- Command: `./gradlew publishToMavenLocal && grep -q Apache-2.0 core/build/publications/maven/pom-default.xml && grep -q '<scm>' http/build/publications/maven/pom-default.xml && actionlint docs/pending-workflows/release.yml`
 - Red step: `publishToMavenLocal` lacks the task until the plugin is applied.
 - Depends on: T1.
 - Commit: `build: Maven Central publishing and release workflow`
@@ -361,12 +377,12 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
   5. To release: `git tag v0.1.0 && git push origin v0.1.0`.
 
 ### T26: README and embedding guide
-- Acceptance: `README.md` gives the pitch, a five-minute embed example (register a command, allow it, start `Besh.http`), and links to `docs/protocol.md`, `docs/api.md` and the Node example. `docs/embedding.md` covers the host interfaces, the deny-by-default authorizer, audit, limits, the ContextPropagator and the transaction caveat (D13), the confirmation key on several nodes (O1), proxy buffering (U5), and migrating an existing picocli REPL through `BaseCommand` (D4). Every code block in both files compiles as a test or is copied from one.
-- Files: `README.md`, `docs/embedding.md` (new).
+- Acceptance: `README.md` gives the pitch, a five-minute embed example (register a command, allow it, start `Besh.http`), and links to `docs/protocol.md`, `docs/api.md` and the Node example. `docs/embedding.md` covers the host interfaces, the deny-by-default authorizer, audit, limits, the ContextPropagator and the transaction caveat (D13), the confirmation key on several nodes (O1), proxy buffering (U5), and migrating an existing picocli REPL through `BaseCommand` (D4). Every Java code block in both files is copied from `DocSnippetsTest`, which compiles and runs them.
+- Files: `README.md`, `docs/embedding.md` (new), `http/src/test/java/io/github/dimipaun/besh/http/docs/DocSnippetsTest.java` (new).
 - Interfaces: consumes I1's wired API.
-- Tests: the snippets come from `SpecExamplesTest` and the demo host; a reviewer checks them.
-- Command: `./gradlew build`
-- Red step: none; documentation.
+- Tests: `DocSnippetsTest`.
+- Command: `./gradlew :http:test --tests 'io.github.dimipaun.besh.http.docs.*'`
+- Red step: `DocSnippetsTest.readmeQuickStart` fails until the snippet exists.
 - Depends on: I1, because it documents the API as wired.
 - Commit: `docs: README and embedding guide`
 - Reviewer tier: standard.
@@ -379,15 +395,15 @@ Levels, as `fugaro plan graph` reports them (tasks in one level can run at once)
 | --- | --- |
 | 0 | T1 |
 | 1 | T2, T3, T4, T25 |
-| 2 | T5, T6, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, C1 |
-| 3 | T7, T19, T21, T22, T23, T24 |
+| 2 | T5, T6, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, C1 |
+| 3 | T7, T8, T19, T21, T22, T23, T24, T27 |
 | 4 | T20 |
 | 5 | I1 |
 | 6 | T26 |
 
-**Critical path** (as the read reports it, 7 tasks): T1 → T4 → T6 → T19 → T20 → I1 → T26. By weight, the heavier path runs through the parser: T1 → T4 → T6 → T7 → T20 → I1 → T26, weight 12. That is the sequential spine. The lexer must exist before the parser, and the facade wires behaviour, so both edges are real.
+**Critical path** (as the read reports it, 7 tasks): T1 → T3 → T5 → T8 → T20 → I1 → T26. By weight, the heaviest path runs through the parser: T1 → T4 → T6 → T7 → T20 → I1 → T26, weight 12. The lexer must exist before the parser, and the facade wires behaviour, so both edges are real.
 
-**Why the core needs no contract.** Every core part (T5–T19) depends only on the public API (T3) and the AST (T4). Those are deliverables, the versioned public API the spec asks for, and not scaffolding. Each part tests against hand-built ASTs and test-local fakes, and only the facade (T20) needs their behaviour. The wire is the one seam where consumers would otherwise wait on behaviour: the server, the transport and the client.
+**Why the core needs no contract.** Every core part (T5–T19) depends on the public API (T3) and the AST (T4), plus the few behaviour edges listed below. Those are deliverables, the versioned public API the spec asks for, and not scaffolding. Each part tests against hand-built ASTs and test-local fakes, and only the facade (T20) needs their behaviour. The wire is the one seam where consumers would otherwise wait on behaviour: the server, the transport and the client.
 
 ### Edges broken and kept
 
@@ -398,19 +414,22 @@ Broken by **C1 (C-wire)**, re-joined by **I1**:
 - T24 → T23: the example client is written from the protocol document and fixtures, not a running server.
 
 Kept, with the reason:
-- Every task → T1: it compiles in the build.
+- T2, T3, T4, T25 → T1: they compile in, or extend, the build; every other task reaches T1 through T3 or T4.
 - T5–T19 → T3: built against the public API, which is a deliverable and not a stub.
 - T6, T7, T9, T10 → T4: they produce or walk the AST.
 - T7 → T6: the parser consumes the lexer's behaviour. A token contract would add two tasks and save less than the lexer's own size.
 - T19 → T6: completion lexes the partial line.
-- T22 → T5: it writes records with the real codec.
+- T22 → T5 and T22 → T13: it writes records with the real codec, and `Render: text` uses the real table renderer.
+- T8 → T5: the records-to-text fallback uses the codec.
+- T27 → T18: it serves the in-memory stager's targets.
+- I1 → T27: the Node client's uploads go through it.
 - C1 → T3: the stub implements `ShellService`. T3 is a small, early declarations task, and the read reports the break as a gain.
 - T20 → T5, T7–T19: the facade wires their behaviour.
 - I1 → T2: it edits the workflow file T2 writes.
 - T26 → I1: it documents the wired API.
 - T25 → T1: it extends the build files.
 
-**The gain**, as the read reports it: the critical path goes from 9 tasks / weight 15 before the pass to 7 tasks / weight 12 after it, with 4 edges broken, 40 kept and 2 tasks added (C1, I1). `improves: true`.
+**The gain**, as the read reports it: the critical path goes from 9 tasks / weight 15 before the pass to 7 tasks / weight 12 after it, with 4 edges broken, 44 kept and 2 tasks added (C1, I1). `improves: true`.
 
 **Contract changes anticipated.** R-wire would amend `docs/protocol.md`, the fixtures or the wire types when the request side (T21) finds a missing 428 kind or header. It would reach T22, T23 and T24, and any of them already launched gets a follow-up run on its pull request that names `docs/protocol.md` by path. None is planned work.
 
@@ -425,6 +444,8 @@ No level holds two writers of one file.
 | `http/.../http/stub/ShellServiceStub.java` | C1 (2) creates, I1 (5) deletes |
 | `core/.../api/**`, `core/.../spi/**` | T3 (1) only |
 | `docs/protocol.md`, `docs/protocol/fixtures/*` | C1 (2) only; changes via R-wire |
+| `.gitignore` | T1 (0) only |
+| Built-in registration | No ServiceLoader file: T15–T17 each expose an `all()` list in their own package, and T20 registers them |
 
 ## The estimate
 
@@ -444,8 +465,10 @@ No checks are reserved; the repository had no check numbering before this plan. 
 - A Java client with JLine, and a client distribution (D19). Replaced by C1's client spec, I1's fixture replay and T24's example.
 - Contracts between core parts. Not needed, because they share only the public API (above).
 - A token contract between lexer and parser. Less gain than its cost.
-- Host-application migration (D4), `how` and MCP (D3), second-round bash features (F6), dry-run (D14) and a GCS FileStager (O2): follow-on slices with no tasks here.
+- Host-application migration (D4), `how` and MCP (D3), second-round bash features (F6), dry-run (D14), Servlet and Spring adapters, a GCS/S3 FileStager and native client binaries (O2): follow-on slices with no tasks here.
+- Public interfaces for the spec's Pipe/Stage Connector and Script Interpreter. They stay internal in v1, since nobody needs to replace them yet. The transport seam is C1's `ProtocolHandler`. They can be promoted to `spi` later without a break.
+- The library survey the spec asks for before committing (O3). It is the owner's call, not agent work.
 
 ## Runs this plan would take
 
-29 runs if every node launches: 26 tasks, C1 and I1, plus the independent review of C1. The tiers are 1 trivial, 8 small, 17 medium and 2 large. Nothing is launched until the owner says yes to each.
+30 runs if every node launches: 27 tasks, C1 and I1, plus the independent review of C1. The tiers are 1 trivial, 9 small, 17 medium and 2 large. Nothing is launched until the owner says yes to each.

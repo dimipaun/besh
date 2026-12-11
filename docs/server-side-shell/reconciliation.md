@@ -2,11 +2,11 @@
 
 Checked against `origin/main` at `a6d2e1e` (Initial commit) on 2026-12-10. Owner: Dimi Paun.
 
-This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** Decisions are `D1`–`D21`, findings `F1`–`F33`, unverified items `U1`–`U6`; no numbers were in use before this block.
+This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** Decisions are `D1`–`D22`, findings `F1`–`F42`, unverified items `U1`–`U6`; no numbers were in use before this block.
 
 ## What the repository already has
 
-The repository is greenfield. It holds three files: `README.md` ("# besh / Backend Shell 🐚"), `LICENSE` (Apache License 2.0) and a Java `.gitignore`. It has no build, no source, no CI and no rules file (`CLAUDE.md`, `AGENTS.md`). Every module below is new.
+The repository is greenfield. It holds three files: `README.md` ("# besh / Backend Shell 🐚"), `LICENSE` (Apache License 2.0) and a Java `.gitignore` that ignores `*.jar` and lacks `build/` and `.gradle/` (F34). It has no build, no source, no CI and no rules file (`CLAUDE.md`, `AGENTS.md`). Every module below is new.
 
 | Spec concept | What the repository has |
 | --- | --- |
@@ -63,7 +63,7 @@ Gradle modules (published artifacts): `besh-core` (record, language, security, e
 | F14 | Gap | http | "Single HTTP endpoint" names no server stack. | D7: a framework-neutral protocol handler plus a JDK `com.sun.net.httpserver` adapter. |
 | F15 | Gap | engine | The registry default "classpath scanning" needs a library or a framework. | D17: explicit registration plus `java.util.ServiceLoader`. |
 | F16 | Open | staging | Local output redirection syntax is open. | D11: `> @./out.log` is local, and a plain `> name` is a server-side object. `File: ./x=/dev/null` discards. |
-| F17 | Open | protocol | Confirmation prompts are open. | D12: a 428 entry `{"kind":"confirm","prompt":…,"token":…}`, answered by a `Confirm: <token>` header. Resolution: the token is an HMAC over the user, the script, the `Var`/`File`/`Set` headers and an expiry, under a host-supplied key. The default key is random per process, so on several nodes the host must supply one (U3). |
+| F17 | Open | protocol | Confirmation prompts are open. | D12: a 428 entry `{"kind":"confirm","prompt":…,"token":…}`, answered by a `Confirm: <token>` header. Resolution: the token is an HMAC over the user, the script, the `Var` and `Set` headers and an expiry, under a host-supplied key. `File` handles are left out because an upload changes them; a `confirm` item is only issued once files and variables resolve (F38). The default key is random per process, so on several nodes the host must supply one (U3). |
 | F18 | Open | engine | Thread-bound host state does not follow stages onto threads. | D13: an explicit Context plus a `ContextPropagator` hook. A host transaction does not span stage threads; this is documented. |
 | F19 | Open | engine | Failure mid-pipe and dry-run are open. | D14: a failing stage cancels all stages, and side effects are not undone. No dry-run in v1. |
 | F20 | Open | protocol | Header names and name/value syntax are open. | D15: `Var: name=<json>`. `File: <path>=<handle>`, with a JSON-string path when it holds `=`, a space or non-ASCII. `Set:` takes space-separated flags. UTF-8. |
@@ -71,15 +71,24 @@ Gradle modules (published artifacts): `besh-core` (record, language, security, e
 | F22 | Open | http | Proxy buffering and an event-stream alternative are open. | Resolution: chunked NDJSON only in v1, with no SSE. The ping lines also keep idle proxies from timing out (U5). |
 | F23 | Gap | protocol | With clients in any language, table rendering would be re-implemented in each one. | D20: `Render: text` makes the server render. The default stays raw records. |
 | F24 | Gap | protocol | Completion "builds on the existing endpoint", but the protocol has a single endpoint and none exists here. | Resolution, fixed in C-wire: the same endpoint with a `Complete: <cursor offset>` header. The response is `{"type":"candidate",…}` lines, then `end`. |
-| F25 | Gap | security | The spec limits pipeline depth, output size and time, but the request itself is an untrusted input. | Resolution: `Limits` also bounds body size, header count, script length, literal nesting depth, loop iterations, buffered table rows (D20) and staged-object size. Every limit fails closed with a clear error. |
+| F25 | Gap | security | The spec limits pipeline depth, output size and time, but the request itself is an untrusted input. | Resolution: `Limits` also bounds body size, header count, script length, literal nesting depth, loop iterations, buffered table rows (D20) and staged-object size. Every limit fails closed with a clear error. Execution time is enforced by the executor, output bytes by the response writer, and regex matching runs over a deadline-checked character sequence so a pathological pattern cannot outlive the time limit. |
 | F26 | Gap | engine | Pipefail is "an optional mode" with no name. | Resolution: `Set: pipefail`, beside `errexit` and `nounset`. |
 | F27 | Gap | protocol | "The final values of the variables" does not say which ones. | Resolution: all script-level variables, because the client is the session store. The total counts against the output limit. |
 | F28 | Gap | engine | "A specific record shape" is a possible declaration. | Resolution: v1 kinds are `NONE`, `TEXT`, `RECORDS` and `ANY`. Shapes come later, as the spec allows ("start coarse"). |
 | F29 | Gap | toolbox | `describe`, `test`, `each` and `split` are adopted in passing; `date` appears only in an example. | Resolution: the v1 toolbox is echo, cat, t2r, r2t, split, describe, select, get, sort, uniq, head, tail, count, group, grep (where), test and each. `date` is not built in. |
-| F30 | Gap | build | No success criteria and no build or test commands. | The plan's acceptance lines and commands carry them (`./gradlew build`, `./gradlew :core:test --tests …`). Done means every example in `spec.md` that is in v1 scope runs as an end-to-end test in I-core or I-wire. |
+| F30 | Gap | build | No success criteria and no build or test commands. | The plan's acceptance lines and commands carry them (`./gradlew build`, `./gradlew :core:test --tests …`). Done means every example in `spec.md` that is in v1 scope runs as an end-to-end test in T20 or I1. |
 | F31 | Gap | client-spec | With no shipped client (D19), nothing proves a third party can build one from the document. | D19 and D21: fixtures replayed by the server tests, plus a one-file Node example client smoke-tested against a real server in I-wire. |
-| F32 | Gap | release | The release steps were "written from memory". | U1 and U2. The steps are owner-run, and T22 checks them against the current guides. |
+| F32 | Gap | release | The release steps were "written from memory". | U1 and U2. The steps are owner-run, and T25 checks them against the current guides. |
 | F33 | Gap | how, mcp | `how` appears in no phase; MCP is "later". | D3: both are follow-on slices with no tasks here. |
+| F34 | Gap | build | The inherited `.gitignore` ignores `*.jar`, which would drop `gradle/wrapper/gradle-wrapper.jar`, and it does not ignore `build/` or `.gradle/`. | T1 amends `.gitignore`. |
+| F35 | Gap | toolbox | `cat FILE` ("reads a file or staged object") and plain `> name` would read and write the server's own filesystem. | D22: in v1 the built-ins reach only FileStager objects. Server files are reached through host-written commands the host chooses to allow. |
+| F36 | Gap | protocol | The protocol is a POST with the headers in the body, so a cross-origin `fetch` with a `text/plain` body is a CORS "simple" request: a hostile page can run commands as a cookie-authenticated user. | Resolution: requests must carry `Content-Type: application/x-besh`, which forces a preflight. A request with an `Origin` header is refused unless the host allow-lists that origin. |
+| F37 | Wrong | language | The spec's "expected value after ':' at column 28" counts from zero and points at the `:` itself. | Resolution: columns are 1-based. The error points at the offending token (the `}`, column 31) and names the `:` it follows. |
+| F38 | Gap | engine | D12 settles how a confirmation travels, but nothing says which commands need one. | Resolution: a `@Confirm("prompt")` annotation on a command. The planner turns each annotated command in the script into a `confirm` item, issued only after every file and variable resolves. |
+| F39 | Gap | staging | Staged handles are not bound to anything, so user B could resolve a handle minted for user A, or pass a download handle as input. | Resolution: each handle binds the user, the direction (upload or download) and an expiry. `FileStager` takes the user; a cross-user, wrong-direction or expired handle is refused. |
+| F40 | Gap | protocol | The edge cases of `Var` headers and of a partly denied script are unspecified. | Resolution: names match `[A-Za-z_][A-Za-z0-9_]*`. A duplicate name is a 400, and value nesting depth counts against `Limits`. Values are data and are never re-parsed as script. The blank line is mandatory even with no headers. A script with any denied command runs nothing and gets a 403 listing every denied command (F10). |
+| F41 | Gap | language | `each { … }` needs a block syntax that the lexer rule ("a brace followed by a quoted key is a record literal") does not give. | Resolution: a brace at word start followed by a quoted key is a record literal; any other brace at word start opens a block. Plan-time and run-time authorization walk into blocks and substitutions. |
+| F42 | Gap | protocol | `> @path` output has no event to deliver its download URL, and the in-memory stager's upload targets have no server. | Resolution: a `{"type":"file","name":…,"download":…}` event precedes `end`. A test-grade HTTP endpoint serves the in-memory stager's upload and download targets (T27). |
 
 ## Decisions
 
@@ -101,13 +110,14 @@ All answers were given on 2026-12-10 by Dimi Paun.
 | D12 | Confirmation prompts (F17) | Reuse 428 | **Reuse 428** with a `confirm` kind and a `Confirm:` token header. |
 | D13 | Thread context (F18) | Explicit Context + ContextPropagator | **Explicit Context + hook.** |
 | D14 | Mid-pipe failure (F19) | Cancel all, no dry-run in v1 | **Cancel all, no dry-run in v1.** |
-| D15 | Header syntax (F20) | Name as JSON when needed | **JSON-string names when needed.** |
+| D15 | Header syntax (F20) | Name as JSON when needed | **`Var: name=<json>`, with JSON-string file names when needed.** |
 | D16 | Fugaro rigor for the plan | startup | **startup.** No project lists the repository; contracts decouple aggressively. |
 | D17 | Command registry (F15) | Explicit + ServiceLoader | **Explicit + ServiceLoader.** |
 | D18 | Maven coordinates | `io.github.dimipaun`, `besh-*` | **`io.github.dimipaun`**, with artifacts `besh-core` and `besh-http` and packages `io.github.dimipaun.besh.*`. |
 | D19 | Client distribution | Runnable jar + launcher | **Not the recommendation.** No shipped client. Instead, a versioned client protocol spec, fixtures the server tests replay, and one unpublished example client. The owner proposed it; it follows the spec's own rule that clients may be in any language. |
 | D20 | Who renders the table (F23) | The server, on request | **The server renders on `Render: text`.** Raw records stay the default. |
 | D21 | Example client language | Node, one file | **Node, one file**, Node 20+ standard library only. |
+| D22 | What built-ins may reach (F35); asked after review round 1 | Staged objects only | **Staged objects only.** Server files are reached through host commands the host chooses to allow. |
 
 ### Answers to the spec's own open questions
 
@@ -131,14 +141,15 @@ None. D19 departs from the recommendation but conflicts with no other answer. It
 
 ## Open items
 
-- O1. The confirmation key on multiple nodes (F17, U3). The host must supply it, and the embedding guide (T23) says so.
+- O1. The confirmation key on multiple nodes (F17, U3). The host must supply it, and the embedding guide (T26) says so.
 - O2. Follow-on slices with no tasks (D3): `how`, the MCP adapter, the second-round bash features (subshells, functions, here documents, stderr redirect, default-value expansion, `case`, globbing over objects), Servlet and Spring adapters, a GCS/S3 FileStager, native client binaries, and dry-run (D14).
+- O3. The spec's "survey existing libraries (picocli, JLine, Spring Shell and similar) before committing" step. It is the owner's call before the first release, and not agent work.
 
 ## UNVERIFIED
 
-- U1. Whether the Maven Central namespace `io.github.dimipaun` is registered and the `besh-*` artifact names are free, and whether other GitHub repositories named besh exist. The owner settles this on the Central portal and GitHub (T22, owner-run).
-- U2. The current Central publisher-portal flow and the Vanniktech Maven Publish plugin's configuration and version. T22 checks both against their current documentation.
+- U1. Whether the Maven Central namespace `io.github.dimipaun` is registered and the `besh-*` artifact names are free, and whether other GitHub repositories named besh exist. The owner settles this on the Central portal and GitHub (T25, owner-run).
+- U2. The current Central publisher-portal flow and the Vanniktech Maven Publish plugin's configuration and version. T25 checks both against their current documentation.
 - U3. Whether a per-process confirmation key is acceptable for the owner's own deployments. The owner decides when embedding.
 - U4. That JDK `HttpServer` flushes each chunk on `flush()` and surfaces a disconnect as an `IOException` on the next write. The I-wire test proves or disproves it.
-- U5. Whether proxies in front of embedders buffer chunked NDJSON. The embedders' infrastructure decides; it is documented as a deployment note in T23.
+- U5. Whether proxies in front of embedders buffer chunked NDJSON. The embedders' infrastructure decides; it is documented as a deployment note in T26.
 - U6. That "Jash" is taken by a JBang library. Not checked; it is irrelevant once the name is Besh.

@@ -5,7 +5,7 @@
 - Owner: Dimi Paun (D1)
 - Date: 2026-12-10
 - Checked against: `origin/main` at `a6d2e1e`
-- Numbers taken: decisions `D1`–`D21`, findings `F1`–`F33`, unverified `U1`–`U6`, open items `O1`–`O2`, tasks `T1`–`T26`, contract `C1`, integration `I1`. No numbers were in use before this block.
+- Numbers taken: decisions `D1`–`D22`, findings `F1`–`F42`, unverified `U1`–`U6`, open items `O1`–`O3`, tasks `T1`–`T27`, contract `C1`, integration `I1`. No numbers were in use before this block.
 
 | File | Role |
 | --- | --- |
