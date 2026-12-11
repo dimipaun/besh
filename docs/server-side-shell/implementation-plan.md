@@ -4,7 +4,7 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 
 ## Status
 
-**Nothing is implemented, and no task is approved.** Each task, contract and integration below needs the owner's explicit go before a run starts. The answers that shaped it: D3 (v1 + release only), D4 (no host migration), D5 Java 21, D6 Jackson, D7 neutral handler + JDK server, D16 startup rigor, D17 explicit + ServiceLoader registry, D18 `io.github.dimipaun`, D19 no shipped client (client spec + fixtures + example), D20 server-side `Render: text`, D21 Node example client (amended to Node 22+ after review), D22 built-ins reach staged objects only.
+**Nothing is implemented, and no task is approved.** Each task, contract and integration below needs the owner's explicit go before a run starts. The answers that shaped it: D3 (v1 + release only), D4 (no host migration), D5 Java 21, D6 Jackson, D7 neutral handler + JDK server, D16 startup rigor, D17 explicit + ServiceLoader registry, D18 `io.github.dimipaun`, D19 no shipped client (client spec + fixtures + example), D20 server-side `Render: text`, D21 Node example client (amended to Node 22+ after review), D22 built-ins reach staged objects only, D23 internal pipe connector, interpreter and transport in v1.
 
 ## Conventions every part follows
 
@@ -480,7 +480,7 @@ No checks are reserved; the repository had no check numbering before this plan. 
 - Host-application migration (D4), `how` and MCP (D3), second-round bash features (F6), dry-run (D14), Servlet and Spring adapters, a GCS/S3 FileStager and native client binaries (O2): follow-on slices with no tasks here.
 - `>>` append redirection (F49): not in the spec's v1 list.
 - Dynamic command words (`$c args`, F43).
-- Public interfaces for the spec's Pipe/Stage Connector and Script Interpreter. They stay internal in v1, since nobody needs to replace them yet. The transport seam is C1's `ProtocolHandler`. They can be promoted to `spi` later without a break. This departs from the spec's "every moving part is an interface" and waits on the owner (O5).
+- Public interfaces for the spec's Pipe/Stage Connector and Script Interpreter. They stay internal in v1, since nobody needs to replace them yet. The transport seam is C1's `ProtocolHandler`. They can be promoted to `spi` later without a break. This departs from the spec's "every moving part is an interface", as the owner decided (D23).
 - The library survey the spec asks for before committing (O3). It is the owner's call, not agent work.
 
 ## Runs this plan would take

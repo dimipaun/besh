@@ -2,7 +2,7 @@
 
 Checked against `origin/main` at `a6d2e1e` (Initial commit) on 2026-12-10. Owner: Dimi Paun.
 
-This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** Decisions are `D1`–`D22`, findings `F1`–`F50`, unverified items `U1`–`U6`; no numbers were in use before this block.
+This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** Decisions are `D1`–`D23`, findings `F1`–`F50`, unverified items `U1`–`U6`; no numbers were in use before this block.
 
 ## What the repository already has
 
@@ -126,6 +126,7 @@ All answers were given on 2026-12-10 by Dimi Paun.
 | D20 | Who renders the table (F23) | The server, on request | **The server renders on `Render: text`.** Raw records stay the default. |
 | D21 | Example client language | Node, one file | **Node, one file**, standard library only. **Amended after review:** the version moves from Node 20+ to Node 22+, because Node 20 reached end of life in April 2026 and `node --test <directory>` fails on Node 21+. The intent is kept. **Owner confirmed Node 22+ on 2026-12-10.** |
 | D22 | What built-ins may reach (F35); asked after review round 1 | Staged objects only | **Staged objects only.** Server files are reached through host commands the host chooses to allow. |
+| D23 | The spec's Extension Points make every moving part an interface. Must v1 expose the Pipe/Stage Connector, Script Interpreter and Transport? Raised in review round 3 as O5. | Keep them internal in v1 | **Keep them internal in v1**; O5 is closed. The transport seam stays `http`'s `ProtocolHandler`. Owner, 2026-12-10. |
 
 ### Answers to the spec's own open questions
 
@@ -152,7 +153,6 @@ None. D19 departs from the recommendation but conflicts with no other answer. It
 - O1. The confirmation key on multiple nodes (F17, U3). The host must supply it, and the embedding guide (T26) says so.
 - O2. Follow-on slices with no tasks (D3): `how`, the MCP adapter, the second-round bash features (subshells, functions, here documents, stderr redirect, default-value expansion, `case`, globbing over objects), Servlet and Spring adapters, a GCS/S3 FileStager, native client binaries, and dry-run (D14).
 - O3. The spec's "survey existing libraries (picocli, JLine, Spring Shell and similar) before committing" step. It is the owner's call before the first release, and not agent work.
-- O5. The spec's Extension Points table makes every moving part an interface, but the plan keeps the Pipe/Stage Connector and Script Interpreter internal in v1 and puts the Transport seam in `http` (`ProtocolHandler`). The owner decides whether v1 must expose them. Found in review round 3.
 
 ## UNVERIFIED
 
