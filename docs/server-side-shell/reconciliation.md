@@ -152,6 +152,7 @@ None. D19 departs from the recommendation but conflicts with no other answer. It
 - O1. The confirmation key on multiple nodes (F17, U3). The host must supply it, and the embedding guide (T26) says so.
 - O2. Follow-on slices with no tasks (D3): `how`, the MCP adapter, the second-round bash features (subshells, functions, here documents, stderr redirect, default-value expansion, `case`, globbing over objects), Servlet and Spring adapters, a GCS/S3 FileStager, native client binaries, and dry-run (D14).
 - O3. The spec's "survey existing libraries (picocli, JLine, Spring Shell and similar) before committing" step. It is the owner's call before the first release, and not agent work.
+- O5. The spec's Extension Points table makes every moving part an interface, but the plan keeps the Pipe/Stage Connector and Script Interpreter internal in v1 and puts the Transport seam in `http` (`ProtocolHandler`). The owner decides whether v1 must expose them. Found in review round 3.
 
 ## UNVERIFIED
 
