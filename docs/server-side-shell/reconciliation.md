@@ -124,7 +124,7 @@ All answers were given on 2026-12-10 by Dimi Paun.
 | D18 | Maven coordinates | `io.github.dimipaun`, `besh-*` | **`io.github.dimipaun`**, with artifacts `besh-core` and `besh-http` and packages `io.github.dimipaun.besh.*`. |
 | D19 | Client distribution | Runnable jar + launcher | **Not the recommendation.** No shipped client. Instead, a versioned client protocol spec, fixtures the server tests replay, and one unpublished example client. The owner proposed it; it follows the spec's own rule that clients may be in any language. |
 | D20 | Who renders the table (F23) | The server, on request | **The server renders on `Render: text`.** Raw records stay the default. |
-| D21 | Example client language | Node, one file | **Node, one file**, standard library only. **Amended after review:** the version moves from Node 20+ to Node 22+, because Node 20 reached end of life in April 2026 and `node --test <directory>` fails on Node 21+. The intent is kept; confirm in O4. |
+| D21 | Example client language | Node, one file | **Node, one file**, standard library only. **Amended after review:** the version moves from Node 20+ to Node 22+, because Node 20 reached end of life in April 2026 and `node --test <directory>` fails on Node 21+. The intent is kept. **Owner confirmed Node 22+ on 2026-12-10.** |
 | D22 | What built-ins may reach (F35); asked after review round 1 | Staged objects only | **Staged objects only.** Server files are reached through host commands the host chooses to allow. |
 
 ### Answers to the spec's own open questions
@@ -152,7 +152,6 @@ None. D19 departs from the recommendation but conflicts with no other answer. It
 - O1. The confirmation key on multiple nodes (F17, U3). The host must supply it, and the embedding guide (T26) says so.
 - O2. Follow-on slices with no tasks (D3): `how`, the MCP adapter, the second-round bash features (subshells, functions, here documents, stderr redirect, default-value expansion, `case`, globbing over objects), Servlet and Spring adapters, a GCS/S3 FileStager, native client binaries, and dry-run (D14).
 - O3. The spec's "survey existing libraries (picocli, JLine, Spring Shell and similar) before committing" step. It is the owner's call before the first release, and not agent work.
-- O4. Confirm the amended D21 (Node 22+ instead of Node 20+).
 
 ## UNVERIFIED
 
