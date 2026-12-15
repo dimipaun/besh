@@ -14,9 +14,9 @@ Artifacts: `io.github.dimipaun:besh-core` and `io.github.dimipaun:besh-http`, pu
 
 `git tag v0.1.0 && git push origin v0.1.0` (the tag must be `vMAJOR.MINOR.PATCH` on a commit already in `main`; the workflow refuses anything else). The workflow builds, strips the `v` to set the version, runs `publishToMavenCentral` (uploads and validates, does not release) and creates the GitHub release.
 
-Then sign in to https://central.sonatype.com, open Deployments, check the uploaded deployment and click Publish. The release is manual on purpose: a Central release is irreversible (versions cannot be deleted or replaced), so a human looks at the staged artifacts first. Drop the deployment in the portal instead if something is wrong.
+Then sign in to https://central.sonatype.com, open Deployments, check the uploaded deployment and click Publish. The release is manual on purpose: a Central release is irreversible (versions cannot be deleted or replaced), so a human looks at the staged artifacts first. Drop the deployment in the portal instead if something is wrong. The GitHub release is created before this manual Publish, so if you drop the deployment you must also delete the GitHub release and the tag (`gh release delete vX.Y.Z --cleanup-tag`).
 
-Local build: `./gradlew publishToMavenLocal` works with no key; signing is applied only when `signingInMemoryKey` is set. A non-SNAPSHOT `VERSION_NAME` without a key fails the build (fail closed).
+Local build: `./gradlew publishToMavenLocal` works with no key; signing is applied only when `signingInMemoryKey` is set. A non-SNAPSHOT `VERSION_NAME` without a key fails the build (fail closed). Pin check for that guard (both lines must behave as commented): `./gradlew help -PVERSION_NAME=1.0.0` fails with the signing message; `./gradlew help -PVERSION_NAME=1.0.0-SNAPSHOT` succeeds. The release workflow builds as SNAPSHOT and sets the release version only for the publish step.
 
 ## Verified against live documentation (U2), 2026-12-15
 

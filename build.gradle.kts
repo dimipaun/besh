@@ -28,7 +28,7 @@ subprojects {
     }
 
     extensions.configure<com.vanniktech.maven.publish.MavenPublishBaseExtension> {
-        publishToMavenCentral()
+        publishToMavenCentral(automaticRelease = false) // explicit: a Central release is irreversible, keep it manual
         // Signing when a key is supplied; a release (non-SNAPSHOT) without one fails closed instead of going out unsigned.
         val key = providers.gradleProperty("signingInMemoryKey").orNull
         if (!key.isNullOrEmpty()) signAllPublications()
