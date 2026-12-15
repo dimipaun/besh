@@ -1,0 +1,25 @@
+# 07-complete: Complete: <offset> returns candidate events then end; after @ the stream has no candidates and one localFile event (F24).
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Complete: 2
+
+ca
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"candidate","text":"cat","description":"Read a staged file"}
+{"type":"end","status":0,"vars":{}}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Complete: 5
+
+cat @
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"localFile"}
+{"type":"end","status":0,"vars":{}}

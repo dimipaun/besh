@@ -1,0 +1,24 @@
+# 02-missing-file: a missing file is a 428 with an upload URL; the client uploads, then reposts with that URL as the File value.
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+cat @./users.csv | t2r --csv
+<<< 428
+Content-Type: application/json
+
+{"missing":[{"kind":"file","name":"./users.csv","upload":"<upload-url>"}]}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+File: ./users.csv=<upload-url>
+
+cat @./users.csv | t2r --csv
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"out","record":{"name":"alice","role":"admin"}}
+{"type":"out","record":{"name":"bob","role":"viewer"}}
+{"type":"end","status":0,"vars":{}}

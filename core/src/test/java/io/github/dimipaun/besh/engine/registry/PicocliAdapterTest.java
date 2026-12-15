@@ -104,6 +104,12 @@ class PicocliAdapterTest {
     }
 
     @Test
+    void recordNestedInRecordBinds() {
+        var c = (Cmds.Greet) reg.instantiate("greet", List.of(Record.of("a", Record.of("b", 1))));
+        assertThat(c.rest).containsExactly("{\"a\":{\"b\":1}}");
+    }
+
+    @Test
     void optionValuesAreImmutable() {
         var role = reg.find("greet").orElseThrow().options().stream()
                 .filter(o -> o.names().contains("--role")).findFirst().orElseThrow();

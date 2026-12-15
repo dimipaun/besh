@@ -1,0 +1,23 @@
+# 09-download: a > @path result arrives as a file event with its download URL (F42); File: <path>=/dev/null discards it.
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+users | head -n 2 > @./out.json
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"file","name":"./out.json","download":"<download-url>"}
+{"type":"end","status":0,"vars":{}}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+File: ./out.json=/dev/null
+
+users | head -n 2 > @./out.json
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"end","status":0,"vars":{}}

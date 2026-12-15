@@ -1,0 +1,11 @@
+# 15-too-large: a body over the server's limit is a 413 (this fixture assumes the demo host limits a body to 64 bytes).
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+users | head -n 1 # xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+<<< 413
+Content-Type: application/json
+
+{"error":"request body too large"}
