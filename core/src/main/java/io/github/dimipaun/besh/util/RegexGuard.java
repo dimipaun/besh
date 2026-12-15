@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
  *
  * <p>Bounded: work that reads through {@code charAt}, which is every input char {@code java.util.regex} reads,
  * including each backtracking step, checked every {@value DeadlineCharSequence#DEFAULT_CHECK_EVERY} reads; counted
- * repetitions whose minimums multiply past a cap (see {@link #DEFAULT_MAX_REPEAT_PRODUCT}), because a zero-width body
+ * repetitions whose counts multiply past a cap (see {@link #DEFAULT_MAX_REPEAT_PRODUCT}), because a zero-width body
  * such as {@code (?:^){2000000000}} loops without reading anything; and stack overflow, caught after the fact (the deep
  * recursion still runs until the stack is exhausted).
  *
@@ -20,25 +20,25 @@ import java.util.regex.Pattern;
  * and any single slow step between reads, which can overshoot the deadline. Nothing can interrupt a running match, and
  * executor timeouts or thread interruption do not stop {@code java.util.regex}.
  *
- * <p>The scan reads {@code pattern.pattern()}. It skips escaped braces, character classes and {@code \Q..\E}, treats a
- * {@code {} that is not a valid quantifier as a literal, and reads {@code #} comments when the {@link
- * Pattern#COMMENTS} flag (or an inline {@code (?x)}) is on. {@link Pattern#LITERAL} patterns are not scanned. The scan
- * is deliberately conservative: it may refuse an absurd pattern, it must not accept a pathological one.
+ * <p>The scan is structure-free: it reads {@code pattern.pattern()} as plain text, with no notion of escapes, classes,
+ * groups, comments or flags (a second regex parser would disagree with {@code java.util.regex} in edge cases, and each
+ * disagreement is a bypass). It multiplies every {@code {...}} count in the text, siblings and nesting alike, and
+ * refuses when the product exceeds the cap. It is deliberately conservative: {@code \d{4}-\d{2}-\d{2}} (product 16) is
+ * fine, but {@code [a-z]{1,64}x{1,64}y{1,64}z{1,64}} (product 16.7M) is refused. Braces in escapes, classes, comments
+ * and {@code \Q..\E} count too, so {@code \{5000000\}} and {@code [{9999999}]} are refused. Use the overload with a
+ * larger cap as the escape hatch; a cap of zero or less refuses every pattern. {@link Pattern#LITERAL} patterns are not
+ * scanned.
  */
 public final class RegexGuard {
     /**
-     * Largest accepted product of counted-repetition minimums ({@code {n}}, {@code {n,}}, {@code {n,m}}), multiplied
-     * through nested groups. A product of 1e6 is refused, 1000 is accepted.
+     * Largest accepted product of all {@code {...}} counts in a pattern. A product of 1e9 is refused, 1e7 is accepted.
      */
-    public static final long DEFAULT_MAX_REPEAT_PRODUCT = 100_000;
+    public static final long DEFAULT_MAX_REPEAT_PRODUCT = 10_000_000;
 
     // Load eagerly so a first load attempted on an exhausted stack cannot poison the classes.
     static {
         new RegexBudgetExceeded(RegexBudgetExceeded.Reason.TOO_COMPLEX);
     }
-
-    private static final Pattern INLINE_X = Pattern.compile("\\(\\?[a-wyzA-Z-]*x");
-    private static final Pattern QUANTIFIER = Pattern.compile("\\{(\\d+)(?:,\\d*)?}");
 
     private RegexGuard() {}
 
@@ -52,7 +52,7 @@ public final class RegexGuard {
      * Like {@code pattern.matcher(input).find()}, guarded. The input is copied once with {@code toString()}.
      * Cancellation and the deadline are checked once before matching, so they are reported even for empty input.
      *
-     * @param maxRepeatProduct cap on the product of counted-repetition minimums in the pattern
+     * @param maxRepeatProduct cap on the product of every {@code {...}} count in the pattern
      * @throws RegexBudgetExceeded on too-long input, deadline, cancellation, a repetition bomb or stack overflow
      * @throws NullPointerException if any reference argument is null
      */
@@ -78,84 +78,44 @@ public final class RegexGuard {
     }
 
     /**
-     * Largest product of counted-repetition minimums along any nesting path, or a value above cap as soon as one is
-     * seen. Siblings take the max, not the sum or product: only nesting multiplies.
+     * Product of every {@code {...}} count in the pattern text, saturating at {@link Long#MAX_VALUE}. Linear, with no
+     * knowledge of escapes, classes, groups, comments or flags, so it cannot disagree with {@code java.util.regex}.
+     * For each {@code {} the span up to the next {@code }} is read: if it holds only digits and commas, the count is
+     * the largest comma-separated number ({@code {1,64}} is 64); if it holds anything else (whitespace, a comment),
+     * all its digits are concatenated ({@code {2 000}} is 2000), which over-counts.
      */
     static long repeatProduct(Pattern pattern, long cap) {
+        if (cap <= 0) return Long.MAX_VALUE;
         var p = pattern.pattern();
-        boolean comments = (pattern.flags() & Pattern.COMMENTS) != 0 || INLINE_X.matcher(p).find();
-        var saved = new java.util.ArrayDeque<Long>();
-        long level = 1; // max value among items at the current nesting level
-        long last = 1; // value of the most recent atom (a closed group carries its inner max)
-        int n = p.length();
-        for (int i = 0; i < n; i++) {
+        long product = 1;
+        for (int i = p.indexOf('{'); i >= 0; i = p.indexOf('{', i + 1)) {
+            int end = p.indexOf('}', i);
+            if (end < 0) end = p.length();
+            long n = spanCount(p, i + 1, end);
+            if (n > 1) product = product > Long.MAX_VALUE / n ? Long.MAX_VALUE : product * n;
+            if (product > cap) return product;
+            i = Math.max(i, end - 1);
+        }
+        return product;
+    }
+
+    private static long spanCount(String p, int from, int to) {
+        boolean plain = true;
+        long all = 0, part = 0, best = 0;
+        for (int i = from; i < to; i++) {
             char c = p.charAt(i);
-            switch (c) {
-                case '\\' -> {
-                    last = 1;
-                    if (i + 1 >= n) break;
-                    char e = p.charAt(++i);
-                    if (e == 'Q') {
-                        int end = p.indexOf("\\E", i + 1);
-                        i = end < 0 ? n : end + 1;
-                    } else if ("pPxNk".indexOf(e) >= 0 && i + 1 < n && p.charAt(i + 1) == '{') {
-                        int end = p.indexOf('}', i + 1);
-                        i = end < 0 ? n : end; // \p{..}, \x{..}: braces are not a quantifier
-                    }
-                }
-                case '[' -> {
-                    last = 1;
-                    int depth = 1;
-                    for (i++; i < n && depth > 0; i++) {
-                        char d = p.charAt(i);
-                        if (d == '\\' && i + 1 < n) {
-                            if (p.charAt(i + 1) == 'Q') {
-                                int end = p.indexOf("\\E", i + 2);
-                                i = end < 0 ? n : end + 1;
-                            } else {
-                                i++;
-                            }
-                        } else if (d == '[') {
-                            depth++;
-                        } else if (d == ']') {
-                            depth--;
-                        }
-                    }
-                    i--;
-                }
-                case '(' -> {
-                    saved.push(level);
-                    level = 1;
-                    last = 1;
-                }
-                case ')' -> {
-                    last = level;
-                    level = Math.max(saved.isEmpty() ? 1 : saved.pop(), last);
-                }
-                case '{' -> {
-                    var m = QUANTIFIER.matcher(p).region(i, n);
-                    if (m.lookingAt()) {
-                        String digits = m.group(1);
-                        long min = digits.length() > 12 ? Long.MAX_VALUE / 4 : Long.parseLong(digits);
-                        long v = last > cap / Math.max(min, 1) ? cap + 1 : last * Math.max(min, 1);
-                        if (v > cap) return v;
-                        last = v;
-                        level = Math.max(level, v);
-                        i = m.end() - 1;
-                    } else {
-                        last = 1;
-                    }
-                }
-                case '#' -> {
-                    last = 1;
-                    if (comments) {
-                        int end = p.indexOf('\n', i);
-                        i = end < 0 ? n : end;
-                    }
-                }
-                default -> last = 1;
+            if (c >= '0' && c <= '9') {
+                all = all > SAT ? SAT * 10 : all * 10 + (c - '0');
+                part = part > SAT ? SAT * 10 : part * 10 + (c - '0');
+            } else if (c == ',') {
+                best = Math.max(best, part);
+                part = 0;
+            } else {
+                plain = false;
             }
         }
-        return level;
+        return plain ? Math.max(best, part) : all;
     }
+
+    private static final long SAT = Long.MAX_VALUE / 100;
 }

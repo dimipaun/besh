@@ -101,15 +101,42 @@ class RegexGuardTest {
                 "(?:(?:){2000000000}){2000000000}a",
                 "(?:(?:^){2000000000}+){2000000000}+y",
                 "(?:^){2000000000,}y",
-                "(?:a{1000}){1000}",
+                "(?:a{1000}){100000}",
                 "[a](?:\\x{41}(?:^){2000000000})y",
-                "# [\n(?:^){2000000000}y"
+                "(?x)(?:(?:^){2 000000000}){2 000000000}y",
+                "(?x)(?:(?:^){2#c\n000000000}){2#c\n000000000}y",
+                "(?x)(?:(?:^){2#c\r000000000}){2#c\r000000000}y",
+                "\\(?x#(?:(?:$){2000000000}){2000000000}(?!)",
+                "(?x:a)#(?:(?:$){2000000000}){2000000000}(?!)",
+                "(?-x)#(?:(?:$){2000000000}){2000000000}(?!)",
+                "\\c[{0}(?:(?:$){2000000000}){2000000000}(?!)",
+                "(?:(?:(?:$){1000}\\c({0}){1000}\\c({0}){1000}(?!)",
+                "(?:(?:(?:(?:$){1000}[](]{0}){1000}[](]{0}){1000}[](]{0}){1000}(?!)",
+                "(?:(?:(?:(?:$){1000}[^](]{0}){1000}[^](]{0}){1000}[^](]{0}){1000}(?!)"
             })
     void repetitionBombsRefusedFast(String regex) {
-        int flags = regex.startsWith("#") ? Pattern.COMMENTS : 0;
-        var p = Pattern.compile(regex, flags);
+        assertRefusedFast(Pattern.compile(regex));
+        assertRefusedFast(Pattern.compile(regex.replace("(?x)", ""), Pattern.COMMENTS));
+    }
+
+    @Test
+    void commentsFlagBombsRefusedFast() {
+        assertRefusedFast(Pattern.compile("(?:(?:^){2 000000000}){2 000000000}y", Pattern.COMMENTS));
+        assertRefusedFast(Pattern.compile("(?:(?:^){2#c\n000000000}){2#c\n000000000}y", Pattern.COMMENTS));
+        assertRefusedFast(Pattern.compile("# [\n(?:^){2000000000}y", Pattern.COMMENTS));
+    }
+
+    @Test
+    void siblingBombsRefusedFast() {
+        assertRefusedFast(Pattern.compile("(?:(?:^){99999}){1}".repeat(3400)));
+        assertRefusedFast(Pattern.compile("a{99999}".repeat(10000)));
+    }
+
+    private static void assertRefusedFast(Pattern p) {
+        var start = System.nanoTime();
         assertThatThrownBy(() -> RegexGuard.find(p, "xxxx", Instant.now().plusSeconds(60), () -> false, 100))
                 .isInstanceOfSatisfying(RegexBudgetExceeded.class, e -> assertThat(e.tooComplex()).isTrue());
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(100));
     }
 
     @Test
@@ -117,10 +144,40 @@ class RegexGuardTest {
         assertThat(find("a{1000}", "a".repeat(1000))).isTrue();
         assertThat(find("(?:ab){100}", "ab".repeat(100))).isTrue();
         assertThat(find("x{2,5}", "xxx")).isTrue();
-        assertThat(find("\\{5000000\\}", "{5000000}")).isTrue();
-        assertThat(find("[{9999999}]", "{")).isTrue();
-        assertThat(find("\\Q{9999999}\\E", "{9999999}")).isTrue();
+        assertThat(find("\\d{4}-\\d{2}-\\d{2}", "2024-01-02")).isTrue();
+        assertThat(find("[a-z]{1,64}", "abc")).isTrue();
+        assertThat(find("[\\w.+-]{1,64}@[\\w-]{1,63}(?:\\.[\\w-]{1,63}){1,4}", "me@example.com")).isTrue();
         assertThat(find("\\x{41}{2}", "AA")).isTrue();
+    }
+
+    @Test
+    void bracesInEscapesAndClassesAreOverCounted() {
+        assertRefusedFast(Pattern.compile("\\{5000000\\}{5}"));
+        assertRefusedFast(Pattern.compile("[{9999999}]{99999999}"));
+        assertRefusedFast(Pattern.compile("\\Q{9999999}\\E{99999999}"));
+        assertThatThrownBy(() -> find("\\{5000000000\\}", "{5000000000}")).isInstanceOf(RegexBudgetExceeded.class);
+        assertThatThrownBy(() -> find("[{99999999999}]", "{")).isInstanceOf(RegexBudgetExceeded.class);
+    }
+
+    @Test
+    void capEdges() {
+        var p = Pattern.compile("a");
+        assertThatThrownBy(() -> RegexGuard.find(p, "a", Instant.MAX, () -> false, 10, 0))
+                .isInstanceOf(RegexBudgetExceeded.class);
+        assertThat(RegexGuard.find(Pattern.compile("a{2000000000}{2000000000}{2000000000}"), "", Instant.MAX, () -> false, 10, Long.MAX_VALUE))
+                .isFalse();
+    }
+
+    /** Largest read-free pattern the default cap accepts, on 100 KB of input; printed for the PR comment. */
+    @Test
+    void readFreeWorkAtCapIsBounded() {
+        var p = Pattern.compile("(?:(?:^){3162}){3162}y");
+        var start = System.nanoTime();
+        assertThat(RegexGuard.find(p, "x".repeat(100_000), Instant.now().plusSeconds(60), () -> false, 200_000))
+                .isFalse();
+        var ms = Duration.ofNanos(System.nanoTime() - start).toMillis();
+        System.out.println("READFREE_MS=" + ms);
+        assertThat(ms).isLessThan(1000);
     }
 
     @Test
