@@ -125,4 +125,26 @@ class PlanTimeAuthorizationTest {
                 .containsExactly("first?", "first?");
         assertThat(reads.get("wipe")).isEqualTo(1);
     }
+
+    @Test
+    void denialBeatsInputRedirectError() {
+        Planner q = planner(Set.of("src"), info("src", NONE, TEXT, null), info("secret", NONE, TEXT, null));
+        Node.Command in = new Node.Command("src", java.util.List.of(),
+                java.util.List.of(new Node.Redirect(Node.RedirectKind.IN, false, lit("f"), pos())), pos());
+        assertThat(q.plan("u", script(in, cmd("secret")))).isInstanceOf(Plan.Denied.class);
+    }
+
+    @Test
+    void authorizerAllowedButUnregisteredIsDenied() {
+        Planner q = planner(Set.of("ok", "nope"), info("ok", NONE, TEXT, null));
+        Plan r = q.plan("u", script(cmd("nope")));
+        assertThat(r).isInstanceOf(Plan.Denied.class);
+        assertThat(((Plan.Denied) r).commands()).containsExactly("nope");
+    }
+
+    @Test
+    void walksIfCondition() {
+        assertThat(denied(script(new Node.If(cmd("secret"), script(cmd("ok")), null, pos()))).commands())
+                .containsExactly("secret");
+    }
 }

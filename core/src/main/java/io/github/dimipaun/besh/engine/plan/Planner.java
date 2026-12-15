@@ -19,7 +19,8 @@ import java.util.Set;
 /**
  * Checks a parsed script before anything runs. Order is a security property (F50): first every command, at any
  * depth, is authorized; only a fully authorized script reaches the depth and kind checks, so a plan error
- * can never reveal a command the user may not run.
+ * can never reveal a command the user may not run. The host {@link Authorizer} must not throw for unknown
+ * names: a throw becomes a 500 where a denied name gets a 403.
  */
 public final class Planner {
     private static final String CONVERTER = "t2r";
@@ -161,7 +162,7 @@ public final class Planner {
             case Literal l -> { }
             case SingleQuoted q -> { }
             case Variable v -> { }
-            case BracedVariable v -> { }
+            case BracedVariable v -> { } // leaf: T7 rejects nested expansion inside ${...} (see Node.BracedVariable)
             case PathRef r -> { }
         }
     }
