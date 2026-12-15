@@ -1,0 +1,78 @@
+package io.github.dimipaun.besh.util;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.Test;
+
+class DeadlineCharSequenceTest {
+    @Test
+    void catastrophicPatternTripsDeadline() {
+        var input = new DeadlineCharSequence("a".repeat(40), 100, Instant.now().plusMillis(20), () -> false);
+        var start = System.nanoTime();
+        assertThatThrownBy(() -> Pattern.compile("(a+)+\\1c").matcher(input).find())
+                .isInstanceOfSatisfying(RegexBudgetExceeded.class, e -> assertThat(e.deadlineExceeded()).isTrue());
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
+    }
+
+    @Test
+    void cancellationTrips() {
+        var input = new DeadlineCharSequence("abc", 10, Instant.now().plusSeconds(60), () -> true);
+        assertThatThrownBy(() -> input.charAt(0))
+                .isInstanceOfSatisfying(RegexBudgetExceeded.class, e -> assertThat(e.cancelled()).isTrue());
+    }
+
+    @Test
+    void normalMatchPassesUnchanged() {
+        var input = new DeadlineCharSequence("hello world", 100, Instant.now().plusSeconds(60), () -> false);
+        var m = Pattern.compile("w(or)ld").matcher(input);
+        assertThat(m.find()).isTrue();
+        assertThat(m.group(1)).isEqualTo("or");
+        assertThat(input.toString()).isEqualTo("hello world");
+        assertThat(input.length()).isEqualTo(11);
+    }
+
+    @Test
+    void refusesInputOverMaxLength() {
+        var later = Instant.now().plusSeconds(60);
+        assertThatThrownBy(() -> new DeadlineCharSequence("abcd", 3, later, () -> false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(new DeadlineCharSequence("abc", 3, later, () -> false).length()).isEqualTo(3);
+    }
+
+    @Test
+    void subSequenceSharesCounter() {
+        var clock = new AtomicInteger();
+        var seq = new DeadlineCharSequence(
+                "x".repeat(100), 100, Instant.MAX, () -> { clock.incrementAndGet(); return Instant.EPOCH; }, () -> false, 4);
+        var sub = seq.subSequence(0, 50);
+        // reads alternate between parent and slice: 8 reads in total => checks at reads 0 and 4 only
+        for (int i = 0; i < 4; i++) {
+            seq.charAt(i);
+            sub.charAt(i);
+        }
+        assertThat(clock.get()).isEqualTo(2);
+        assertThat(sub).isInstanceOf(DeadlineCharSequence.class);
+        assertThat(sub.length()).isEqualTo(50);
+    }
+
+    @Test
+    void clockConsultedAtMostOncePerCadence() {
+        var clock = new AtomicInteger();
+        var seq = new DeadlineCharSequence(
+                "x".repeat(1000), 1000, Instant.MAX, () -> { clock.incrementAndGet(); return Instant.EPOCH; }, () -> false, 256);
+        for (int i = 0; i < 1000; i++) seq.charAt(i);
+        assertThat(clock.get()).isEqualTo(4); // reads 0, 256, 512, 768
+    }
+
+    @Test
+    void fakeClockPastDeadlineTrips() {
+        var seq = new DeadlineCharSequence("abc", 10, Instant.EPOCH, () -> Instant.EPOCH.plusSeconds(1), () -> false, 256);
+        assertThatThrownBy(() -> seq.charAt(0))
+                .isInstanceOfSatisfying(RegexBudgetExceeded.class, e -> assertThat(e.deadlineExceeded()).isTrue());
+    }
+}
