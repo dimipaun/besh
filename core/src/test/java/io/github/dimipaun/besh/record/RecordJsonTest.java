@@ -60,4 +60,83 @@ class RecordJsonTest {
             assertThatThrownBy(() -> RecordJson.fromJson(bad)).isInstanceOf(IllegalArgumentException.class);
         }
     }
+
+    private static void assertRejected(String json, String msg) {
+        assertThatThrownBy(() -> RecordJson.fromJson(json))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(msg);
+    }
+
+    @Test
+    void errorMessagesNameTheProblem() {
+        assertRejected("{\"a\":", "invalid JSON");
+        assertRejected("[1]", "expected a JSON object");
+    }
+
+    @Test
+    void nonFiniteDoublesAreRejected() {
+        for (double d : new double[] {Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+            assertThatThrownBy(() -> RecordJson.toJson(Record.of("x", d)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("non-finite");
+        }
+        assertThatThrownBy(() -> RecordJson.toJson(Record.of("x", List.of(Map.of("y", Float.NaN)))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertRejected("{\"x\":1E400}", "non-finite");
+    }
+
+    @Test
+    void duplicateKeysAreRejected() {
+        assertRejected("{\"a\":1,\"a\":2}", "invalid JSON");
+        assertRejected("{\"o\":{\"b\":1,\"b\":2}}", "invalid JSON");
+    }
+
+    @Test
+    void depthBound() {
+        RecordJson c = RecordJson.bounded(3, 1000, 10);
+        assertThat(c.read("{\"a\":{\"b\":1}}").fields()).containsKey("a");
+        assertThatThrownBy(() -> c.read("{\"a\":{\"b\":{\"c\":{\"d\":1}}}}"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void lineBoundStopsReadingWithoutMaterialisingTheLine() {
+        RecordJson c = RecordJson.bounded(10, 20, 10);
+        assertThatThrownBy(() -> c.read(new StringReader("{\"a\":\"" + "x".repeat(100_000) + "\"}\n")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("line exceeds");
+        assertThatThrownBy(() -> c.read("{\"a\":\"" + "x".repeat(30) + "\"}"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void recordBound() throws IOException {
+        RecordJson c = RecordJson.bounded(10, 100, 2);
+        assertThat(c.read(new StringReader("{\"a\":1}\n\n{\"a\":2}\n"))).hasSize(2);
+        assertThatThrownBy(() -> c.read(new StringReader("{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("too many records");
+    }
+
+    @Test
+    void textFlagIsLostOnRead() throws IOException {
+        Record back = RecordJson.readNdjson(new StringReader("{\"line\":\"hi\"}\n")).get(0);
+        assertThat(back.isText()).isFalse();
+        assertThat(back.fields()).containsOnlyKeys("line");
+    }
+
+    @Test
+    void decimalsReadAsDoubleAndNegativeZeroSurvives() {
+        Record back = RecordJson.fromJson("{\"d\":1.5,\"z\":-0}");
+        assertThat(back.fields().get("d")).isEqualTo(1.5d);
+        assertThat(back.fields().get("z")).isEqualTo(0);
+        assertThat(RecordJson.toJson(Record.of("z", -0.0d))).isEqualTo("{\"z\":-0.0}");
+    }
+
+    @Test
+    void crlfLinesRead() throws IOException {
+        List<Record> rs = RecordJson.readNdjson(new StringReader("{\"a\":1}\r\n\r\n{\"a\":2}\r\n"));
+        assertThat(rs).hasSize(2);
+        assertThat(rs.get(1).fields().get("a")).isEqualTo(2);
+    }
 }
