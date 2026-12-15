@@ -12,12 +12,14 @@ Artifacts: `io.github.dimipaun:besh-core` and `io.github.dimipaun:besh-http`, pu
 
 ## Each release
 
-`git tag v0.1.0 && git push origin v0.1.0`. The workflow builds, strips the `v` to set the version, runs `publishAndReleaseToMavenCentral` (publishes and releases without a manual portal click) and creates the GitHub release. Use `publishToMavenCentral` instead in the workflow if you prefer to release by hand in the portal.
+`git tag v0.1.0 && git push origin v0.1.0` (the tag must be `vMAJOR.MINOR.PATCH` on a commit already in `main`; the workflow refuses anything else). The workflow builds, strips the `v` to set the version, runs `publishToMavenCentral` (uploads and validates, does not release) and creates the GitHub release.
 
-Local build: `./gradlew publishToMavenLocal` works with no key; signing is applied only when `signingInMemoryKey` is set.
+Then sign in to https://central.sonatype.com, open Deployments, check the uploaded deployment and click Publish. The release is manual on purpose: a Central release is irreversible (versions cannot be deleted or replaced), so a human looks at the staged artifacts first. Drop the deployment in the portal instead if something is wrong.
+
+Local build: `./gradlew publishToMavenLocal` works with no key; signing is applied only when `signingInMemoryKey` is set. A non-SNAPSHOT `VERSION_NAME` without a key fails the build (fail closed).
 
 ## Verified against live documentation (U2), 2026-12-15
 
 - Plugin `com.vanniktech.maven.publish` latest release is 0.37.0 (GitHub releases; requires JDK 17+ and Gradle 9.0.0+; this build uses Gradle 9.9.4). Pinned in `gradle/libs.versions.toml`.
 - Plugin docs (vanniktech.github.io/gradle-maven-publish-plugin/central/): `publishToMavenCentral()` targets the Central Portal; `signAllPublications()` enables signing; credentials and key come from Gradle properties `mavenCentralUsername`, `mavenCentralPassword`, `signingInMemoryKey`, optional `signingInMemoryKeyId` and `signingInMemoryKeyPassword`, which the workflow sets as `ORG_GRADLE_PROJECT_*` environment variables. The docs describe no skip switch, so `build.gradle.kts` calls `signAllPublications()` only when `signingInMemoryKey` is present.
-- Central docs: `io.github.<user>` namespaces are provisioned automatically when signing up with GitHub, otherwise add and verify via a public repo; user tokens come from central.sonatype.com/usertoken. The fetched pages did not state what the token username and password are called or the automatic-vs-manual release trade-off; the `publishAndReleaseToMavenCentral` task name was confirmed from `./gradlew tasks`. Not verified: an actual upload, which only the owner can do.
+- Central docs: `io.github.<user>` namespaces are provisioned automatically when signing up with GitHub, otherwise add and verify via a public repo; user tokens come from central.sonatype.com/usertoken. The fetched pages did not state what the token username and password are called. Not verified: an actual upload, which only the owner can do.

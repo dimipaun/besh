@@ -29,8 +29,11 @@ subprojects {
 
     extensions.configure<com.vanniktech.maven.publish.MavenPublishBaseExtension> {
         publishToMavenCentral()
-        // Signing only when a key is supplied (ORG_GRADLE_PROJECT_signingInMemoryKey), so local builds work unsigned.
-        if (providers.gradleProperty("signingInMemoryKey").isPresent) signAllPublications()
+        // Signing when a key is supplied; a release (non-SNAPSHOT) without one fails closed instead of going out unsigned.
+        val key = providers.gradleProperty("signingInMemoryKey").orNull
+        if (!key.isNullOrEmpty()) signAllPublications()
+        else if (!version.toString().endsWith("-SNAPSHOT"))
+            throw GradleException("Release version $version needs a non-empty signingInMemoryKey; refusing to build unsigned.")
         coordinates("io.github.dimipaun", "besh-${project.name}", version.toString())
         pom {
             name = "besh-${project.name}"
