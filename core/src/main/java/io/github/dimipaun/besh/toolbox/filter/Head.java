@@ -14,7 +14,9 @@ public final class Head implements ShellCommand {
 
     @Override
     public int run(Input in, Output out, Context ctx) {
+        if (Rows.negative("head", n, out)) return 1;
         for (int i = 0; i < n; i++) {
+            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
             Record r = in.read();
             if (r == null || !out.emit(r)) break;
         }

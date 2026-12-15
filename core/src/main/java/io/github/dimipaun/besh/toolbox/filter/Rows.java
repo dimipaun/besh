@@ -17,12 +17,41 @@ final class Rows {
         return r.isText() ? r.line() : r.fields();
     }
 
-    /** Numbers compare numerically, everything else by its text; missing values sort first. */
+    /** Total order: null (or missing) < numbers (numerically) < everything else (by its text). */
     static final Comparator<Object> ORDER = (a, b) -> {
-        if (a == null || b == null) return a == b ? 0 : a == null ? -1 : 1;
-        if (a instanceof Number x && b instanceof Number y) return Double.compare(x.doubleValue(), y.doubleValue());
-        return String.valueOf(a).compareTo(String.valueOf(b));
+        int ra = rank(a), rb = rank(b);
+        if (ra != rb) return Integer.compare(ra, rb);
+        if (ra == 1) return Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue());
+        return ra == 0 ? 0 : String.valueOf(a).compareTo(String.valueOf(b));
     };
+
+    private static int rank(Object o) {
+        return o == null ? 0 : o instanceof Number ? 1 : 2;
+    }
+
+    private static final Object MISSING = new Object();
+
+    /** A hash key where Integer 1 and Long 1 agree and missing/null cannot collide with any real value. */
+    static Object norm(Object v) {
+        if (v == null) return MISSING;
+        if (v instanceof Integer || v instanceof Short || v instanceof Byte) return ((Number) v).longValue();
+        return v;
+    }
+
+    /** True once the pipeline is cancelled; the caller stops with {@link #CANCELLED}. */
+    static boolean cancelled(Context ctx) {
+        return ctx.isCancelled();
+    }
+
+    /** The status for a cancelled run, as for the execution time limit. */
+    static final int CANCELLED = 124;
+
+    /** Parses-time check shared by head and tail: reports and returns true when n is negative. */
+    static boolean negative(String cmd, int n, Output out) {
+        if (n >= 0) return false;
+        out.err(cmd + ": -n must not be negative");
+        return true;
+    }
 
     /** Reports the cap error and returns the failing status when {@code size} exceeds the limit. */
     static boolean overCap(String cmd, int size, Context ctx, Output out) {

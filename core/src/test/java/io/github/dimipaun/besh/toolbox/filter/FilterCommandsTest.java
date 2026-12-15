@@ -12,4 +12,11 @@ class FilterCommandsTest {
     void listsAllEight() {
         assertThat(FilterCommands.all()).hasSize(8);
     }
+
+    @Test
+    void namesAreTheDocumentedFilters() {
+        var names = FilterCommands.all().stream()
+                .map(c -> c.getAnnotation(picocli.CommandLine.Command.class).name()).toList();
+        assertThat(names).containsExactly("select", "get", "sort", "uniq", "head", "tail", "count", "group");
+    }
 }

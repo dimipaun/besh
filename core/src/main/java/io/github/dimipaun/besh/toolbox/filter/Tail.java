@@ -14,14 +14,19 @@ public final class Tail implements ShellCommand {
 
     @Override
     public int run(Input in, Output out, Context ctx) {
+        if (Rows.negative("tail", n, out)) return 1;
         if (Rows.overCap("tail", n, ctx, out)) return 1;
+        if (n == 0) return 0;
         Deque<Record> last = new ArrayDeque<>();
         for (Record r; (r = in.read()) != null;) {
-            if (n == 0) continue;
+            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
             if (last.size() == n) last.removeFirst();
             last.addLast(r);
         }
-        for (Record r : last) if (!out.emit(r)) break;
+        for (Record r : last) {
+            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
+            if (!out.emit(r)) break;
+        }
         return 0;
     }
 }

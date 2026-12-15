@@ -17,12 +17,16 @@ public final class Sort implements ShellCommand {
     public int run(Input in, Output out, Context ctx) {
         List<Record> rows = new ArrayList<>();
         for (Record r; (r = in.read()) != null;) {
+            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
             rows.add(r);
             if (Rows.overCap("sort", rows.size(), ctx, out)) return 1;
         }
         Comparator<Record> c = Comparator.comparing(r -> Rows.key(r, field), Rows.ORDER);
         rows.sort(reverse ? c.reversed() : c);
-        for (Record r : rows) if (!out.emit(r)) break;
+        for (Record r : rows) {
+            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
+            if (!out.emit(r)) break;
+        }
         return 0;
     }
 }

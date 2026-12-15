@@ -21,6 +21,11 @@ final class Harness {
     int pulled;
 
     static Harness run(ShellCommand cmd, List<Record> in, int maxRows, int stopAfter, String... args) {
+        return run(cmd, in, maxRows, stopAfter, Integer.MAX_VALUE, args);
+    }
+
+    /** Context.isCancelled turns true once {@code cancelAfter} records have been read. */
+    static Harness run(ShellCommand cmd, List<Record> in, int maxRows, int stopAfter, int cancelAfter, String... args) {
         new CommandLine(cmd).parseArgs(args);
         Harness h = new Harness();
         Iterator<Record> it = in.iterator();
@@ -50,7 +55,11 @@ final class Harness {
         Limits limits = (Limits) Proxy.newProxyInstance(Limits.class.getClassLoader(), new Class<?>[] {Limits.class},
                 (p, m, a) -> m.getName().equals("maxBufferedRows") ? maxRows : fail(m.getName()));
         Context ctx = (Context) Proxy.newProxyInstance(Context.class.getClassLoader(), new Class<?>[] {Context.class},
-                (p, m, a) -> m.getName().equals("limits") ? limits : fail(m.getName()));
+                (p, m, a) -> switch (m.getName()) {
+                    case "limits" -> limits;
+                    case "isCancelled" -> h.pulled >= cancelAfter;
+                    default -> fail(m.getName());
+                });
         h.status = cmd.run(input, output, ctx);
         return h;
     }

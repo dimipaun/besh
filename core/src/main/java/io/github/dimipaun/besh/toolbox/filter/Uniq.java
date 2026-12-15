@@ -6,7 +6,9 @@ import java.util.*;
 import picocli.CommandLine.*;
 
 /** Drops repeated records, compared by a field or by the whole record or line. */
-@Command(name = "uniq", description = "Drop repeated records or lines")
+@Command(name = "uniq", description = {"Drop repeated records or lines.",
+        "Unlike Unix uniq it dedupes globally, not only adjacent ones, so it buffers every distinct key (bounded by maxBufferedRows).",
+        "With FIELD on text input there is no such field, so all lines share the missing key."})
 @Accepts(InputKind.ANY)
 @Emits(OutputKind.ANY)
 public final class Uniq implements ShellCommand {
@@ -16,7 +18,8 @@ public final class Uniq implements ShellCommand {
     public int run(Input in, Output out, Context ctx) {
         Set<Object> seen = new HashSet<>();
         for (Record r; (r = in.read()) != null;) {
-            if (!seen.add(Objects.requireNonNullElse(Rows.key(r, field), "\0missing"))) continue;
+            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
+            if (!seen.add(Rows.norm(Rows.key(r, field)))) continue;
             if (Rows.overCap("uniq", seen.size(), ctx, out)) return 1;
             if (!out.emit(r)) break;
         }
