@@ -10,7 +10,7 @@ import java.time.ZoneOffset;
 
 /** Test-only helpers. The key is a fixed test value, not a secret. */
 final class Fixtures {
-    static final byte[] KEY = "test-key-not-secret".getBytes(StandardCharsets.UTF_8);
+    static final byte[] KEY = "test-key-not-secret-0123456789abcdef".getBytes(StandardCharsets.UTF_8);
 
     /** A clock the test can advance. */
     static final class MutableClock extends Clock {

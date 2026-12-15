@@ -51,13 +51,47 @@ class HandleValidationTest {
     void tamperedHandleIsRefused() {
         Target t = s.mintUpload("alice");
         String h = t.handle();
-        char last = h.charAt(h.length() - 1);
-        String bad = h.substring(0, h.length() - 1) + (last == 'A' ? 'B' : 'A');
+        String bad = h.substring(0, h.length() - 1) + (h.endsWith("A") ? 'B' : 'A');
         assertFalse(s.validate("alice", UPLOAD, bad));
         // a handle signed under another key is refused
-        var other = new InMemoryFileStager("other-key".getBytes(StandardCharsets.UTF_8), Fixtures.limits(100, 5, 300),
-            "https://stage.test/s", Duration.ofMinutes(10), clock);
+        var other = new InMemoryFileStager("other-key-other-key-other-key-0123".getBytes(StandardCharsets.UTF_8),
+            Fixtures.limits(100, 5, 300), "https://stage.test/s", Duration.ofMinutes(10), clock);
         assertFalse(s.validate("alice", UPLOAD, other.mintUpload("alice").handle()));
+    }
+
+    @Test
+    void malleatedSignatureIsRefused() {
+        String h = s.mintUpload("alice").handle();
+        assertTrue(s.validate("alice", UPLOAD, h));
+        assertFalse(s.validate("alice", UPLOAD, h + "="));
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        for (char c : alphabet.toCharArray()) {
+            String alt = h.substring(0, h.length() - 1) + c;
+            assertEquals(alt.equals(h), s.validate("alice", UPLOAD, alt), "last char " + c);
+        }
+    }
+
+    @Test
+    void wrongDirectionHandlesAreRefusedByStoreAndRead() throws IOException {
+        Target d = s.mintDownload("alice", "r.csv");
+        assertThrows(SecurityException.class, () -> s.storeUpload(d.handle(), new ByteArrayInputStream(new byte[1])));
+        assertThrows(SecurityException.class, () -> s.openForReading("alice", d.handle()));
+    }
+
+    @Test
+    void constructorValidatesArguments() {
+        var l = Fixtures.limits(100, 5, 300);
+        var ttl = Duration.ofMinutes(1);
+        byte[] k32 = new byte[32];
+        assertThrows(IllegalArgumentException.class, () -> new InMemoryFileStager(new byte[31], l, "u", ttl, clock));
+        assertThrows(IllegalArgumentException.class, () -> new InMemoryFileStager(k32, l, "u", Duration.ZERO, clock));
+        assertThrows(IllegalArgumentException.class, () -> new InMemoryFileStager(k32, l, "u", ttl.negated(), clock));
+        assertThrows(NullPointerException.class, () -> new InMemoryFileStager(null, l, "u", ttl, clock));
+        assertThrows(NullPointerException.class, () -> new InMemoryFileStager(k32, null, "u", ttl, clock));
+        assertThrows(NullPointerException.class, () -> new InMemoryFileStager(k32, l, null, ttl, clock));
+        assertThrows(NullPointerException.class, () -> new InMemoryFileStager(k32, l, "u", null, clock));
+        assertThrows(NullPointerException.class, () -> new InMemoryFileStager(k32, l, "u", ttl, null));
+        assertNotNull(new InMemoryFileStager(k32, l, "u", ttl, clock));
     }
 
     @Test

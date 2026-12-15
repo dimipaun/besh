@@ -18,6 +18,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -29,7 +30,9 @@ import javax.crypto.spec.SecretKeySpec;
  * <p>A handle is {@code b64(user).direction.expiryMillis.b64(ref).b64(hmac)}, signed with the
  * instance key. The only way to use a handle is {@link #parse}, which checks the signature, so a URL
  * or any string this instance did not mint is refused with a {@link SecurityException} (SSRF guard).
- * Every method is synchronized: one lock is enough for a test-grade stager.
+ * The maps are guarded by this instance's lock: mint, validate, open and the bookkeeping steps of
+ * {@code storeUpload} and of a writer's {@code close} take it. Streaming IO (reading an upload body,
+ * buffering a write) happens outside the lock.
  */
 public final class InMemoryFileStager implements FileStager {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._-]{1,128}");
@@ -59,11 +62,18 @@ public final class InMemoryFileStager implements FileStager {
      * @param clock the time source
      */
     public InMemoryFileStager(byte[] key, Limits limits, String baseUrl, Duration ttl, Clock clock) {
+        Objects.requireNonNull(key, "key");
+        if (key.length < 32) {
+            throw new IllegalArgumentException("key must be at least 32 bytes");
+        }
         this.key = key.clone();
-        this.limits = limits;
-        this.baseUrl = baseUrl;
-        this.ttl = ttl;
-        this.clock = clock;
+        this.limits = Objects.requireNonNull(limits, "limits");
+        this.baseUrl = Objects.requireNonNull(baseUrl, "baseUrl");
+        this.ttl = Objects.requireNonNull(ttl, "ttl");
+        if (ttl.isZero() || ttl.isNegative()) {
+            throw new IllegalArgumentException("ttl must be positive");
+        }
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     @Override
@@ -132,7 +142,7 @@ public final class InMemoryFileStager implements FileStager {
                 }
                 closed = true;
                 if (!failed) {
-                    commit(named, user, name, buf.toByteArray());
+                    commit(named, user, name, buf.toByteArray(), clock.instant().plus(ttl));
                 }
             }
         };
@@ -170,11 +180,12 @@ public final class InMemoryFileStager implements FileStager {
             }
         }
         long max = limits.maxStagedObjectBytes();
-        byte[] data = body.readNBytes((int) Math.min(max + 1, Integer.MAX_VALUE - 8));
-        if (data.length > max) {
+        long cap = Math.min(max, Integer.MAX_VALUE - 9);
+        byte[] data = body.readNBytes((int) cap + 1);
+        if (data.length > cap) {
             throw new IOException("upload exceeds " + max + " bytes");
         }
-        commit(uploads, h.user, h.ref, data);
+        commit(uploads, h.user, h.ref, data, h.expires);
     }
 
     @Override
@@ -186,8 +197,8 @@ public final class InMemoryFileStager implements FileStager {
         return open(h.user, h.ref);
     }
 
-    private synchronized void commit(Map<String, Map<String, Obj>> store, String user, String key, byte[] data)
-            throws IOException {
+    private synchronized void commit(Map<String, Map<String, Obj>> store, String user, String key, byte[] data,
+            Instant expires) throws IOException {
         evict();
         Map<String, Obj> mine = store.computeIfAbsent(user, u -> new HashMap<>());
         Obj old = mine.get(key);
@@ -196,7 +207,7 @@ public final class InMemoryFileStager implements FileStager {
         if (count > limits.maxStagedObjectsPerUser() || bytes > limits.maxStagedBytesPerUser()) {
             throw new IOException("staged object limit exceeded for user");
         }
-        mine.put(key, new Obj(data, clock.instant().plus(ttl)));
+        mine.put(key, new Obj(data, expires));
     }
 
     private static int size(Map<String, Map<String, Obj>> store, String user) {
@@ -236,8 +247,10 @@ public final class InMemoryFileStager implements FileStager {
             if (p.length != 5) {
                 throw new SecurityException("not a staging handle");
             }
-            byte[] sig = Base64.getUrlDecoder().decode(p[4]);
-            if (!MessageDigest.isEqual(sig, hmac(p[0] + "." + p[1] + "." + p[2] + "." + p[3]))) {
+            // compare the encoded strings: decoding would accept non-canonical last characters and padding
+            byte[] expected = B64.encodeToString(hmac(p[0] + "." + p[1] + "." + p[2] + "." + p[3]))
+                .getBytes(StandardCharsets.UTF_8);
+            if (!MessageDigest.isEqual(p[4].getBytes(StandardCharsets.UTF_8), expected)) {
                 throw new SecurityException("bad handle signature");
             }
             Instant expires = Instant.ofEpochMilli(Long.parseLong(p[2]));
