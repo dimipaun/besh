@@ -25,7 +25,7 @@ final class PicocliAdapter {
         Emits e = type.getAnnotation(Emits.class);
         Confirm c = type.getAnnotation(Confirm.class);
         List<CommandInfo.OptionInfo> opts = new ArrayList<>();
-        for (OptionSpec o : new CommandLine(newInstance(type)).getCommandSpec().options()) {
+        for (OptionSpec o : commandLine(newInstance(type)).getCommandSpec().options()) {
             opts.add(new CommandInfo.OptionInfo(List.of(o.names()), String.join(" ", o.description()), values(o)));
         }
         return new CommandInfo(cmd.name(), List.copyOf(opts), a == null ? InputKind.TEXT : a.value(),
@@ -35,11 +35,24 @@ final class PicocliAdapter {
     static ShellCommand bind(Class<? extends ShellCommand> type, List<Object> args) {
         ShellCommand instance = newInstance(type);
         try {
-            new CommandLine(instance).parseArgs(args.stream().map(PicocliAdapter::asString).toArray(String[]::new));
+            commandLine(instance).parseArgs(args.stream().map(PicocliAdapter::asString).toArray(String[]::new));
+        } catch (CommandLine.UnmatchedArgumentException ex) {
+            throw new IllegalArgumentException("unknown option or unexpected argument", ex);
+        } catch (CommandLine.ParameterException ex) {
+            // picocli's text echoes the offending value; name only the option or parameter
+            String what = ex.getArgSpec() == null ? "" : " for " + ex.getArgSpec().paramLabel();
+            throw new IllegalArgumentException("invalid or missing value" + what, ex);
         } catch (CommandLine.PicocliException ex) {
-            throw new IllegalArgumentException(ex.getMessage(), ex);
+            throw new IllegalArgumentException("invalid arguments", ex);
         }
         return instance;
+    }
+
+    /** Script input must never reach the filesystem: no @argfiles (also in subcommands), no env or system-property switches. */
+    private static CommandLine commandLine(ShellCommand instance) {
+        CommandLine cl = new CommandLine(instance);
+        cl.setExpandAtFiles(false); // recursive: applies to subcommands too
+        return cl;
     }
 
     private static List<String> values(OptionSpec o) {

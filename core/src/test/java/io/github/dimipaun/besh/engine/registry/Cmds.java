@@ -22,6 +22,8 @@ final class Cmds {
         @Option(names = "--role", description = "the role") Role role;
         @Option(names = "--mode", completionCandidates = Modes.class) String mode;
         @Parameters(arity = "0..*") List<String> rest;
+        @Option(names = "--help", usageHelp = true) boolean help;
+        @Option(names = "--version", versionHelp = true) boolean version;
 
         @Override
         protected int execute() {

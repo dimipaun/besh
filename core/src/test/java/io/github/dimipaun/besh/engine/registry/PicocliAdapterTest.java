@@ -54,4 +54,44 @@ class PicocliAdapterTest {
         assertThatThrownBy(() -> reg.instantiate("greet", List.of("--nope")))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void atFileArgumentBindsLiterallyAndNeverReadsTheFile(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        var f = dir.resolve("args.txt");
+        java.nio.file.Files.writeString(f, "--secret-content-xyz");
+        var c = (Cmds.Greet) reg.instantiate("greet", List.of("@" + f));
+        assertThat(c.rest).containsExactly("@" + f);
+    }
+
+    @Test
+    void errorMessagesCarryNoFilePathsOrFileContent(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        var f = dir.resolve("args.txt");
+        java.nio.file.Files.writeString(f, "--secret-content-xyz");
+        assertThatThrownBy(() -> reg.instantiate("greet", List.of("--role", "@" + f)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageNotContaining("secret-content-xyz")
+                .hasMessageNotContaining(dir.toString());
+    }
+
+    @Test
+    void helpPrintsNothingAndDoesNotExit() {
+        var out = new java.io.ByteArrayOutputStream();
+        var err = new java.io.ByteArrayOutputStream();
+        var so = System.out;
+        var se = System.err;
+        System.setOut(new java.io.PrintStream(out));
+        System.setErr(new java.io.PrintStream(err));
+        try {
+            var c = (Cmds.Greet) reg.instantiate("greet", List.of("--help"));
+            assertThat(c.help).isTrue();
+            reg.instantiate("greet", List.of("--version"));
+        } finally {
+            System.setOut(so);
+            System.setErr(se);
+        }
+        assertThat(out.size()).isZero();
+        assertThat(err.size()).isZero();
+    }
 }

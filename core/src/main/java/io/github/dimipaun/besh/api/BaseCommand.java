@@ -33,7 +33,8 @@ public abstract class BaseCommand implements ShellCommand {
     protected abstract int execute();
 
     /**
-     * Sends a formatted text line downstream, like {@link Output#print}.
+     * Sends a text line downstream, like {@link Output#print}. This forwards to {@code print}, and formats
+     * with {@link String#format} only when {@code args} are given, so a bare string may contain {@code %}.
      *
      * @param format a {@link String#format} pattern
      * @param args the values

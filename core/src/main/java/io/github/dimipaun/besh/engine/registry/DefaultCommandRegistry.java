@@ -35,7 +35,7 @@ public final class DefaultCommandRegistry implements CommandRegistry {
      * @return this registry
      * @throws IllegalArgumentException if the class is not a command or its name is taken
      */
-    public DefaultCommandRegistry register(Class<? extends ShellCommand> type) {
+    public synchronized DefaultCommandRegistry register(Class<? extends ShellCommand> type) {
         CommandInfo info = PicocliAdapter.describe(type);
         if (types.putIfAbsent(info.name(), type) != null) {
             throw new IllegalArgumentException("command '" + info.name() + "' is already registered");
@@ -56,18 +56,21 @@ public final class DefaultCommandRegistry implements CommandRegistry {
     }
 
     @Override
-    public Collection<CommandInfo> commands() {
+    public synchronized Collection<CommandInfo> commands() {
         return List.copyOf(infos.values());
     }
 
     @Override
-    public Optional<CommandInfo> find(String name) {
+    public synchronized Optional<CommandInfo> find(String name) {
         return Optional.ofNullable(infos.get(name));
     }
 
     @Override
     public ShellCommand instantiate(String name, List<Object> args) {
-        Class<? extends ShellCommand> type = types.get(name);
+        Class<? extends ShellCommand> type;
+        synchronized (this) {
+            type = types.get(name);
+        }
         if (type == null) {
             throw new IllegalArgumentException("unknown command '" + name + "'");
         }

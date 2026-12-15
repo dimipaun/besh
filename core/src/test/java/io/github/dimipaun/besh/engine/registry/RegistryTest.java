@@ -29,6 +29,41 @@ class RegistryTest {
     }
 
     @Test
+    void concurrentRegisterFindAndInstantiateStayConsistent() throws Exception {
+        for (int round = 0; round < 200; round++) {
+            var reg = new DefaultCommandRegistry();
+            var pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+            try {
+                var go = new java.util.concurrent.CountDownLatch(1);
+                var jobs = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+                jobs.add(pool.submit(() -> {
+                    go.await();
+                    reg.register(Cmds.Greet.class).register(Cmds.Plain.class);
+                    return null;
+                }));
+                for (int i = 0; i < 3; i++) {
+                    jobs.add(pool.submit(() -> {
+                        go.await();
+                        for (int k = 0; k < 200; k++) {
+                            reg.commands().forEach(c -> reg.instantiate(c.name(), List.of()));
+                            if (reg.find("greet").isPresent()) {
+                                reg.instantiate("greet", List.of());
+                            }
+                        }
+                        return null;
+                    }));
+                }
+                go.countDown();
+                for (var j : jobs) {
+                    j.get();
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+    }
+
+    @Test
     void unknownCommandRejected() {
         assertThatThrownBy(() -> new DefaultCommandRegistry().instantiate("nope", List.of()))
                 .isInstanceOf(IllegalArgumentException.class);
