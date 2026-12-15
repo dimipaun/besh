@@ -10,12 +10,14 @@ public interface ShellService {
     /**
      * Plans a script without running it. Plan-time authorization covers every command, including
      * those inside blocks and substitutions. A denial is decided before any missing item is reported
-     * (F50), and confirm items appear only when nothing else is missing (F38).
+     * (F50), and before any plan error other than a parse error. An {@link Prepared.Invalid} never names a
+     * command the user may not run (F50). Confirm items appear only when nothing else is missing (F38).
      *
      * @param user the authenticated user
      * @param script the script text
      * @param vars the script variables
-     * @param files path to handle map from the request
+     * @param files path to handle map from the request; a value of {@code /dev/null} (the reserved
+     *     {@code File: <path>=/dev/null}) discards that {@code @path} output
      * @param flags request flags such as {@code errexit}, {@code nounset}, {@code pipefail}
      * @param confirmed true only after the protocol layer verified an HMAC token bound to this request
      *         (F17, F44); a caller-supplied flag is never trusted
