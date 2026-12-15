@@ -48,6 +48,15 @@ class HandleValidationTest {
     }
 
     @Test
+    void nonRoundTrippingUserIsRefusedAtMint() {
+        Target q = s.mintUpload("a?");
+        assertThrows(IllegalArgumentException.class, () -> s.mintUpload("a\uD800"));
+        assertThrows(IllegalArgumentException.class, () -> s.mintDownload("a\uD800", "f"));
+        assertTrue(s.validate("a?", UPLOAD, q.handle()));
+        assertFalse(s.validate("a\uD800", UPLOAD, q.handle()));
+    }
+
+    @Test
     void tamperedHandleIsRefused() {
         Target t = s.mintUpload("alice");
         String h = t.handle();

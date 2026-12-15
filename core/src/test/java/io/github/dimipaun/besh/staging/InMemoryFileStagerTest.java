@@ -73,6 +73,13 @@ class InMemoryFileStagerTest {
     }
 
     @Test
+    void negativeSizeLimitFailsClosedLikeOverCap() {
+        var s = Fixtures.stager(new Fixtures.MutableClock(), Fixtures.limits(-5, 5, 300));
+        var t = s.mintUpload("alice");
+        assertThrows(IOException.class, () -> s.storeUpload(t.handle(), new ByteArrayInputStream(new byte[] {1})));
+    }
+
+    @Test
     void overCapUploadIsRefusedNotTruncated() throws IOException {
         var s = Fixtures.stager(clock, Fixtures.limits(8, 5, 300));
         var ok = s.mintUpload("alice");

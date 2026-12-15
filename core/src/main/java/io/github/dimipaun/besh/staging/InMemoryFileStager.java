@@ -33,6 +33,11 @@ import javax.crypto.spec.SecretKeySpec;
  * The maps are guarded by this instance's lock: mint, validate, open and the bookkeeping steps of
  * {@code storeUpload} and of a writer's {@code close} take it. Streaming IO (reading an upload body,
  * buffering a write) happens outside the lock.
+ *
+ * <p>Known test-grade limits: an upload body is buffered before the per-user bytes check, so concurrent
+ * uploads can hold N x {@code maxStagedObjectBytes} on the heap. No handle length bound is enforced here;
+ * the HTTP layer must cap URL length. Eviction uses the injected wall clock, so a clock stepping backwards
+ * can make an evicted burned handle usable again.
  */
 public final class InMemoryFileStager implements FileStager {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._-]{1,128}");
@@ -180,7 +185,7 @@ public final class InMemoryFileStager implements FileStager {
             }
         }
         long max = limits.maxStagedObjectBytes();
-        long cap = Math.min(max, Integer.MAX_VALUE - 9);
+        long cap = Math.max(-1, Math.min(max, Integer.MAX_VALUE - 9)); // a negative limit refuses every body
         byte[] data = body.readNBytes((int) cap + 1);
         if (data.length > cap) {
             throw new IOException("upload exceeds " + max + " bytes");
@@ -234,7 +239,11 @@ public final class InMemoryFileStager implements FileStager {
 
     private Target mint(String user, Direction direction, String ref) {
         Instant expires = clock.instant().plus(ttl);
-        String body = B64.encodeToString(user.getBytes(StandardCharsets.UTF_8)) + "." + direction + "."
+        byte[] u = user.getBytes(StandardCharsets.UTF_8);
+        if (!new String(u, StandardCharsets.UTF_8).equals(user)) { // a lone surrogate would become '?'
+            throw new IllegalArgumentException("user is not valid UTF-16");
+        }
+        String body = B64.encodeToString(u) + "." + direction + "."
             + expires.toEpochMilli() + "." + B64.encodeToString(ref.getBytes(StandardCharsets.UTF_8));
         String handle = body + "." + B64.encodeToString(hmac(body));
         return new Target(handle, baseUrl + "/" + handle, expires);
