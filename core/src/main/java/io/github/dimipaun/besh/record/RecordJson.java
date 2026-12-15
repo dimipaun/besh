@@ -4,6 +4,11 @@ import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.core.StreamWriteConstraints;
+import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.databind.JsonSerializer;
+import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -20,7 +25,8 @@ import java.util.Map;
 
 /**
  * Compact JSON and NDJSON codec for {@link Record}. A text record renders as {@code {"line":...}}.
- * Integers read back as Integer, Long or BigInteger, never as doubles; other numbers read as Double.
+ * Nested records are written as their fields (a nested text record as {@code {"line":...}}); read back, every
+ * nested object is a {@link Map}, not a Record. Integers read back as Integer, Long or BigInteger, never as doubles; other numbers read as Double.
  *
  * <p>Reading yields structured records: a text record written then read comes back with
  * {@code isText()} false and a single {@code line} field, so consumers needing plain text must treat a
@@ -36,11 +42,13 @@ public final class RecordJson {
     public static final RecordJson DEFAULT = bounded(1000, Integer.MAX_VALUE, Integer.MAX_VALUE);
 
     private final ObjectMapper mapper;
+    private final int maxDepth;
     private final int maxLineChars;
     private final int maxRecords;
 
-    private RecordJson(ObjectMapper mapper, int maxLineChars, int maxRecords) {
+    private RecordJson(ObjectMapper mapper, int maxDepth, int maxLineChars, int maxRecords) {
         this.mapper = mapper;
+        this.maxDepth = maxDepth;
         this.maxLineChars = maxLineChars;
         this.maxRecords = maxRecords;
     }
@@ -56,10 +64,18 @@ public final class RecordJson {
     public static RecordJson bounded(int maxDepth, int maxLineChars, int maxRecords) {
         JsonFactory f = JsonFactory.builder()
                 .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(maxDepth).build())
+                .streamWriteConstraints(StreamWriteConstraints.builder().maxNestingDepth(maxDepth).build())
                 .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                 .build();
-        ObjectMapper m = new ObjectMapper(f).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-        return new RecordJson(m, maxLineChars, maxRecords);
+        // A nested Record would otherwise be written as a bean; write its fields like a top-level record.
+        SimpleModule mod = new SimpleModule().addSerializer(Record.class, new JsonSerializer<Record>() {
+            @Override
+            public void serialize(Record r, JsonGenerator g, SerializerProvider p) throws IOException {
+                p.defaultSerializeValue(r.fields(), g);
+            }
+        });
+        ObjectMapper m = new ObjectMapper(f).registerModule(mod).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        return new RecordJson(m, maxDepth, maxLineChars, maxRecords);
     }
 
     /**
@@ -115,7 +131,7 @@ public final class RecordJson {
      * @throws IllegalArgumentException if a field is not serialisable or is a non-finite number
      */
     public String write(Record record) {
-        checkFinite(record.fields());
+        checkFinite(record.fields(), 1);
         try {
             return mapper.writeValueAsString(record.fields());
         } catch (JsonProcessingException e) {
@@ -141,7 +157,7 @@ public final class RecordJson {
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> m = mapper.treeToValue(node, LinkedHashMap.class);
-            checkFinite(m);
+            checkFinite(m, 1);
             return new OrderedRecord(m, false);
         } catch (JsonProcessingException e) {
             throw new IllegalArgumentException("invalid JSON: " + e.getOriginalMessage(), e);
@@ -193,11 +209,16 @@ public final class RecordJson {
         return out;
     }
 
-    private static void checkFinite(Object v) {
+    private void checkFinite(Object v, int depth) {
         if (v instanceof Double d && !Double.isFinite(d) || v instanceof Float f && !Float.isFinite(f)) {
             throw new IllegalArgumentException("non-finite number is not valid JSON: " + v);
         }
-        if (v instanceof Map<?, ?> m) m.values().forEach(RecordJson::checkFinite);
-        else if (v instanceof Collection<?> c) c.forEach(RecordJson::checkFinite);
+        boolean container = v instanceof Map || v instanceof Collection || v instanceof Record;
+        if (container && depth > maxDepth) {
+            throw new IllegalArgumentException("record is not JSON-serialisable: nesting deeper than " + maxDepth);
+        }
+        if (v instanceof Record r) checkFinite(r.fields(), depth + 1);
+        else if (v instanceof Map<?, ?> m) m.values().forEach(x -> checkFinite(x, depth + 1));
+        else if (v instanceof Collection<?> c) c.forEach(x -> checkFinite(x, depth + 1));
     }
 }
