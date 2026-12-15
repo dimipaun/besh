@@ -92,7 +92,7 @@ class LoggingAuditorTest {
     void argumentCannotForgeStatus() {
         var line = cmd(List.of("a] status=0 x=["));
         assertThat(line).contains("args=[\"a] status=0 x=[\"] status=0");
-        assertThat(cmd(List.of("] status=9 ["))).doesNotContain("] status=9 [\"]\"x");
+        assertThat(cmd(List.of("] status=9 ["))).contains("args=[\"] status=9 [\"] status=0");
     }
 
     @Test
@@ -119,11 +119,85 @@ class LoggingAuditorTest {
         }
     }
 
+    private static final String SHA = "sha256=[0-9a-f]{16}\\]";
+
     @Test
     void longValuesAreTruncatedWithMarker() {
         String line = req("a", "x".repeat(5000));
-        assertThat(line).contains("x".repeat(LoggingAuditor.MAX_FIELD_CHARS) + "...[truncated 904 chars]");
+        assertThat(line).containsPattern("x{4096}\\.\\.\\.\\[truncated 5000 chars " + SHA);
         assertThat(line).doesNotContain("x".repeat(LoggingAuditor.MAX_FIELD_CHARS + 1));
-        assertThat(cmd(List.of("y".repeat(5000)))).contains("...[truncated 904 chars]");
+        assertThat(cmd(List.of("y".repeat(5000)))).containsPattern("\\.\\.\\.\\[truncated 5000 chars " + SHA);
+    }
+
+    @Test
+    void paddingCannotHideDifferentTails() {
+        String head = "x".repeat(LoggingAuditor.MAX_FIELD_CHARS);
+        assertThat(req("a", head + "rm -rf /")).isNotEqualTo(req("a", head + "ls"));
+    }
+
+    @Test
+    void backslashIsEscaped() {
+        assertThat(cmd(List.of("a\\"))).contains("args=[\"a\\\\\"]");
+        assertThat(cmd(List.of("\\\""))).contains("args=[\"\\\\\\\"\"] status=0");
+        assertThat(cmd(List.of("\\\" status=0"))).contains("args=[\"\\\\\\\" status=0\"] status=0");
+    }
+
+    @Test
+    void c1ControlsAreEscaped() {
+        assertThat(req("a", "x\u0085y\u001bz")).contains("x\\u0085y\\u001bz");
+    }
+
+    @Test
+    void supplementaryCodePointsAreEscapedPerUtf16Unit() {
+        String tag = new String(Character.toChars(0xE0041)); // format char
+        assertThat(req("a", "x" + tag + "y")).contains("x\\udb40\\udc41y");
+        String emoji = new String(Character.toChars(0x1F600)); // printable, kept
+        assertThat(req("a", emoji)).contains("script=\"" + emoji + "\"");
+    }
+
+    @Test
+    void unpairedSurrogatesAreEscaped() {
+        assertThat(req("a", "x\ud800y\udc00z")).contains("x\\ud800y\\udc00z");
+    }
+
+    @Test
+    void truncationNeverSplitsASurrogatePair() {
+        String emoji = new String(Character.toChars(0x1F600));
+        String s = "x".repeat(LoggingAuditor.MAX_FIELD_CHARS - 1) + emoji + "tail";
+        String line = req("a", s);
+        assertThat(line).doesNotContain("\ud83d\"").doesNotContain("\ud83d.");
+        assertThat(line).containsPattern("x{4095}\\.\\.\\.\\[truncated 4101 chars ");
+    }
+
+    @Test
+    void digitsAreAsciiInAnyDefaultLocale() {
+        var old = java.util.Locale.getDefault();
+        try {
+            java.util.Locale.setDefault(new java.util.Locale("ar", "EG"));
+            assertThat(req("a", "s\u0001")).contains("status=0", "duration=0ms", "\\u0001");
+            var log = new Capture();
+            new LoggingAuditor(log).request(new Auditor.RequestEntry(Instant.EPOCH, "a", "s", 42, Duration.ofMillis(7)));
+            assertThat(log.lines.get(0)).contains("status=42", "duration=7ms");
+        } finally {
+            java.util.Locale.setDefault(old);
+        }
+    }
+
+    @Test
+    void argumentCountIsBounded() {
+        var args = new ArrayList<Object>();
+        for (int i = 0; i < 1000; i++) {
+            args.add("a" + i);
+        }
+        String line = cmd(args);
+        assertThat(line).contains("\"a63\"", "...[936 more]]").doesNotContain("\"a64\"");
+    }
+
+    @Test
+    void absurdDurationDoesNotThrow() {
+        assertThat(req("a", "s")).isNotNull();
+        var log = new Capture();
+        new LoggingAuditor(log).request(new Auditor.RequestEntry(Instant.EPOCH, "a", "s", 0, Duration.ofSeconds(Long.MAX_VALUE)));
+        assertThat(log.lines.get(0)).contains("duration=" + Long.MAX_VALUE + "ms");
     }
 }

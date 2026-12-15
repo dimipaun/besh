@@ -18,7 +18,11 @@ public record DefaultLimits(long maxBodyBytes, int maxHeaderCount, int maxScript
     private static final long KIB = 1024;
     private static final long MIB = 1024 * KIB;
 
-    /** Validates that every limit is positive. */
+    /**
+     * Validates that every limit is positive and cross-checks them: per-user concurrency must not exceed the
+     * total, and the largest staged object must not exceed the per-user staged bytes. Callers comparing
+     * deadlines must be overflow-safe and must not cast the {@code long} limits to {@code int}.
+     */
     public DefaultLimits {
         positive("maxBodyBytes", maxBodyBytes);
         positive("maxHeaderCount", maxHeaderCount);
@@ -303,8 +307,10 @@ public record DefaultLimits(long maxBodyBytes, int maxHeaderCount, int maxScript
         /**
          * Builds the limits.
          *
-         * @return the limits
-         * @throws IllegalArgumentException if any value is not positive
+         * <p>Applies the same cross-checks as the constructor (per-user values must not exceed their totals).
+         * Callers comparing deadlines must be overflow-safe and must not cast {@code long} limits to {@code int}.
+         *
+         * @throws IllegalArgumentException if any value is not positive or a cross-check fails
          */
         public DefaultLimits build() {
             return new DefaultLimits(maxBodyBytes, maxHeaderCount, maxScriptLength, maxVarNestingDepth,
