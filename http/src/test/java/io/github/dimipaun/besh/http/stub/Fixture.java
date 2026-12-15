@@ -84,7 +84,10 @@ public record Fixture(String name, List<Exchange> exchanges) {
     }
 
     private static Request request(String name, List<String> lines) {
-        String[] start = lines.getFirst().substring(4).split(" ", 2);
+        String[] start = lines.getFirst().substring(4).trim().split(" +", 2);
+        if (start.length != 2 || start[1].isBlank()) {
+            throw new IllegalArgumentException(name + ": request line needs a method and a path: " + lines.getFirst());
+        }
         Map<String, String> headers = new LinkedHashMap<>();
         int i = 1;
         for (; i < lines.size() && !lines.get(i).isEmpty(); i++) {
@@ -108,7 +111,12 @@ public record Fixture(String name, List<Exchange> exchanges) {
     }
 
     private static Response response(String name, List<String> lines) {
-        int status = Integer.parseInt(lines.getFirst().substring(4).trim());
+        int status;
+        try {
+            status = Integer.parseInt(lines.getFirst().substring(4).trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(name + ": response line needs a numeric status: " + lines.getFirst(), e);
+        }
         Map<String, String> headers = new LinkedHashMap<>();
         int i = 1;
         for (; i < lines.size() && !lines.get(i).isEmpty(); i++) {

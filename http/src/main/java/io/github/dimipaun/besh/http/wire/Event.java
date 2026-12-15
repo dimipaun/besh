@@ -76,6 +76,11 @@ public sealed interface Event {
      * @param vars all script-level variables
      */
     record End(int status, Map<String, Object> vars) implements Event {
+        /** Deep-copies {@code vars}, so the event cannot change after it is built. */
+        public End {
+            vars = ScriptRequest.copy(vars);
+        }
+
         @Override public String type() {
             return "end";
         }

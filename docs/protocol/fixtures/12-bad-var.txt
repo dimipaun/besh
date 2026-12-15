@@ -1,4 +1,4 @@
-# 12-bad-var: a duplicate Var name and an illegal Var name are each a 400; header errors count lines in the body (line 1 = first header line).
+# 12-bad-var: a duplicate Var name and an illegal Var name are each a 400 with where=header; header errors count lines in the body (line 1 = first header line).
 >>> POST /besh
 Content-Type: application/x-besh
 Authorization: Bearer test-token-not-secret
@@ -10,7 +10,7 @@ users
 <<< 400
 Content-Type: application/json
 
-{"error":"duplicate Var: limit","line":2,"column":1}
+{"error":"duplicate Var: limit","where":"header","line":2,"column":1}
 >>> POST /besh
 Content-Type: application/x-besh
 Authorization: Bearer test-token-not-secret
@@ -21,4 +21,4 @@ users
 <<< 400
 Content-Type: application/json
 
-{"error":"invalid Var name: 1x","line":1,"column":1}
+{"error":"invalid Var name: 1x","where":"header","line":1,"column":1}

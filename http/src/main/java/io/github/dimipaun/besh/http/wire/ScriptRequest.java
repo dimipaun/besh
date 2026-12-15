@@ -21,8 +21,27 @@ public record ScriptRequest(String script, Map<String, Object> vars, Map<String,
 
     /** Copies the collections so the record is immutable. */
     public ScriptRequest {
-        vars = Collections.unmodifiableMap(new LinkedHashMap<>(vars)); // Map.copyOf would reject a null value (Var: x=null)
+        vars = copy(vars);
         files = Map.copyOf(files);
         flags = Set.copyOf(flags);
+    }
+
+    /** Deep, unmodifiable copy of a JSON-like map; keeps nulls (Map.copyOf would reject {@code Var: x=null}) and order. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> copy(Map<String, Object> m) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        m.forEach((k, v) -> out.put(k, deep(v)));
+        return Collections.unmodifiableMap(out);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object deep(Object v) {
+        if (v instanceof Map<?, ?> m) {
+            return copy((Map<String, Object>) m);
+        }
+        if (v instanceof java.util.List<?> l) {
+            return Collections.unmodifiableList(l.stream().map(ScriptRequest::deep).collect(java.util.stream.Collectors.toList()));
+        }
+        return v;
     }
 }

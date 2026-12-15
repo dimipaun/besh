@@ -19,4 +19,4 @@ users
 <<< 400
 Content-Type: application/json
 
-{"error":"Content-Type must be application/x-besh"}
+{"error":"Content-Type must be application/x-besh","where":"header"}

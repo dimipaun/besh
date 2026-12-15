@@ -36,15 +36,20 @@ public interface ProtocolHandler {
      * Returns a case-insensitive copy of the headers, the form {@link #handle} requires.
      *
      * @param raw the headers as the transport received them
-     * @return an unmodifiable case-insensitive map of unmodifiable value lists
+     * @return an unmodifiable case-insensitive map of unmodifiable value lists; a header sent twice, in any case,
+     *     keeps every value, so a handler can detect the duplicate (docs/protocol.md, "Request"); null names are skipped
      */
     static Map<String, List<String>> headers(Map<String, List<String>> raw) {
         Map<String, List<String>> out = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        raw.forEach((k, v) -> out.merge(k, List.copyOf(v), (a, b) -> {
-            List<String> both = new ArrayList<>(a);
-            both.addAll(b);
-            return List.copyOf(both);
-        }));
+        raw.forEach((k, v) -> {
+            if (k != null) { // some servers expose the status line under a null key
+                out.merge(k, List.copyOf(v), (a, b) -> {
+                    List<String> both = new ArrayList<>(a);
+                    both.addAll(b);
+                    return List.copyOf(both);
+                });
+            }
+        });
         return Collections.unmodifiableMap(out);
     }
 
@@ -55,6 +60,8 @@ public interface ProtocolHandler {
          * Sends the status and headers and opens the body; call once. A 200 body is NDJSON and is streamed
          * chunked. {@code headers} carries the extra response headers the protocol needs (CORS, {@code
          * WWW-Authenticate}, {@code Cache-Control}, {@code Referrer-Policy}); {@code Content-Type} is not repeated there.
+         * Names must be HTTP tokens and values must contain no CR or LF; the caller guarantees it, and an
+         * implementation may refuse or strip a violation (response splitting).
          *
          * @param status the HTTP status
          * @param contentType the {@code Content-Type}

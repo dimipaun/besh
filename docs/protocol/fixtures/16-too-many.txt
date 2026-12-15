@@ -1,0 +1,12 @@
+# 16-too-many: while the user already has the maximum concurrent requests running (the demo host allows 1), another is a 429 with Retry-After.
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+users
+<<< 429
+Content-Type: application/json
+Retry-After: 1
+
+{"error":"too many concurrent requests"}

@@ -22,7 +22,18 @@ class FixtureFormatTest {
 
     static final List<String> NAMES = List.of("01-run", "02-missing-file", "03-missing-var", "04-confirm",
             "05-syntax-error", "06-render-text", "07-complete", "08-cancel", "09-download", "10-unauthenticated",
-            "11-denied", "12-bad-var", "13-cross-origin");
+            "11-denied", "12-bad-var", "13-cross-origin", "14-invalid-handle", "15-too-large", "16-too-many", "17-ping");
+    /** The status of every exchange, pinned so that editing a fixture's status fails here. */
+    static final Map<String, List<Integer>> STATUSES = Map.ofEntries(
+            Map.entry("01-run", List.of(200)), Map.entry("02-missing-file", List.of(428, 200)),
+            Map.entry("03-missing-var", List.of(428, 200)), Map.entry("04-confirm", List.of(428, 428, 200)),
+            Map.entry("05-syntax-error", List.of(400)), Map.entry("06-render-text", List.of(200)),
+            Map.entry("07-complete", List.of(200, 200)), Map.entry("08-cancel", List.of(200)),
+            Map.entry("09-download", List.of(200, 200)), Map.entry("10-unauthenticated", List.of(401)),
+            Map.entry("11-denied", List.of(403)), Map.entry("12-bad-var", List.of(400, 400)),
+            Map.entry("13-cross-origin", List.of(403, 400)), Map.entry("14-invalid-handle", List.of(400, 428)),
+            Map.entry("15-too-large", List.of(413)), Map.entry("16-too-many", List.of(429)),
+            Map.entry("17-ping", List.of(200)));
     static final Set<String> HEADERS = Set.of("Var", "File", "Set", "Confirm", "Render", "Complete");
     static final Pattern PLACEHOLDER = Pattern.compile("<(upload-url|download-url|token)(:\\d+)?>");
     /** Response field that may hold each placeholder kind. */
@@ -30,7 +41,8 @@ class FixtureFormatTest {
     static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
-    void thirteenFixturesExist() {
+    void allFixturesExist() {
+        assertThat(STATUSES.keySet()).containsExactlyInAnyOrderElementsOf(NAMES);
         assertThat(Fixture.all().stream().map(Fixture::name)).containsExactlyElementsOf(NAMES);
     }
 
@@ -42,6 +54,10 @@ class FixtureFormatTest {
     }
 
     static void check(Fixture f) {
+        if (STATUSES.containsKey(f.name())) { // ad-hoc fixtures in tests are not pinned
+            assertThat(f.exchanges().stream().map(x -> x.response().status()).toList())
+                    .as(f.name() + " pinned statuses").isEqualTo(STATUSES.get(f.name()));
+        }
         assertThat(f.exchanges()).as(f.name()).isNotEmpty();
         Set<String> bound = new HashSet<>();
         for (Fixture.Exchange x : f.exchanges()) {
@@ -82,7 +98,7 @@ class FixtureFormatTest {
     }
 
     private static void response(Fixture f, Fixture.Response r, Set<String> bound) {
-        assertThat(List.of(200, 400, 401, 403, 428)).as(f.name()).contains(r.status());
+        assertThat(List.of(200, 400, 401, 403, 413, 428, 429)).as(f.name()).contains(r.status());
         List<JsonNode> nodes = new ArrayList<>();
         for (String line : r.lines()) {
             try {
@@ -96,6 +112,7 @@ class FixtureFormatTest {
         }
         if (r.status() != 200) {
             assertThat(nodes).as(f.name()).hasSize(1);
+            assertThat(r.status() == 429 ? r.headers() : Map.of("Retry-After", "")).as(f.name()).containsKey("Retry-After");
             status(f, r.status(), nodes.getFirst());
             return;
         }
@@ -123,7 +140,7 @@ class FixtureFormatTest {
                 assertThat(v).as(f.name()).doesNotContain("<upload-url", "<download-url", "<token");
             }
         } else if (n.isObject()) {
-            n.fields().forEachRemaining(e -> placeholders(f, e.getValue(), e.getKey(), bound));
+            n.properties().forEach(e -> placeholders(f, e.getValue(), e.getKey(), bound));
         } else if (n.isArray()) {
             n.forEach(c -> placeholders(f, c, field, bound));
         }
@@ -137,11 +154,17 @@ class FixtureFormatTest {
         }
         assertThat(body.path("error").isTextual()).as(f.name() + " error").isTrue();
         if (status == 400) {
+            assertThat(body.path("where").asText()).as(f.name() + " where").isIn("header", "script");
             assertThat(body.has("line")).as(f.name() + " line and column go together").isEqualTo(body.has("column"));
             if (body.has("line")) {
                 assertThat(body.get("line").asInt(0)).as(f.name() + " line").isGreaterThanOrEqualTo(1);
                 assertThat(body.get("column").asInt(0)).as(f.name() + " column").isGreaterThanOrEqualTo(1);
             }
+        }
+        if (status == 400 && body.path("error").asText().startsWith("invalid file handle")) {
+            assertThat(body.path("file").isTextual()).as(f.name() + " file field").isTrue();
+            assertThat(body.path("error").asText()).as(f.name()).endsWith(body.get("file").asText());
+            assertThat(body.path("where").asText()).as(f.name()).isEqualTo("header");
         }
         if (status == 403 && body.path("error").asText().startsWith("not available")) {
             assertThat(body.path("denied").isArray() && !body.get("denied").isEmpty()).as(f.name() + " denied list").isTrue();
@@ -165,7 +188,7 @@ class FixtureFormatTest {
                 assertThat(!e.has("description") || e.get("description").isTextual()).as(at + ".description").isTrue();
             }
             case "localFile" -> assertThat(e.size()).as(at + " has no fields").isEqualTo(1);
-            case "ping" -> throw new AssertionError(f.name() + ": a fixture never contains ping");
+            case "ping" -> assertThat(e.size()).as(at + " has no fields").isEqualTo(1);
             case "end" -> {
                 assertThat(e.path("status").isInt()).as(at + ".status").isTrue();
                 assertThat(e.path("vars").isObject()).as(at + ".vars").isTrue();
@@ -193,6 +216,51 @@ class FixtureFormatTest {
             other |= !kind.equals("confirm");
         }
         assertThat(confirm && other).as(f.name() + " confirm only after files and variables resolve").isFalse();
+    }
+
+    @Test
+    void everyStatusAndEventInTheDocIsInAFixture() throws Exception {
+        String doc = Files.readString(Path.of(System.getProperty("besh.fixtures")).getParent().getParent().resolve("protocol.md"));
+        Set<Integer> used = new HashSet<>();
+        Set<String> types = new HashSet<>();
+        for (Fixture f : Fixture.all()) {
+            f.exchanges().forEach(x -> {
+                used.add(x.response().status());
+                if (x.response().status() == 200) {
+                    x.response().lines().forEach(l -> types.add(JSON_TYPE.matcher(l).results().findFirst().map(m -> m.group(1)).orElse("?")));
+                }
+            });
+        }
+        Set<Integer> documented = new HashSet<>();
+        Matcher s = Pattern.compile("(?m)^\\| (\\d{3}) \\|").matcher(doc.substring(doc.indexOf("## Responses"), doc.indexOf("**Precedence")));
+        while (s.find()) {
+            documented.add(Integer.parseInt(s.group(1)));
+        }
+        Set<String> events = new HashSet<>();
+        Matcher e = Pattern.compile("(?m)^\\| `(\\w+)` \\|").matcher(doc.substring(doc.indexOf("## Events"), doc.indexOf("- Ignore unknown")));
+        while (e.find()) {
+            events.add(e.group(1));
+        }
+        assertThat(documented).isNotEmpty().isEqualTo(used);
+        assertThat(events).isNotEmpty().isEqualTo(types);
+    }
+
+    static final Pattern JSON_TYPE = Pattern.compile("\"type\":\"(\\w+)\"");
+
+    @Test
+    void parserRejectsAMissingPathAndANonNumericStatus() {
+        assertThatThrownBy(() -> Fixture.parse("x", ">>> POST\n\n\ncat\n<<< 200\n\n")).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("path");
+        assertThatThrownBy(() -> Fixture.parse("x", ">>> POST /\n\n\ncat\n<<< abc\n\n")).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("status");
+    }
+
+    @Test
+    void changingAFixtureStatusFails() throws Exception {
+        assertThatThrownBy(() -> check(Fixture.parse("10-unauthenticated", read("10-unauthenticated").replace("<<< 401", "<<< 403"))))
+                .isInstanceOf(AssertionError.class).hasMessageContaining("pinned statuses");
+        assertThatThrownBy(() -> check(Fixture.parse("14-invalid-handle", read("14-invalid-handle").replace(",\"file\":\"./users.csv\"", ""))))
+                .isInstanceOf(AssertionError.class).hasMessageContaining("file field");
+        assertThatThrownBy(() -> check(Fixture.parse("05-syntax-error", read("05-syntax-error").replace(",\"where\":\"script\"", ""))))
+                .isInstanceOf(AssertionError.class).hasMessageContaining("where");
     }
 
     private static String read(String name) throws Exception {

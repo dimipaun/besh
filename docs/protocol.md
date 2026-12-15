@@ -1,6 +1,6 @@
 # Besh client protocol (client spec v0.1)
 
-This is the contract between a Besh server and any client. The server is `besh-http`; the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the thirteen fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one.
+This is the contract between a Besh server and any client. The server is `besh-http`; the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the seventeen fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one.
 
 The protocol is stateless. Each request is one `POST` carrying a script; the server keeps nothing between requests. The client is the session store: it sends variables back (F27).
 
@@ -18,7 +18,7 @@ users | head -n $limit
 ```
 
 - The method is `POST` and `Content-Type` is exactly `application/x-besh`. A different content type is a 400. The type forces a CORS preflight, so a hostile web page cannot run commands as a cookie-authenticated user (F36).
-- A request with an `Origin` header is refused with 403 unless the host allow-lists that origin (F36, F40). Native clients send no `Origin`. HTTP header names are case-insensitive: `origin` and `ORIGIN` are the same header, and the map a transport gives the handler is case-insensitive (`ProtocolHandler.headers`), so the guard cannot be skipped by a change of case.
+- A request with an `Origin` header is refused with 403 unless the host allow-lists that origin (F36, F40). Native clients send no `Origin`. Browsers also send `Origin` on a same-origin `POST`, so a host that serves its own page allow-lists its own origin. A credentialed (cookie) request from an allowed origin also needs `Access-Control-Allow-Credentials: true` in the response, and that header is never sent with a wildcard origin (see CORS). More than one `Origin` header (even in a different case) is a 403, and more than one `Content-Type` header is a 400: the handler sees every value in `ProtocolHandler.headers`, and a repeated value is refused rather than picked from. HTTP header names are case-insensitive: `origin` and `ORIGIN` are the same header, and the map a transport gives the handler is case-insensitive (`ProtocolHandler.headers`), so the guard cannot be skipped by a change of case.
 - The body is UTF-8: a header block, one **mandatory blank line** (even when there are no headers), then the script exactly as typed (F40). A body without the blank line is a 400.
 
 ### Body framing
@@ -29,7 +29,7 @@ users | head -n $limit
 - **Script.** The script is every byte after the blank line, exactly as sent, including any trailing newline and any CR. The server neither adds nor strips a newline. Fixtures hold a script without a trailing newline.
 - **Duplicates.** A repeated `Set`, `Confirm`, `Render` or `Complete` header, and a repeated `File` path, is a 400 (a repeated `Var` name already is). Put several flags in one `Set` line.
 - **Values.** An unquoted `File` path must not start with `"` (a quoted path is a JSON string). An unknown `Set` flag is a 400. A `Render` value other than `text` is a 400. A `Complete` offset below 0, above the script length, or between the two halves of a surrogate pair is a 400.
-- **Positions.** A 400 for a script that does not parse reports `line` and `column` relative to the **script text**: line 1 is the first script line (not a body line), and the column counts UTF-16 code units from 1. A 400 for a header reports them relative to the **body**: line 1 is the first header line. A header error's `error` text names the header (`duplicate Var: limit`).
+- **Positions.** A 400 for a script that does not parse reports `line` and `column` relative to the **script text**: line 1 is the first script line (not a body line), and the column counts UTF-16 code units from 1. A 400 for a header reports them, when it has them, relative to the **body**: line 1 is the first header line; a header error with no position (a wrong `Content-Type`, an invalid `File` handle) omits both. Every 400 body carries `"where"`: `"header"` (the request framing or a header, so `line` counts from the body) or `"script"` (the script text, so `line` counts from the script), which tells the two `line` bases apart. A header error's `error` text names the header (`duplicate Var: limit`).
 - Authentication reads only transport credentials (HTTP headers or cookies), never the body (F11). Authentication is host-defined and outside this protocol.
 
 ### Headers
@@ -52,7 +52,7 @@ The status is sent before any output.
 | Status | Meaning | Body |
 | --- | --- | --- |
 | 200 | Accepted and started. Not success: the `end` event carries the result. | NDJSON events, `Content-Type: application/x-ndjson`, chunked |
-| 400 | Malformed request, a script that does not parse, or a `File` handle the server rejects. | `{"error": "...", "line": n, "column": n}`; `line` and `column` (1-based, UTF-16 code units; see Positions) are present together when the error has a position, as for a syntax error or a bad header |
+| 400 | Malformed request, a script that does not parse, or a `File` handle the server rejects. | `{"error": "...", "where": "header" or "script", "line": n, "column": n}`; `line` and `column` (1-based, UTF-16 code units; see Positions) are present together when the error has a position. A rejected `File` handle also has `"file": "<path>"`, the `File` header's path, JSON-escaped |
 | 401 | No or invalid credentials. Carries `WWW-Authenticate` (the scheme is host-defined). | `{"error": "..."}` |
 | 403 | Origin not allowed, or at least one denied command. | `{"error": "..."}`; for commands also `"denied": ["name", ...]` |
 | 413 | The request body exceeds the server's limit. | `{"error": "..."}` |
@@ -60,6 +60,8 @@ The status is sent before any output.
 | 429 | The user has too many concurrent requests (F45). Carries `Retry-After`. | `{"error": "..."}` |
 
 **Precedence.** When several statuses apply, the first of these wins: wrong `Content-Type` or `Origin` (400, 403) -> 401 -> 429 -> 413 -> header or parse error (400) -> denied command (403) -> missing file or variable (428) -> missing confirmation (428). A 400 never names a command the user may not run (F50).
+
+**Echoed variables.** Every `end.vars` entry the server emits is a valid `Var` under the server's own limits, so a client that echoes them back never locks itself into 400s. If a 400 with `where` = `header` still names a `Var` (an `invalid Var` or `duplicate Var` error), the client drops that variable and reposts.
 
 Error and 428 bodies are one JSON object, `Content-Type: application/json`.
 
@@ -88,14 +90,14 @@ A `confirm` item appears only once no file and no variable is missing (D12, F38)
 
 - The server never dereferences a `File` value: it does not fetch it, open it or follow it. The value must be `/dev/null` or an upload URL the server minted.
 - The handle is the last non-empty segment of the URL's path, percent-decoded; the query and fragment are ignored. A value that is not an absolute `http` or `https` URL, has no path segment, or is a download URL (its handle has the wrong direction), is a 400. `FileStager.validate` takes that handle.
-- A handle that is unknown, expired, minted for another user or not minted by this server is a 400 (`invalid file handle for ./users.csv`); one message covers all four so it is no oracle. A client that gets it drops its cached handle for that path and reposts without the `File` header, which yields a fresh 428 `file` item.
+- A handle that is unknown, expired, minted for another user or not minted by this server is a 400 (`invalid file handle for ./users.csv`); one message covers all four so it is no oracle. The 400 body carries `"file": "<path>"`, so a client drops its cached handle for that path without reading the `error` text, then reposts without the `File` header, which yields a fresh 428 `file` item.
 - A valid handle whose `PUT` has not landed (nothing was uploaded, or the upload is incomplete) is a 428 `file` item with a fresh upload URL, as if no `File` header were sent. This keeps the resolve loop a single path: every 428 `file` item means "upload this, then repost".
 
 ### Confirmation
 
 Ask the user each `prompt` of the `confirm` items. If every one is accepted, repost the identical request with `Confirm: <token>` added. There is one token for the whole script; it covers every `confirm` item (F17). The token is bound to the user, the script and the `Var`, `Set` and `File` headers, so changing any of them needs a new confirmation (F44). It expires after 60 seconds. Replaying the identical request inside that window is accepted (F44). A client must never send `Confirm` before the server has asked.
 
-- **Identical** means the same parsed values: the same script text and the same `Var` names and JSON values (numbers by numeric value), `Set` flags (as a set) and `File` path-to-handle pairs. Header order, spacing inside a JSON value and the `Authorization` credential's form do not matter.
+- **Identical** means the same parsed values: the same script text and the same `Var` names and JSON values (numbers by exact decimal value: a `BigDecimal` comparison that ignores trailing zeros, so `1.0` equals `1` but `9007199254740993` differs from `9007199254740992`), `Set` flags (as a set) and `File` path-to-handle pairs. Header order, spacing inside a JSON value and the `Authorization` credential's form do not matter.
 - A `Confirm` that is invalid, expired, minted for another user or request, or not asked for is **ignored**, as if absent. The server then resolves the request normally and, if a confirmation is needed, issues a fresh 428 `confirm` with a new token. It fails closed: nothing a bad token says can run a script.
 
 ## Events
@@ -121,7 +123,7 @@ A 200 body is newline-delimited JSON: one object per line, each with a `type`.
 
 A request with `Complete: <offset>` asks for completions at that offset in the script; `Var` and the other headers apply as usual. The response is a 200 stream of `candidate` events and then `end` (F24). The server offers only commands the user may run.
 
-A completion request never gets 400 for a script that is partial or does not parse (the unparseable part just yields no candidates), never 403 for a denied command (it is not offered) and never 428 (missing files, variables and confirmations are ignored). It still gets 400 for a bad header or offset, 401, 413 and 429. Its `end` carries `status` 0 and `vars` `{}`; the client must not replace its variables from it.
+A completion request never gets 400 for a script that is partial or does not parse (the unparseable part just yields no candidates), never 403 for a denied command (it is not offered) and never 428 (missing files, variables and confirmations are ignored). It still gets 400 for a bad header or offset or a wrong `Content-Type`, 403 for a disallowed `Origin` (the CSRF and content-type checks run before `Complete` is routed), 401, 413 and 429. Its `end` carries `status` 0 and `vars` `{}`; the client must not replace its variables from it.
 
 When the cursor is directly after `@`, the stream has no `candidate` events and carries one `{"type":"localFile"}` event, then `end`. The server cannot list the client's files, so the client completes the path on its own disk.
 
@@ -139,7 +141,7 @@ File bytes never pass through the script endpoint (F47, F44).
 
 ## CORS
 
-For an allow-listed origin, the server answers `OPTIONS <endpoint>` with 204 and `Access-Control-Allow-Origin: <that origin>`, `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers: Content-Type` (plus `Authorization` when the host uses it), `Access-Control-Max-Age` and `Vary: Origin`. Every response to an allow-listed origin carries `Access-Control-Allow-Origin` and `Vary: Origin`. A preflight from any other origin is a 403 with no CORS headers. Origins are compared as exact strings. `Origin: null` never matches the allow-list, even if the list contains the text `null`. The wire `Response.start` takes the extra headers for this.
+For an allow-listed origin, the server answers `OPTIONS <endpoint>` with 204 and `Access-Control-Allow-Origin: <that origin>`, `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers: Content-Type` (plus `Authorization` when the host uses it), `Access-Control-Max-Age` and `Vary: Origin`. Every response to an allow-listed origin carries `Access-Control-Allow-Origin` and `Vary: Origin`. A preflight from any other origin is a 403 with no CORS headers. Origins are compared as exact strings. For credentialed requests the answer also carries `Access-Control-Allow-Credentials: true`, never together with a wildcard origin. `Origin: null` never matches the allow-list, even if the list contains the text `null`. The wire `Response.start` takes the extra headers for this.
 
 ## Security notes
 
@@ -179,10 +181,10 @@ Content-Type: application/x-ndjson
 
 - A request starts with a line beginning `>>> ` (column 0) followed by the method and path, then HTTP headers, a blank line, and the body (Besh headers, a blank line, the script). A response starts with `<<< ` followed by the status, then HTTP headers, a blank line, and the body. Trailing blank lines are ignored.
 - Requests that expect success carry `Authorization: Bearer test-token-not-secret`; transport authentication is host-defined and the value is a dummy. Fixture 10 omits it on purpose.
-- Compare a response by status, then by JSON value line by line, not by text. A fixture never contains `ping`: pings are timing-dependent, so a replay drops `ping` events before comparing.
+- Compare a response by status, then by JSON value line by line, not by text. A `ping` line in a fixture (17) only marks where one may appear: pings are timing-dependent, so a replay drops `ping` events from both sides before comparing.
 - **Placeholders** stand for values the server mints: `<upload-url>`, `<download-url>` and `<token>`, each optionally numbered (`<upload-url:2>`) so one fixture can hold two of a kind; the numbered form is a separate name. They appear only as a whole JSON string value in a response, in the field of their kind (`"upload":"<upload-url>"`, `"download":"<download-url>"`, `"token":"<token>"`), and as a whole header value or the whole handle after `=` in a request (`Confirm: <token>`, `File: ./users.csv=<upload-url>`). On replay, a response placeholder matches any non-empty string and **binds** to the value received; the binding lasts to the end of the fixture, and each placeholder name is bound once per fixture. A later request substitutes the bound value. A placeholder used in a request before a response bound it is a fixture error. These three are the only placeholders.
 - **`!disconnect`** is a line that may end the last response. The replayer reads the response lines before it, then closes the connection, and the server must cancel the pipeline; no `end` line is expected (fixture 08).
-- Fixture commands (`users`, `t2r`, `head`, `cat`, `purge`, `slow-count`) come from the demo host. `purge` carries a confirmation; `drop-db` and `frobnicate` are denied or unknown.
+- Fixture commands (`users`, `t2r`, `head`, `cat`, `purge`, `slow-count`) come from the demo host. `purge` carries a confirmation; the demo host limits a body to 64 bytes (fixture 15) and a user to one concurrent request (fixture 16); `drop-db` and `frobnicate` are denied or unknown.
 
 | Fixture | Covers |
 | --- | --- |
@@ -190,12 +192,16 @@ Content-Type: application/x-ndjson
 | `02-missing-file` | 428 `file`, upload URL, repost with `File` |
 | `03-missing-var` | 428 `variable` under `nounset` |
 | `04-confirm` | `confirm` only after the file resolves, `Confirm` token |
-| `05-syntax-error` | 400 with line and column, relative to the script text |
+| `05-syntax-error` | 400 with `where` = `script`, line and column relative to the script text |
 | `06-render-text` | `Render: text` |
 | `07-complete` | `candidate` events, `localFile` after `@` |
 | `08-cancel` | `!disconnect` |
 | `09-download` | `file` event with `download`; `File: ...=/dev/null` |
 | `10-unauthenticated` | 401 |
 | `11-denied` | 403 listing every denied command, before any 428 |
-| `12-bad-var` | 400 for a duplicate and an invalid `Var` name; position relative to the body |
+| `12-bad-var` | 400 for a duplicate and an invalid `Var` name; `where` = `header`, position relative to the body |
 | `13-cross-origin` | 403 for a foreign `Origin`; 400 for a wrong content type |
+| `14-invalid-handle` | 400 with the machine-readable `file` field, then the fresh 428 |
+| `15-too-large` | 413 |
+| `16-too-many` | 429 with `Retry-After` |
+| `17-ping` | a `ping` event in a stream |
