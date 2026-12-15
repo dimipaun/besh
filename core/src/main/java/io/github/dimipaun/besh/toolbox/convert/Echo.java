@@ -1,0 +1,37 @@
+package io.github.dimipaun.besh.toolbox.convert;
+
+import io.github.dimipaun.besh.api.*;
+import java.util.List;
+import java.util.Map;
+import picocli.CommandLine.Command;
+
+/** Injects its arguments into the pipe: a string as text, a record as a record, a list as one record per element. */
+@Command(name = "echo", description = "Emit strings as text, records as records, lists as one record per element")
+@Accepts(InputKind.NONE)
+@Emits(OutputKind.ANY)
+public class Echo implements ShellCommand {
+    @Override
+    @SuppressWarnings("unchecked")
+    public int run(Input in, Output out, Context ctx) {
+        for (Object arg : ctx.rawArgs()) {
+            if (arg instanceof String s) {
+                if (!out.print(s)) return 0;
+            } else if (arg instanceof Map<?, ?> m) {
+                if (!out.emit(new OrderedRecord((Map<String, Object>) m, false))) return 0;
+            } else if (arg instanceof List<?> l) {
+                for (Object e : l) {
+                    if (!(e instanceof Map<?, ?> m)) return bad(out);
+                    if (!out.emit(new OrderedRecord((Map<String, Object>) m, false))) return 0;
+                }
+            } else {
+                return bad(out);
+            }
+        }
+        return 0;
+    }
+
+    private static int bad(Output out) {
+        out.err("echo: pipe elements must be records; quote a string to emit text");
+        return 2;
+    }
+}
