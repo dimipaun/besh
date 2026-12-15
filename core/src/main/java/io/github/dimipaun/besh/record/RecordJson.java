@@ -1,17 +1,17 @@
 package io.github.dimipaun.besh.record;
 
 import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.core.StreamWriteConstraints;
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.databind.JsonSerializer;
-import com.fasterxml.jackson.databind.SerializerProvider;
-import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializerProvider;
+import com.fasterxml.jackson.databind.module.SimpleModule;
 import io.github.dimipaun.besh.api.OrderedRecord;
 import io.github.dimipaun.besh.api.Record;
 import java.io.IOException;
@@ -25,8 +25,9 @@ import java.util.Map;
 
 /**
  * Compact JSON and NDJSON codec for {@link Record}. A text record renders as {@code {"line":...}}.
- * Nested records are written as their fields (a nested text record as {@code {"line":...}}); read back, every
- * nested object is a {@link Map}, not a Record. Integers read back as Integer, Long or BigInteger, never as doubles; other numbers read as Double.
+ * Nested records are written as their fields (a nested text record as {@code {"line":...}}); read back,
+ * every nested object is a {@link Map}, not a Record. Integers read back as Integer, Long or BigInteger,
+ * never as doubles; other numbers read as Double.
  *
  * <p>Reading yields structured records: a text record written then read comes back with
  * {@code isText()} false and a single {@code line} field, so consumers needing plain text must treat a
@@ -54,7 +55,7 @@ public final class RecordJson {
     }
 
     /**
-     * Creates a codec that enforces read bounds, each failing with {@link IllegalArgumentException}.
+     * Creates a codec that enforces bounds on reads and, for {@code maxDepth}, writes, each failing with {@link IllegalArgumentException}.
      *
      * @param maxDepth maximum JSON nesting depth
      * @param maxLineChars maximum characters in one NDJSON line, or in one {@link #fromJson} input
@@ -153,7 +154,7 @@ public final class RecordJson {
         try {
             JsonNode node = mapper.readTree(json);
             if (node == null || !node.isObject()) {
-                throw new IllegalArgumentException("expected a JSON object: " + json);
+                throw new IllegalArgumentException("expected a JSON object");
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> m = mapper.treeToValue(node, LinkedHashMap.class);
@@ -217,7 +218,7 @@ public final class RecordJson {
         if (container && depth > maxDepth) {
             throw new IllegalArgumentException("record is not JSON-serialisable: nesting deeper than " + maxDepth);
         }
-        if (v instanceof Record r) checkFinite(r.fields(), depth + 1);
+        if (v instanceof Record r) checkFinite(r.fields(), depth); // a Record and its fields are one JSON level
         else if (v instanceof Map<?, ?> m) m.values().forEach(x -> checkFinite(x, depth + 1));
         else if (v instanceof Collection<?> c) c.forEach(x -> checkFinite(x, depth + 1));
     }
