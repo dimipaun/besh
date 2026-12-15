@@ -1,0 +1,10 @@
+# 10-unauthenticated: no transport credentials is a 401 (F11).
+>>> POST /besh
+Content-Type: application/x-besh
+
+
+users
+<<< 401
+Content-Type: application/json
+
+{"error":"authentication required"}

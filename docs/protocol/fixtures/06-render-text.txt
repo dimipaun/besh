@@ -1,0 +1,15 @@
+# 06-render-text: Render: text makes the server render the table; each line is a text record (D20).
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Render: text
+
+users | head -n 2
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"out","record":{"line":"name   role"}}
+{"type":"out","record":{"line":"alice  admin"}}
+{"type":"out","record":{"line":"bob    viewer"}}
+{"type":"end","status":0,"vars":{}}

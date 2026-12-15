@@ -1,0 +1,22 @@
+# 14-invalid-handle: an unknown, expired or foreign File handle is a 400 whose file field names the path to drop; the client reposts without that File header and gets a fresh 428 (no English parsing).
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+File: ./users.csv=https://host/stage/not-minted-here
+
+cat @./users.csv | t2r --csv
+<<< 400
+Content-Type: application/json
+
+{"error":"invalid file handle for ./users.csv","where":"header","file":"./users.csv"}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+cat @./users.csv | t2r --csv
+<<< 428
+Content-Type: application/json
+
+{"missing":[{"kind":"file","name":"./users.csv","upload":"<upload-url>"}]}

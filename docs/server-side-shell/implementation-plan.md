@@ -126,6 +126,7 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 
 ### T7: Parser
 - Acceptance: the parser builds T4's AST for every v1 construct (spec, "First version"): pipes, lists, assignment, command substitution, redirection (`> @path` is local, plain `> name` is a server object), `if`/`then`/`elif`/`else`/`fi`, `for x in …; do …; done`, `while …; do …; done`, record and list literals with interpolated `$var` and `$(…)`, spread, and `each { … }` blocks (F41). Each spec example in "Record Literals: Syntax Examples" parses. `echo {"name": "alice", "age": }` fails with "expected value after ':'" at the `}`, 1-based column 31 (F37). Bash array syntax (`a[0]=…`, `${a[@]}`) is rejected (F5). A newline separates commands like `;` (F49), and `>>` is rejected as not in v1. The target of a plain `> name` redirect must be a literal server-object name (a v1 rule of T7, not required by F43). A non-literal command word (`$c`) or `@` path (`@$f`) is a parse error (F43). A bare scalar pipeline source is a parse-time error saying pipe elements must be records. Here documents, subshells, functions and `case` are rejected with "not supported in v1" (F6).
+- T7 rejects `$(`, backticks and any nested expansion inside `${...}`; the planner treats it as a leaf, so anything else would bypass plan-time authorization and @Confirm detection.
 - Files: `core/src/main/java/io/github/dimipaun/besh/lang/parse/**` (new), `core/src/test/java/io/github/dimipaun/besh/lang/parse/**` (new).
 - Interfaces: consumes T6's `Lexer` and T4's AST; implements `Parser`.
 - Tests: `ParserTest`, `ParserErrorTest`, `SpecLiteralExamplesTest`, `LiteralCommandWordTest`, `MultiLineScriptTest`.
@@ -211,6 +212,7 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Depends on: T3, for `ExpressionEngine`.
 - Commit: `feat(expr): filter expression language`
 - Reviewer tier: standard.
+- Regex contract: use `io.github.dimipaun.besh.util.SafeRegex` and `RegexGuard` (RE2/J, linear time; no `java.util.regex`). Owner decision (visible to users): the `matches` expression syntax is therefore the RE2 dialect, with no backreferences, lookaround or possessive quantifiers, repeat counts up to 1000, and `(?P<name>...)` groups. Cap pattern length before `SafeRegex.compile`.
 
 ### T15: Toolbox: sources and converters
 - Acceptance: `echo` turns a string into a text record, a record literal into a record, and a list literal into one record per element. `cat` emits a staged object's lines as text, and refuses a server path (`cat /etc/passwd` fails, D22). `t2r` splits on whitespace into `f1…` by default, with options for CSV, JSON, a delimiter, a pattern, field names or a header line. `r2t` produces compact JSON by default, with options for CSV, JSON or a template. `split` chops a string on whitespace or a delimiter. `describe` emits each distinct field set with its types. `t2r --pattern` uses a deadline-checked character sequence. Each command declares `@Accepts`/`@Emits` (F7, F29).
@@ -222,6 +224,7 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Depends on: T3, for the command interfaces.
 - Commit: `feat(toolbox): echo, cat, t2r, r2t, split, describe`
 - Reviewer tier: opus (the D22 guard in `cat`).
+- Regex contract: use `io.github.dimipaun.besh.util.SafeRegex` and `RegexGuard` (RE2/J, linear time; no `java.util.regex`). Owner decision (visible to users): the `t2r --pattern` syntax is therefore the RE2 dialect, with no backreferences, lookaround or possessive quantifiers, repeat counts up to 1000, and `(?P<name>...)` groups. Cap pattern length before `SafeRegex.compile`.
 
 ### T16: Toolbox: record filters
 - Acceptance: `select` picks and renames fields. `get` reaches nested values by a dotted path. `sort`, `uniq`, `head`, `tail` and `count` take a field name on records and work on text otherwise (spec, "Naming Principle"). `group` counts or sums by a field. `head` stops its upstream through `emit` returning false. `sort`, `uniq`, `group` and `tail` fail with an error past the `Limits` buffered-row cap (F45).
@@ -244,6 +247,7 @@ This plan builds Besh v1: the shell language, the record pipeline, the built-in 
 - Depends on: T3, for the command and expression interfaces.
 - Commit: `feat(toolbox): grep/where, test and each`
 - Reviewer tier: standard.
+- Regex contract: use `io.github.dimipaun.besh.util.SafeRegex` and `RegexGuard` (RE2/J, linear time; no `java.util.regex`). Owner decision (visible to users): the `grep` pattern syntax is therefore the RE2 dialect, with no backreferences, lookaround or possessive quantifiers, repeat counts up to 1000, and `(?P<name>...)` groups. Cap pattern length before `SafeRegex.compile`.
 
 ### T18: Staging
 - Acceptance: `InMemoryFileStager` mints an upload target per missing file, issues opaque handles signed with an HMAC under a per-instance key and bound to the user, the direction and an expiry, validates a handle before resolving it, and refuses any other URL, a foreign user's handle, a wrong-direction handle or an expired one (F9, F39). Plain `> name` objects are namespaced per user (D22). Per-user object count and bytes are bounded, and expired objects are evicted (F45). An upload handle is write-once: a second store is refused, so staged content cannot change after a confirmation (F44). Object names must match the allowlist `[A-Za-z0-9._-]{1,128}` and not start with `.` or `-`, validated by the core before delegating; `InMemoryFileStager` also refuses bad names (defence in depth; `ObjectNameTest` stays), and a name never reaches another user's namespace. The interpreter and protocol layer resolve `/dev/null`; it never reaches the stager. The stager opens staged objects as streams, and mints download targets for `> @path` output (D11). Object size is bounded by `Limits`. It is documented as test-only.
