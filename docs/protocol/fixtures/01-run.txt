@@ -1,0 +1,17 @@
+# 01-run: a script that resolves runs; the stream ends with the status and every script variable (F27).
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Var: env="staging"
+Var: limit=2
+Set: errexit nounset
+
+users | head -n $limit
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"out","record":{"name":"alice","role":"admin"}}
+{"type":"out","record":{"name":"bob","role":"viewer"}}
+{"type":"err","message":"warning: carol has no role"}
+{"type":"end","status":0,"vars":{"env":"staging","limit":2}}
