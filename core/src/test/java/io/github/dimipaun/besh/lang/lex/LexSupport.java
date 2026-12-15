@@ -9,8 +9,16 @@ final class LexSupport {
     private LexSupport() {}
 
     static Limits limits(int literalDepth) {
+        return limits(literalDepth, Integer.MAX_VALUE);
+    }
+
+    static Limits limits(int literalDepth, int scriptLength) {
         return (Limits) Proxy.newProxyInstance(Limits.class.getClassLoader(), new Class<?>[] {Limits.class},
-                (p, m, a) -> m.getName().equals("maxLiteralNestingDepth") ? (Object) literalDepth : null);
+                (p, m, a) -> switch (m.getName()) {
+                    case "maxLiteralNestingDepth" -> (Object) literalDepth;
+                    case "maxScriptLength" -> (Object) scriptLength;
+                    default -> null;
+                });
     }
 
     static List<Token> lex(String src) {

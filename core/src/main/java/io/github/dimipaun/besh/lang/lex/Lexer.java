@@ -5,6 +5,7 @@ import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.lang.Token;
 import io.github.dimipaun.besh.lang.Token.Type;
 import io.github.dimipaun.besh.spi.Limits;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -12,16 +13,23 @@ import java.util.List;
  * Turns script source into tokens with positions. Literals and substitutions are single tokens holding their raw
  * source; the parser reads inside them. Adjacent pieces of one argument (for example {@code a"b"$c}) are separate
  * tokens whose positions touch. Shortcut: a {@code #} inside {@code $(...)} is not treated as a comment, so a
- * comment holding an unbalanced paren inside a substitution is a lex error.
+ * comment holding an unbalanced paren inside a substitution is a lex error. Nesting is tracked with an explicit
+ * stack, so depth never overflows the Java stack whatever the limit; bracket kinds must match ({@code [1)} is a lex
+ * error). Columns count UTF-16 chars, so a non-BMP character takes two. Backslash-newline (or CRLF) continues a line.
  */
 public final class Lexer {
     private final int maxDepth;
+    private final int maxLength;
 
     public Lexer(Limits limits) {
         this.maxDepth = limits.maxLiteralNestingDepth();
+        this.maxLength = limits.maxScriptLength();
     }
 
     public List<Token> lex(String s) {
+        if (s.length() > maxLength) {
+            throw new ParseException(new Position(0, 1, 1), "script longer than " + maxLength + " characters");
+        }
         return new Run(s).run();
     }
 
@@ -29,6 +37,9 @@ public final class Lexer {
         private final String s;
         private final List<Token> out = new ArrayList<>();
         private int i;
+        private int posOff;
+        private int line = 1;
+        private int lineStart;
 
         Run(String s) {
             this.s = s;
@@ -39,6 +50,10 @@ public final class Lexer {
                 char c = s.charAt(i);
                 if (c == '\\' && s.startsWith("\n", i + 1)) {
                     i += 2; // line continuation
+                } else if (c == '\\' && s.startsWith("\r\n", i + 1)) {
+                    i += 3;
+                } else if (isControl(c)) {
+                    throw new ParseException(pos(i), "unexpected control character U+" + String.format("%04X", (int) c));
                 } else if (c == ' ' || c == '\t' || c == '\r') {
                     i++;
                 } else if (c == '\n') {
@@ -77,9 +92,9 @@ public final class Lexer {
                     }
                     add(Type.SINGLE_QUOTED, i, e + 1);
                 }
-                case '"' -> add(Type.DOUBLE_QUOTED, i, skipDouble(i, 0));
+                case '"' -> add(Type.DOUBLE_QUOTED, i, group(i));
                 case '$' -> dollar();
-                case '[' -> add(Type.LIST_LITERAL, i, scan(i, 1));
+                case '[' -> add(Type.LIST_LITERAL, i, group(i));
                 case '}' -> add(Type.BLOCK_CLOSE, i, i + 1);
                 case '{' -> {
                     int j = i + 1;
@@ -88,7 +103,7 @@ public final class Lexer {
                     }
                     boolean record = j < s.length() && (s.charAt(j) == '"' || s.charAt(j) == '\'');
                     if (record) {
-                        add(Type.RECORD_LITERAL, i, scan(i, 1));
+                        add(Type.RECORD_LITERAL, i, group(i));
                     } else {
                         add(Type.BLOCK_OPEN, i, i + 1);
                     }
@@ -118,9 +133,9 @@ public final class Lexer {
         private void dollar() {
             char n = i + 1 < s.length() ? s.charAt(i + 1) : 0;
             if (n == '(') {
-                add(Type.COMMAND_SUBSTITUTION, i, scan(i + 1, 1));
+                add(Type.COMMAND_SUBSTITUTION, i, group(i + 1));
             } else if (n == '{') {
-                add(Type.BRACED_VARIABLE, i, scan(i + 1, 1));
+                add(Type.BRACED_VARIABLE, i, group(i + 1));
             } else if (n == '?') {
                 add(Type.VARIABLE, i, i + 2);
             } else if (Character.isLetter(n) || n == '_') {
@@ -142,51 +157,71 @@ public final class Lexer {
             }
         }
 
-        /** Index after the bracket matching the opener at {@code from}; {@code depth} is the nesting of that opener. */
-        private int scan(int from, int depth) {
-            int at = from > 0 && s.charAt(from - 1) == '$' ? from - 1 : from; // errors point at the '$'
-            if (depth > maxDepth) {
-                throw new ParseException(pos(at), "literal nesting deeper than " + maxDepth);
+        /**
+         * Index after the group opened at {@code from} (one of {@code ( { [ "}). Iterative, with a stack of open
+         * positions, so nesting depth never costs Java stack. Bracket kinds must match: {@code [1)} is a lex error.
+         */
+        private int group(int from) {
+            ArrayDeque<Integer> open = new ArrayDeque<>();
+            int brackets = 0;
+            open.push(from);
+            if (s.charAt(from) != '"' && ++brackets > maxDepth) {
+                throw new ParseException(pos(at(from)), "literal nesting deeper than " + maxDepth);
             }
             int k = from + 1;
-            while (k < s.length()) {
+            while (!open.isEmpty()) {
+                if (k >= s.length()) {
+                    int o = open.peek();
+                    char oc = s.charAt(o);
+                    throw new ParseException(pos(oc == '"' ? o : at(o)), oc == '"' ? "unterminated double quote"
+                            : "unterminated " + (oc == '(' ? "command substitution"
+                            : oc == '[' ? "list literal" : s.charAt(o - 1) == '$' ? "expansion" : "literal or expansion"));
+                }
                 char c = s.charAt(k);
-                if (c == '\'') {
+                boolean inQuote = s.charAt(open.peek()) == '"';
+                if (inQuote && c == '\\') {
+                    k += 2;
+                } else if (inQuote && c == '"') {
+                    open.pop();
+                    k++;
+                } else if (!inQuote && c == '\'') {
                     int e = s.indexOf('\'', k + 1);
                     if (e < 0) {
                         throw new ParseException(pos(k), "unterminated single quote");
                     }
                     k = e + 1;
-                } else if (c == '"') {
-                    k = skipDouble(k, depth);
-                } else if (c == '(' || c == '{' || c == '[') {
-                    k = scan(k, depth + 1);
-                } else if (c == ')' || c == '}' || c == ']') {
-                    return k + 1;
+                } else if (!inQuote && c == '"') {
+                    open.push(k++);
+                } else if (c == '(' || c == '{' || c == '[' ? !inQuote : inQuote && c == '$' && k + 1 < s.length()
+                        && (s.charAt(k + 1) == '(' || s.charAt(k + 1) == '{')) {
+                    if (c == '$') {
+                        k++;
+                    }
+                    if (++brackets > maxDepth) {
+                        throw new ParseException(pos(at(k)), "literal nesting deeper than " + maxDepth);
+                    }
+                    open.push(k++);
+                } else if (!inQuote && (c == ')' || c == '}' || c == ']')) {
+                    char want = switch (s.charAt(open.pop())) {
+                        case '(' -> ')';
+                        case '{' -> '}';
+                        default -> ']';
+                    };
+                    if (c != want) {
+                        throw new ParseException(pos(k), "mismatched '" + c + "', expected '" + want + "'");
+                    }
+                    brackets--;
+                    k++;
                 } else {
                     k++;
                 }
             }
-            throw new ParseException(pos(at), "unterminated " + (s.charAt(from) == '(' ? "command substitution"
-                    : s.charAt(from) == '[' ? "list literal" : s.charAt(from) == '{' ? "literal or expansion" : "expansion"));
+            return k;
         }
 
-        /** Index after the double-quoted string opening at {@code from}; its {@code $(...)} counts toward nesting. */
-        private int skipDouble(int from, int depth) {
-            int k = from + 1;
-            while (k < s.length()) {
-                char c = s.charAt(k);
-                if (c == '\\') {
-                    k += 2;
-                } else if (c == '"') {
-                    return k + 1;
-                } else if (c == '$' && k + 1 < s.length() && (s.charAt(k + 1) == '(' || s.charAt(k + 1) == '{')) {
-                    k = scan(k + 1, depth + 1);
-                } else {
-                    k++;
-                }
-            }
-            throw new ParseException(pos(from), "unterminated double quote");
+        /** Errors for a {@code $(} or {@code ${} point at the '$'. */
+        private int at(int opener) {
+            return s.charAt(opener) != '[' && opener > 0 && s.charAt(opener - 1) == '$' ? opener - 1 : opener;
         }
 
         private void add(Type t, int from, int to) {
@@ -194,23 +229,30 @@ public final class Lexer {
             i = to;
         }
 
+        /** Amortised O(1) for the in-order calls tokens make; an earlier offset (errors only) rescans. */
         private Position pos(int off) {
-            int line = 1;
-            int col = 1;
-            for (int k = 0; k < off; k++) {
-                if (s.charAt(k) == '\n') {
+            if (off < posOff) {
+                posOff = 0;
+                line = 1;
+                lineStart = 0;
+            }
+            for (; posOff < off; posOff++) {
+                if (s.charAt(posOff) == '\n') {
                     line++;
-                    col = 1;
-                } else {
-                    col++;
+                    lineStart = posOff + 1;
                 }
             }
-            return new Position(off, line, col);
+            return new Position(off, line, off - lineStart + 1);
         }
     }
 
     private static boolean isBreak(char c) {
-        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '|' || c == ';' || c == '&' || c == '<' || c == '>';
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || isControl(c) || c == '|' || c == ';' || c == '&' || c == '<' || c == '>';
+    }
+
+    /** Control characters other than tab, CR and LF are never valid outside quotes. */
+    private static boolean isControl(char c) {
+        return (c < 0x20 && c != '\t' && c != '\r' && c != '\n') || c == 0x7f;
     }
 
     private static boolean isWordEnd(char c) {
