@@ -74,6 +74,8 @@ public sealed interface Node {
     /**
      * {@code ${...}}; {@code expression} is the raw text between the braces. T7 validates it and rejects
      * bash array forms (F5); consumers must not re-lex it.
+     * T7 rejects {@code $(}, backticks and any nested expansion inside {@code ${...}}; the planner treats it as a
+     * leaf, so anything else would bypass plan-time authorization and @Confirm detection.
      */
     record BracedVariable(String expression, Position position) implements WordPart {}
 
