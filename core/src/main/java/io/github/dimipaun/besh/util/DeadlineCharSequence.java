@@ -13,11 +13,10 @@ import java.util.function.Supplier;
  * also refuses input longer than {@code maxLength} with {@link RegexBudgetExceeded.Reason#TOO_LONG}. The text is
  * copied with {@code toString()} once, so later changes to a mutable input are not seen.
  *
- * <p>Limits, honestly: this bounds only work that goes through {@code charAt}. {@code java.util.regex} reads every
- * input char that way, including each backtracking step, so a catastrophic pattern trips the guard. Work that never
- * reads is not bounded at all: {@code Pattern.compile}, {@link #length()}, {@link #subSequence(int, int)}, and
- * matcher loops that consume no input (see {@link RegexGuard} for the pattern scan that covers those). Nothing here
- * can interrupt a running match; thread interruption and executor timeouts do not stop {@code java.util.regex}.
+ * <p>Limits, honestly: this bounds only work that goes through {@code charAt}. The RE2/J engine behind
+ * {@link SafeRegex} reads every input char that way. Work that never reads is not bounded here: pattern compilation,
+ * {@link #length()} and {@link #subSequence(int, int)}. Nothing here can interrupt a running match; thread interruption
+ * and executor timeouts do not stop the engine, the check on read is the only brake.
  * Not thread-safe: the shared counter is a plain int.
  */
 public final class DeadlineCharSequence implements CharSequence {

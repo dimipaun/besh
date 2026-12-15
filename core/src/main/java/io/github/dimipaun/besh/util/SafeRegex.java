@@ -1,0 +1,73 @@
+package io.github.dimipaun.besh.util;
+
+import com.google.re2j.Pattern;
+import com.google.re2j.PatternSyntaxException;
+import java.util.Objects;
+
+/**
+ * A compiled regular expression in the RE2 dialect, run in time linear in the input (see {@link RegexGuard}).
+ * Immutable and thread-safe: one instance may be shared by many threads. This is the only regex type besh code outside
+ * this class may use; {@code java.util.regex} is not used, and no RE2/J type appears in a public signature.
+ *
+ * <p>Dialect differences from {@code java.util.regex} that users will hit (in {@code matches}, {@code t2r --pattern},
+ * {@code grep}):
+ * <ul>
+ *   <li>no backreferences ({@code (a)\1}), no lookahead or lookbehind ({@code (?=..)}, {@code (?<=..)}), no atomic
+ *       groups, no possessive quantifiers ({@code a*+}); these are syntax errors;
+ *   <li>repeat counts are at most 1000, and nested repeats whose product is too large are refused;
+ *   <li>named groups are {@code (?P<name>...)} (RE2/J also accepts {@code (?<name>...)});
+ *   <li>{@code \Z} is not supported (use {@code \z} for end of text); {@code $} without MULTILINE matches only at the
+ *       very end of the text;
+ *   <li>Unicode classes are {@code \pL}, {@code \p{Greek}}, {@code \PL}; {@code \p{Alpha}}, {@code \p{javaLowerCase}}
+ *       and POSIX-style {@code \p{Lower}} are not Java's;
+ *   <li>only the flags {@link #CASE_INSENSITIVE}, {@link #MULTILINE} and {@link #DOTALL} exist; Java's COMMENTS,
+ *       LITERAL, UNICODE_CASE, CANON_EQ, UNIX_LINES and UNICODE_CHARACTER_CLASS have no equivalent (inline
+ *       {@code (?i)}, {@code (?m)}, {@code (?s)}, {@code (?U)} work inside the pattern).
+ * </ul>
+ *
+ * <p>Callers must still cap pattern length themselves before building a pattern from user data; {@link #compile}
+ * refuses anything over {@value #MAX_PATTERN_LENGTH} chars as a backstop.
+ */
+public final class SafeRegex {
+    /** Case-insensitive matching. */
+    public static final int CASE_INSENSITIVE = 1;
+    /** {@code ^} and {@code $} match at line boundaries. */
+    public static final int MULTILINE = 2;
+    /** {@code .} matches a newline. */
+    public static final int DOTALL = 4;
+    /** Longest accepted pattern, in chars. */
+    public static final int MAX_PATTERN_LENGTH = 4096;
+
+    private static final int KNOWN_FLAGS = CASE_INSENSITIVE | MULTILINE | DOTALL;
+
+    final Pattern pattern;
+
+    private SafeRegex(Pattern pattern) {
+        this.pattern = pattern;
+    }
+
+    /**
+     * Compiles a pattern.
+     *
+     * @param flags any combination of {@link #CASE_INSENSITIVE}, {@link #MULTILINE}, {@link #DOTALL}
+     * @throws RegexSyntaxException if the pattern is too long, malformed or outside the RE2 dialect; the message never
+     *     contains the pattern
+     * @throws IllegalArgumentException if {@code flags} has an unknown bit
+     * @throws NullPointerException if {@code pattern} is null
+     */
+    public static SafeRegex compile(String pattern, int flags) {
+        Objects.requireNonNull(pattern, "pattern");
+        if ((flags & ~KNOWN_FLAGS) != 0) throw new IllegalArgumentException("unsupported regex flags");
+        if (pattern.length() > MAX_PATTERN_LENGTH) throw new RegexSyntaxException("pattern too long", -1);
+        int f = 0;
+        if ((flags & CASE_INSENSITIVE) != 0) f |= Pattern.CASE_INSENSITIVE;
+        if ((flags & MULTILINE) != 0) f |= Pattern.MULTILINE;
+        if ((flags & DOTALL) != 0) f |= Pattern.DOTALL;
+        try {
+            return new SafeRegex(Pattern.compile(pattern, f));
+        } catch (PatternSyntaxException e) {
+            // getDescription() is RE2's fixed error code; getMessage()/getPattern() would echo the pattern.
+            throw new RegexSyntaxException("invalid regex: " + e.getDescription(), e.getIndex());
+        }
+    }
+}

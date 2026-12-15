@@ -6,17 +6,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Pattern;
+import com.google.re2j.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 @Timeout(value = 5, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class DeadlineCharSequenceTest {
     @Test
-    void catastrophicPatternTripsDeadline() {
-        var input = new DeadlineCharSequence("a".repeat(40), 100, Instant.now().plusMillis(20), () -> false);
+    void slowMatchTripsDeadline() {
+        var input = new DeadlineCharSequence("a".repeat(20_000_000), 100_000_000, Instant.now().plusMillis(20), () -> false);
         var start = System.nanoTime();
-        assertThatThrownBy(() -> Pattern.compile("(a+)+\\1c").matcher(input).find())
+        assertThatThrownBy(() -> Pattern.compile("(?:a|b)*c").matcher(input).find())
                 .isInstanceOfSatisfying(RegexBudgetExceeded.class, e -> assertThat(e.deadlineExceeded()).isTrue());
         assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
     }
