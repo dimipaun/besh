@@ -1,6 +1,7 @@
 package io.github.dimipaun.besh.util;
 
 import java.time.Instant;
+import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -9,12 +10,15 @@ import java.util.function.Supplier;
  *
  * <p>Every {@code checkEvery} calls to {@link #charAt(int)} (default {@value #DEFAULT_CHECK_EVERY}, counting the first
  * read) it consults the cancellation supplier, then the clock, and throws {@link RegexBudgetExceeded}. The constructor
- * also refuses input longer than {@code maxLength}, so callers need not check that separately.
+ * also refuses input longer than {@code maxLength} with {@link RegexBudgetExceeded.Reason#TOO_LONG}. The text is
+ * copied with {@code toString()} once, so later changes to a mutable input are not seen.
  *
  * <p>Limits, honestly: this bounds only work that goes through {@code charAt}. {@code java.util.regex} reads every
  * input char that way, including each backtracking step, so a catastrophic pattern trips the guard. Work that never
- * reads ({@code Pattern.compile}, {@link #length()}, {@link #subSequence(int, int)}) is not bounded, and the
- * executor's own timeout stays the backstop. Not thread-safe: the shared counter is a plain int.
+ * reads is not bounded at all: {@code Pattern.compile}, {@link #length()}, {@link #subSequence(int, int)}, and
+ * matcher loops that consume no input (see {@link RegexGuard} for the pattern scan that covers those). Nothing here
+ * can interrupt a running match; thread interruption and executor timeouts do not stop {@code java.util.regex}.
+ * Not thread-safe: the shared counter is a plain int.
  */
 public final class DeadlineCharSequence implements CharSequence {
     /** Default number of reads between checks. */
@@ -53,7 +57,9 @@ public final class DeadlineCharSequence implements CharSequence {
      * @param clock source of "now", injectable for tests
      * @param cancelled true once the run is cancelled
      * @param checkEvery reads between checks, at least 1
-     * @throws IllegalArgumentException if text is longer than maxLength or checkEvery is below 1
+     * @throws RegexBudgetExceeded with reason TOO_LONG if text is longer than maxLength
+     * @throws IllegalArgumentException if checkEvery is below 1
+     * @throws NullPointerException if any reference argument is null
      */
     public DeadlineCharSequence(
             CharSequence text,
@@ -62,11 +68,14 @@ public final class DeadlineCharSequence implements CharSequence {
             Supplier<Instant> clock,
             BooleanSupplier cancelled,
             int checkEvery) {
-        if (text.length() > maxLength) {
-            throw new IllegalArgumentException("input length " + text.length() + " exceeds maximum " + maxLength);
-        }
+        Objects.requireNonNull(text, "text");
+        Objects.requireNonNull(deadline, "deadline");
+        Objects.requireNonNull(clock, "clock");
+        Objects.requireNonNull(cancelled, "cancelled");
         if (checkEvery < 1) throw new IllegalArgumentException("checkEvery must be at least 1");
-        this.text = text;
+        var copy = text.toString(); // snapshot: a mutable input must not change under the matcher
+        if (copy.length() > maxLength) throw new RegexBudgetExceeded(RegexBudgetExceeded.Reason.TOO_LONG);
+        this.text = copy;
         this.budget = new Budget(deadline, clock, cancelled, checkEvery);
     }
 

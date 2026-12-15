@@ -8,7 +8,9 @@ import java.time.Instant;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
+@Timeout(value = 5, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class DeadlineCharSequenceTest {
     @Test
     void catastrophicPatternTripsDeadline() {
@@ -40,7 +42,10 @@ class DeadlineCharSequenceTest {
     void refusesInputOverMaxLength() {
         var later = Instant.now().plusSeconds(60);
         assertThatThrownBy(() -> new DeadlineCharSequence("abcd", 3, later, () -> false))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOfSatisfying(RegexBudgetExceeded.class, e -> {
+                    assertThat(e.tooLong()).isTrue();
+                    assertThat(e.getMessage()).doesNotContain("abcd");
+                });
         assertThat(new DeadlineCharSequence("abc", 3, later, () -> false).length()).isEqualTo(3);
     }
 
@@ -74,5 +79,23 @@ class DeadlineCharSequenceTest {
         var seq = new DeadlineCharSequence("abc", 10, Instant.EPOCH, () -> Instant.EPOCH.plusSeconds(1), () -> false, 256);
         assertThatThrownBy(() -> seq.charAt(0))
                 .isInstanceOfSatisfying(RegexBudgetExceeded.class, e -> assertThat(e.deadlineExceeded()).isTrue());
+    }
+
+    @Test
+    void nullsRefused() {
+        var later = Instant.now().plusSeconds(60);
+        assertThatThrownBy(() -> new DeadlineCharSequence(null, 3, later, () -> false))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new DeadlineCharSequence("a", 3, null, () -> false))
+                .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new DeadlineCharSequence("a", 3, later, null)).isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void mutableInputIsSnapshotted() {
+        var sb = new StringBuilder("abc");
+        var seq = new DeadlineCharSequence(sb, 10, Instant.MAX, () -> false);
+        sb.setCharAt(0, 'z');
+        assertThat(seq.charAt(0)).isEqualTo('a');
     }
 }
