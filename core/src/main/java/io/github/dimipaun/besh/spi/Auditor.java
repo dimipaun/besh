@@ -8,7 +8,8 @@ import java.util.List;
 public interface Auditor {
 
     /**
-     * Records a request.
+     * Records a request. A request refused at prepare (denied, invalid or missing items) is audited by
+     * the core, which writes a request entry carrying the denial status; the host does not.
      *
      * @param entry the request entry
      */
@@ -27,7 +28,8 @@ public interface Auditor {
      * @param time when the request arrived
      * @param user the authenticated user, or null if none
      * @param script the script text
-     * @param status the HTTP status returned to the client
+     * @param status the shell exit status of the request (not the HTTP status); a refusal at prepare carries the
+     *         denial's status
      * @param duration how long the request took
      */
     record RequestEntry(Instant time, String user, String script, int status, Duration duration) {

@@ -2,7 +2,11 @@ package io.github.dimipaun.besh.api;
 
 import java.util.List;
 
-/** Runs the stages of one pipeline and connects them. */
+/**
+ * Runs the stages of one pipeline and connects them. Cancellation (time limit, interrupt, a sink that
+ * wants no more) reaches the other stages by the executor wrapping each stage's {@link Context}, so
+ * {@link Context#isCancelled()} turns true in every stage.
+ */
 public interface Executor {
 
     /**

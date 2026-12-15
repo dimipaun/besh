@@ -5,7 +5,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.List;
 
-/** The calling user's staged objects: named, user-scoped, never server files. */
+/**
+ * The calling user's staged objects: named, user-scoped, never server files.
+ *
+ * Convention (T9 implements it; commands never see the original path): the interpreter replaces an
+ * {@code @path} argument with the name of a staged object holding that upload. Names are validated, so
+ * {@code ./users.csv} is never itself a name. {@code > @path} writes to an interpreter-chosen valid name,
+ * later delivered as a download through a {@code file} event ({@link ResultSink#file}).
+ */
 public interface StagedObjects {
 
     /**

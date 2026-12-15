@@ -9,6 +9,12 @@ import java.util.List;
 /**
  * Holds files and objects staged for a user. A handle binds the user, the direction and an expiry;
  * a cross-user, wrong-direction or expired handle is refused with a {@link SecurityException}.
+ *
+ * <p>Convention (T9 implements it; commands never see the original path): the interpreter replaces an
+ * {@code @path} argument with the name of a staged object holding that upload. Names are validated, so
+ * {@code ./users.csv} is never itself a name. {@code > @path} writes to an interpreter-chosen valid name,
+ * later delivered as a download through a {@code file} event ({@link io.github.dimipaun.besh.api.ResultSink#file}).
+ * The stager only holds the objects; it never sees an {@code @path}.
  */
 public interface FileStager {
 
@@ -72,9 +78,11 @@ public interface FileStager {
      * Creates a user-scoped object for writing, for {@code > name} and {@code > @path}.
      *
      * @param user the requesting user
-     * @param name the object name
+     * @param name the object name, validated like {@link #open}'s: no {@code /}, no {@code ..}, no
+     *         control characters
      * @return a stream to write to; close it to finish
      * @throws IOException if a staged-object limit is exceeded
+     * @throws IllegalArgumentException if the name is invalid
      */
     OutputStream createForWriting(String user, String name) throws IOException;
 
@@ -99,13 +107,25 @@ public interface FileStager {
     List<String> names(String user);
 
     /**
-     * Stores an uploaded body.
+     * Stores an uploaded body for the credential-less staging endpoint (F47): the handle is the
+     * capability, so user, direction ({@link Direction#UPLOAD}) and expiry all come from the signed
+     * handle. Write-once: a second store on the same handle is refused (F44).
      *
-     * @param user the uploading user
      * @param handle an upload handle
      * @param body the raw body
-     * @throws IOException if it cannot be stored or a limit is exceeded
-     * @throws SecurityException if the handle is not valid for this user and direction
+     * @throws IOException if it cannot be stored, a limit is exceeded or the handle was already used
+     * @throws SecurityException if the handle is forged, expired or not an upload handle
      */
-    void storeUpload(String user, String handle, InputStream body) throws IOException;
+    void storeUpload(String handle, InputStream body) throws IOException;
+
+    /**
+     * Opens a staged object for the credential-less staging endpoint (F47): user, direction
+     * ({@link Direction#DOWNLOAD}) and expiry all come from the signed handle.
+     *
+     * @param handle a download handle
+     * @return the content
+     * @throws IOException if the object no longer exists or cannot be read
+     * @throws SecurityException if the handle is forged, expired or not a download handle
+     */
+    InputStream openDownload(String handle) throws IOException;
 }

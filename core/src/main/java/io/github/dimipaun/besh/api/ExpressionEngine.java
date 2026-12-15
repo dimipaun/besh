@@ -6,6 +6,9 @@ import java.util.function.Predicate;
 /**
  * Evaluates filter expressions such as {@code role == $owner.role}. {@code $name} and
  * {@code $name.field} are read from the variables. Values are never spliced into the expression text.
+ * An implementation keeps {@code matches} bounded (F25): it limits the regex input length from
+ * {@link Context#limits()} and checks {@link Context#deadline()} while matching, so a runaway pattern
+ * stops when the deadline passes.
  */
 public interface ExpressionEngine {
 

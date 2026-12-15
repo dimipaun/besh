@@ -35,7 +35,8 @@ public interface ShellService {
      * @param vars the script variables
      * @param files path to handle map
      * @param flags request flags
-     * @param confirmed whether confirm items were confirmed
+     * @param confirmed true only after the protocol layer verified an HMAC token bound to this request
+     *         (F17, F44); a caller-supplied flag is never trusted
      * @param sink receives records, errors, file downloads and the end
      */
     void run(String user, String script, Map<String, Object> vars, Map<String, String> files, Set<String> flags,
@@ -48,9 +49,9 @@ public interface ShellService {
      * @param line the script text
      * @param cursor the cursor offset from 0
      * @param vars the script variables
-     * @return the candidates
+     * @return the candidates and whether a local file belongs at the cursor (after {@code @})
      */
-    List<Candidate> complete(String user, String line, int cursor, Map<String, Object> vars);
+    Completion complete(String user, String line, int cursor, Map<String, Object> vars);
 
     /** The outcome of {@link #prepare}. */
     sealed interface Prepared permits Prepared.Ready, Prepared.Invalid, Prepared.Denied,

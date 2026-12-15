@@ -9,7 +9,8 @@ public interface ResultSink {
      * Receives a result record.
      *
      * @param record the record
-     * @return false once the consumer wants no more
+     * @return false once the consumer wants no more; the producer must then stop and the run ends
+     *         early, still reporting one {@link #end}
      */
     boolean record(Record record);
 

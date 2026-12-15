@@ -30,7 +30,8 @@ public interface Context {
     boolean isCancelled();
 
     /**
-     * Returns the engine that evaluates filter expressions with {@code $name} variables.
+     * Returns the engine that evaluates filter expressions with {@code $name} variables. Its
+     * {@code matches} is bounded by {@link #deadline()} and {@link #limits()} (F25).
      *
      * @return the engine that evaluates filter expressions with {@code $name} variables
      */
@@ -38,6 +39,10 @@ public interface Context {
 
     /**
      * Returns the calling user's staged objects, the only files built-in commands may reach.
+     * Convention (T9 implements it; commands never see the original path): the interpreter replaces an
+     * {@code @path} argument with the name of a staged object holding that upload. Names are validated, so
+     * {@code ./users.csv} is never itself a name. {@code > @path} writes to an interpreter-chosen valid name,
+     * later delivered as a download through a {@code file} event ({@link ResultSink#file}).
      *
      * @return the calling user's staged objects, the only files built-in commands may reach
      */
