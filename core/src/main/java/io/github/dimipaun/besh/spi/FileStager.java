@@ -16,7 +16,10 @@ import java.util.List;
  * later delivered as a download through a {@code file} event ({@link io.github.dimipaun.besh.api.ResultSink#file}).
  * The stager only holds the objects; it never sees an {@code @path}.
  *
- * <p>Staged-object names follow an allowlist: {@code [A-Za-z0-9._-]{1,128}}, not starting with {@code .}. The core validates a name before it delegates to a stager, so a stager can rely on it. The reserved {@code /dev/null} discard is handled by the interpreter and protocol layer; it never reaches the stager.
+ * <p>Staged-object names follow an allowlist: {@code [A-Za-z0-9._-]{1,128}}, not starting with
+ * {@code .}. The core validates a name before it delegates to a stager, so a stager can rely on it.
+ * The reserved {@code /dev/null} discard is handled by the interpreter and protocol layer; it never
+ * reaches the stager.
  */
 public interface FileStager {
 
@@ -50,7 +53,8 @@ public interface FileStager {
      * Mints a download target for a staged object.
      *
      * @param user the user the handle binds to
-     * @param name the staged object name
+     * @param name the staged object name, an allowlist name: {@code [A-Za-z0-9._-]{1,128}}, not starting
+     *     with {@code .}
      * @return the target
      */
     Target mintDownload(String user, String name);
@@ -80,7 +84,8 @@ public interface FileStager {
      * Creates a user-scoped object for writing, for {@code > name} and {@code > @path}.
      *
      * @param user the requesting user
-     * @param name the object name, an allowlist name, {@code [A-Za-z0-9._-]{1,128}} not starting with {@code .}
+     * @param name the object name, an allowlist name: {@code [A-Za-z0-9._-]{1,128}}, not starting with
+     *     {@code .}
      * @return a stream to write to; close it to finish
      * @throws IOException if a staged-object limit is exceeded
      * @throws IllegalArgumentException if the name is invalid

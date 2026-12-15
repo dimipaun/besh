@@ -13,8 +13,10 @@ import java.util.List;
  * {@code ./users.csv} is never itself a name. {@code > @path} writes to an interpreter-chosen valid name,
  * later delivered as a download through a {@code file} event ({@link ResultSink#file}).
  *
- * <p>Staged-object names follow an allowlist: {@code [A-Za-z0-9._-]{1,128}}, not starting with {@code .}. The core validates a name before it delegates to a stager, so a stager can rely on it.
- * The reserved {@code /dev/null} discard is handled by the interpreter and protocol layer; it never reaches the stager.
+ * <p>Staged-object names follow an allowlist: {@code [A-Za-z0-9._-]{1,128}}, not starting with
+ * {@code .}. The core validates a name before it delegates to a stager, so a stager can rely on it.
+ * The reserved {@code /dev/null} discard is handled by the interpreter and protocol layer; it never
+ * reaches the stager.
  */
 public interface StagedObjects {
 
@@ -28,7 +30,8 @@ public interface StagedObjects {
     /**
      * Opens a staged object for reading.
      *
-     * @param name the object name, following the allowlist {@code [A-Za-z0-9._-]{1,128}}, not starting with {@code .}
+     * @param name the object name, following the allowlist {@code [A-Za-z0-9._-]{1,128}}, not
+     *     starting with {@code .}
      * @return its content
      * @throws IOException if there is no such object or it cannot be read
      * @throws IllegalArgumentException if the name breaks the allowlist
@@ -38,7 +41,8 @@ public interface StagedObjects {
     /**
      * Creates or replaces a staged object. The size counts against the staged-object limits.
      *
-     * @param name the object name, following the allowlist {@code [A-Za-z0-9._-]{1,128}}, not starting with {@code .}
+     * @param name the object name, following the allowlist {@code [A-Za-z0-9._-]{1,128}}, not
+     *     starting with {@code .}
      * @return a stream to write the content to; close it to finish
      * @throws IOException if a limit is exceeded or the object cannot be created
      * @throws IllegalArgumentException if the name breaks the allowlist
