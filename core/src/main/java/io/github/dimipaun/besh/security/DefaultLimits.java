@@ -2,10 +2,12 @@ package io.github.dimipaun.besh.security;
 
 import io.github.dimipaun.besh.spi.Limits;
 import java.time.Duration;
+import java.time.Instant;
 
 /**
  * Conservative limits for every F25/F45 bound. Start from {@link #defaults()} or override any value through
- * {@link #builder()}; every value must be positive.
+ * {@link #builder()}; every value must be positive, the execution time must be addable to
+ * the current instant, and per-user values must not exceed their totals.
  */
 public record DefaultLimits(long maxBodyBytes, int maxHeaderCount, int maxScriptLength, int maxVarNestingDepth,
         int maxLiteralNestingDepth, int maxPipelineDepth, long maxLoopIterations, Duration maxExecutionTime,
@@ -28,6 +30,12 @@ public record DefaultLimits(long maxBodyBytes, int maxHeaderCount, int maxScript
         if (maxExecutionTime == null || maxExecutionTime.isZero() || maxExecutionTime.isNegative()) {
             throw new IllegalArgumentException("maxExecutionTime must be positive");
         }
+        try { // deadline arithmetic (Instant.now().plus, toNanos) must not overflow later
+            Instant.now().plus(maxExecutionTime);
+            maxExecutionTime.toNanos();
+        } catch (ArithmeticException | java.time.DateTimeException ex) {
+            throw new IllegalArgumentException("maxExecutionTime is too large: " + maxExecutionTime, ex);
+        }
         positive("maxOutputBytes", maxOutputBytes);
         positive("maxRegexInputLength", maxRegexInputLength);
         positive("maxCaptureBytes", maxCaptureBytes);
@@ -38,6 +46,12 @@ public record DefaultLimits(long maxBodyBytes, int maxHeaderCount, int maxScript
         positive("maxStagedBytesPerUser", maxStagedBytesPerUser);
         positive("maxConcurrentRequestsPerUser", maxConcurrentRequestsPerUser);
         positive("maxConcurrentRequests", maxConcurrentRequests);
+        if (maxConcurrentRequestsPerUser > maxConcurrentRequests) {
+            throw new IllegalArgumentException("maxConcurrentRequestsPerUser must not exceed maxConcurrentRequests");
+        }
+        if (maxStagedObjectBytes > maxStagedBytesPerUser) {
+            throw new IllegalArgumentException("maxStagedObjectBytes must not exceed maxStagedBytesPerUser");
+        }
     }
 
     private static void positive(String name, long value) {

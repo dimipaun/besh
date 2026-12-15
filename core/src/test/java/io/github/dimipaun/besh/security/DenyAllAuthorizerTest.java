@@ -19,4 +19,12 @@ class DenyAllAuthorizerTest {
         assertThat(authorizer.mayRun(null, null)).isFalse();
         assertThat(authorizer.mayRun(null, null, null)).isFalse();
     }
+
+    @Test
+    void deniesVariedNames() {
+        for (String n : new String[] {"", " ", "\t\n", "status", "x".repeat(100_000)}) {
+            assertThat(authorizer.mayRun("alice", n)).as("name length %d", n.length()).isFalse();
+            assertThat(authorizer.mayRun("", n, List.of())).isFalse();
+        }
+    }
 }

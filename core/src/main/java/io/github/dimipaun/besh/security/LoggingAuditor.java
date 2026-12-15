@@ -5,9 +5,23 @@ import java.time.Duration;
 
 /**
  * Writes one entry per request and one per executed command through {@link System.Logger} (D10). Untrusted
- * text (script, user, arguments) has control characters escaped so it cannot forge a log line.
+ * text (script, user, command name, each argument) is double-quoted, with backslash, quote, control, Unicode
+ * line/paragraph separator and format characters escaped, so it cannot forge a field or a log line. Each value
+ * is capped at {@value #MAX_FIELD_CHARS} characters followed by a {@code ...[truncated N chars]} marker.
+ *
+ * <p>Caveats for hosts:
+ * <ul>
+ * <li>An exception thrown by the logger reaches the caller after the command already ran; hosts that need
+ * guaranteed audit should supply a fail-closed {@link Auditor} instead.
+ * <li>Entries disappear if the {@code besh.audit} logger is configured above INFO.
+ * <li>Resolved arguments are logged verbatim (D10); hosts that pass secrets as arguments should supply their
+ * own {@link Auditor}.
+ * </ul>
  */
 public final class LoggingAuditor implements Auditor {
+    /** Longest logged value, in characters. */
+    static final int MAX_FIELD_CHARS = 4096;
+
     private final System.Logger logger;
 
     /** Logs to the logger named {@code besh.audit}. */
@@ -26,14 +40,23 @@ public final class LoggingAuditor implements Auditor {
 
     @Override
     public void request(RequestEntry e) {
-        write("request time=%s user=%s script=\"%s\" status=%d duration=%s", e.time(), clean(e.user()),
-                clean(e.script()), e.status(), millis(e.duration()));
+        write("request time=%s user=%s script=%s status=%d duration=%s", e.time(), quote(e.user()),
+                quote(e.script()), e.status(), millis(e.duration()));
     }
 
     @Override
     public void command(CommandEntry e) {
-        write("command time=%s user=%s name=%s args=%s status=%d duration=%s", e.time(), clean(e.user()),
-                clean(e.command()), clean(String.valueOf(e.args())), e.status(), millis(e.duration()));
+        write("command time=%s user=%s name=%s args=%s status=%d duration=%s", e.time(), quote(e.user()),
+                quote(e.command()), args(e.args()), e.status(), millis(e.duration()));
+    }
+
+    // Each element is quoted on its own so argument boundaries cannot be forged.
+    private static String args(java.util.List<?> args) {
+        if (args == null) {
+            return "null";
+        }
+        return args.stream().map(a -> a == null ? "null" : quote(String.valueOf(a)))
+                .collect(java.util.stream.Collectors.joining(", ", "[", "]"));
     }
 
     // Preformatted, so braces in untrusted text are never read as a message format.
@@ -46,24 +69,37 @@ public final class LoggingAuditor implements Auditor {
         return d == null ? "?" : d.toMillis() + "ms";
     }
 
+    private static String quote(String s) {
+        return s == null ? "null" : '"' + clean(s) + '"';
+    }
+
     private static String clean(String s) {
-        if (s == null) {
-            return "null";
-        }
-        StringBuilder b = new StringBuilder(s.length());
-        s.codePoints().forEach(c -> {
+        StringBuilder b = new StringBuilder(Math.min(s.length(), MAX_FIELD_CHARS) + 32);
+        s.substring(0, Math.min(s.length(), MAX_FIELD_CHARS)).codePoints().forEach(c -> {
             if (c == '\\') {
                 b.append("\\\\");
+            } else if (c == '"') {
+                b.append("\\\"");
             } else if (c == '\n') {
                 b.append("\\n");
             } else if (c == '\r') {
                 b.append("\\r");
-            } else if (Character.isISOControl(c)) {
+            } else if (escaped(c)) {
                 b.append(String.format("\\u%04x", c));
             } else {
                 b.appendCodePoint(c);
             }
         });
+        if (s.length() > MAX_FIELD_CHARS) {
+            b.append("...[truncated ").append(s.length() - MAX_FIELD_CHARS).append(" chars]");
+        }
         return b.toString();
+    }
+
+    // Control, line/paragraph separators (U+2028/9) and format characters (bidi overrides, BOM, zero-width).
+    private static boolean escaped(int c) {
+        int t = Character.getType(c);
+        return Character.isISOControl(c) || t == Character.LINE_SEPARATOR || t == Character.PARAGRAPH_SEPARATOR
+                || t == Character.FORMAT;
     }
 }

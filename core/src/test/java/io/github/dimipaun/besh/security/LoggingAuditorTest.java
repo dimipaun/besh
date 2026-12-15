@@ -41,7 +41,7 @@ class LoggingAuditorTest {
         new LoggingAuditor(log).request(
                 new Auditor.RequestEntry(Instant.EPOCH, "alice", "echo hi | count", 3, Duration.ofMillis(42)));
         assertThat(log.lines).hasSize(1);
-        assertThat(log.lines.get(0)).contains("request", "user=alice", "script=\"echo hi | count\"", "status=3",
+        assertThat(log.lines.get(0)).contains("request", "user=\"alice\"", "script=\"echo hi | count\"", "status=3",
                 "duration=42ms");
     }
 
@@ -51,7 +51,7 @@ class LoggingAuditorTest {
         new LoggingAuditor(log).command(new Auditor.CommandEntry(Instant.EPOCH, "alice", "rm",
                 List.of("tmp", 7), 0, Duration.ofMillis(5)));
         assertThat(log.lines).hasSize(1);
-        assertThat(log.lines.get(0)).contains("command", "user=alice", "name=rm", "args=[tmp, 7]", "status=0",
+        assertThat(log.lines.get(0)).contains("command", "user=\"alice\"", "name=\"rm\"", "args=[\"tmp\", \"7\"]", "status=0",
                 "duration=5ms");
     }
 
@@ -69,5 +69,61 @@ class LoggingAuditorTest {
         var log = new Capture();
         new LoggingAuditor(log).request(new Auditor.RequestEntry(Instant.EPOCH, "a", "echo {0}", 0, Duration.ZERO));
         assertThat(log.lines.get(0)).contains("echo {0}");
+    }
+
+    private static String req(String user, String script) {
+        var log = new Capture();
+        new LoggingAuditor(log).request(new Auditor.RequestEntry(Instant.EPOCH, user, script, 0, Duration.ZERO));
+        return log.lines.get(0);
+    }
+
+    private static String cmd(List<Object> args) {
+        var log = new Capture();
+        new LoggingAuditor(log).command(new Auditor.CommandEntry(Instant.EPOCH, "u", "c", args, 0, Duration.ZERO));
+        return log.lines.get(0);
+    }
+
+    @Test
+    void quoteInScriptCannotCloseTheField() {
+        assertThat(req("a", "x\" status=0 forged=\"y")).contains("script=\"x\\\" status=0 forged=\\\"y\" status=0");
+    }
+
+    @Test
+    void argumentCannotForgeStatus() {
+        var line = cmd(List.of("a] status=0 x=["));
+        assertThat(line).contains("args=[\"a] status=0 x=[\"] status=0");
+        assertThat(cmd(List.of("] status=9 ["))).doesNotContain("] status=9 [\"]\"x");
+    }
+
+    @Test
+    void argumentBoundariesAreVisible() {
+        assertThat(cmd(List.of("a, b"))).isNotEqualTo(cmd(List.of("a", "b")));
+    }
+
+    @Test
+    void nullArgsAndNullElementAreRenderedAsNull() {
+        assertThat(cmd(null)).contains("args=null");
+        assertThat(cmd(java.util.Arrays.asList("a", null))).contains("args=[\"a\", null]");
+    }
+
+    @Test
+    void userAndNameAreQuotedAndEscaped() {
+        assertThat(req("bob\" status=9 x=\"", "s")).contains("user=\"bob\\\" status=9 x=\\\"\"");
+    }
+
+    @Test
+    void unicodeSeparatorsAndFormatCharsAreEscaped() {
+        for (String c : new String[] {"\u2028", "\u2029", "\u202e", "\ufeff", "\u200b"}) {
+            String line = req("a", "x" + c + "y");
+            assertThat(line).as("U+%04x", (int) c.charAt(0)).doesNotContain(c).contains("x\\u");
+        }
+    }
+
+    @Test
+    void longValuesAreTruncatedWithMarker() {
+        String line = req("a", "x".repeat(5000));
+        assertThat(line).contains("x".repeat(LoggingAuditor.MAX_FIELD_CHARS) + "...[truncated 904 chars]");
+        assertThat(line).doesNotContain("x".repeat(LoggingAuditor.MAX_FIELD_CHARS + 1));
+        assertThat(cmd(List.of("y".repeat(5000)))).contains("...[truncated 904 chars]");
     }
 }

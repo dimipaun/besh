@@ -69,4 +69,19 @@ class DefaultLimitsTest {
         assertThatThrownBy(() -> DefaultLimits.builder().maxConcurrentRequests(-1).build())
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void rejectsDurationsThatOverflowInstantArithmetic() {
+        assertThatThrownBy(() -> DefaultLimits.builder().maxExecutionTime(Duration.ofSeconds(Long.MAX_VALUE)).build())
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("maxExecutionTime");
+    }
+
+    @Test
+    void rejectsPerUserValuesLargerThanTotals() {
+        assertThatThrownBy(() -> DefaultLimits.builder().maxConcurrentRequests(2)
+                .maxConcurrentRequestsPerUser(3).build()).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("maxConcurrentRequestsPerUser");
+        assertThatThrownBy(() -> DefaultLimits.builder().maxStagedBytesPerUser(5).maxStagedObjectBytes(6).build())
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("maxStagedObjectBytes");
+    }
 }
