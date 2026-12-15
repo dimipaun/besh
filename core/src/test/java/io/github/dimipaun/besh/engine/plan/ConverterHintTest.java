@@ -7,9 +7,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.dimipaun.besh.api.InputKind;
 import java.util.Set;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class ConverterHintTest {
+    @BeforeEach
+    void resetPositions() { Fx.reset(); }
+
     private static Plan.Invalid textIntoRecords(Set<String> allowed) {
         Planner p = planner(allowed, info("src", InputKind.NONE, TEXT, null),
                 info("recs", InputKind.RECORDS, RECORDS, null), info("t2r", InputKind.TEXT, RECORDS, null));

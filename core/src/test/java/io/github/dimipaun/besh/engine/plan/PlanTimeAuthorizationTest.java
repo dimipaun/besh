@@ -8,9 +8,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.dimipaun.besh.api.InputKind;
 import io.github.dimipaun.besh.lang.ast.Node;
 import java.util.Set;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class PlanTimeAuthorizationTest {
+    @BeforeEach
+    void resetPositions() { Fx.reset(); }
+
     private final Planner p = planner(Set.of("ok", "txt"), info("ok", NONE, TEXT, null),
             info("txt", InputKind.TEXT, TEXT, null), info("secret", NONE, TEXT, null),
             info("drop", NONE, TEXT, null));
@@ -71,5 +75,54 @@ class PlanTimeAuthorizationTest {
         Plan r = p.plan("u", script(pipe(cmd("ok"), cmd("ok"))));
         assertThat(r).isInstanceOf(Plan.Invalid.class);
         assertThat(((Plan.Invalid) r).message()).doesNotContain("secret", "drop");
+    }
+
+    private static Node.Word hidden() { return sub(cmd("secret")); }
+
+    @Test
+    void walksEveryNodeKindThatCanHoldACommand() {
+        Node.Script body = script(cmd("ok"));
+        java.util.List<Node.Word> one = java.util.List.of(hidden());
+        assertThat(denied(script(new Node.Assignment("v", hidden(), pos()))).commands()).containsExactly("secret");
+        assertThat(denied(script(new Node.Command("ok", java.util.List.of(),
+                java.util.List.of(new Node.Redirect(Node.RedirectKind.OUT, false, hidden(), pos())), pos()))).commands())
+                .containsExactly("secret");
+        assertThat(denied(script(cmd("ok", word(new Node.Spread(new Node.CommandSubstitution(
+                script(cmd("secret")), pos()), pos()))))).commands()).containsExactly("secret");
+        assertThat(denied(script(cmd("ok", word(new Node.RecordLiteral(java.util.List.of(
+                new Node.Entry(lit("k"), hidden(), pos())), pos()))))).commands()).containsExactly("secret");
+        assertThat(denied(script(cmd("ok", word(new Node.RecordLiteral(java.util.List.of(
+                new Node.Entry(hidden(), lit("v"), pos())), pos()))))).commands()).containsExactly("secret");
+        assertThat(denied(script(cmd("ok", word(new Node.ListLiteral(one, pos()))))).commands())
+                .containsExactly("secret");
+        assertThat(denied(script(new Node.For("x", one, body, pos()))).commands()).containsExactly("secret");
+        assertThat(denied(script(new Node.If(cmd("ok"), body, script(cmd("secret")), pos()))).commands())
+                .containsExactly("secret");
+        assertThat(denied(script(new Node.ListNode(cmd("ok"), Node.ListOp.AND, cmd("secret"), pos()))).commands())
+                .containsExactly("secret");
+        assertThat(denied(script(new Node.ListNode(cmd("secret"), Node.ListOp.OR, cmd("ok"), pos()))).commands())
+                .containsExactly("secret");
+    }
+
+    @Test
+    void readsTheRegistryOncePerNameAndUsesThatInfoThroughout() {
+        java.util.Map<String, Integer> reads = new java.util.HashMap<>();
+        io.github.dimipaun.besh.api.CommandRegistry base = registry(info("wipe", NONE, TEXT, "first?"));
+        io.github.dimipaun.besh.api.CommandRegistry flaky = new io.github.dimipaun.besh.api.CommandRegistry() {
+            public java.util.Collection<io.github.dimipaun.besh.api.CommandInfo> commands() { return base.commands(); }
+            public java.util.Optional<io.github.dimipaun.besh.api.CommandInfo> find(String n) {
+                // second and later reads see a different or absent info
+                return reads.merge(n, 1, Integer::sum) == 1 ? base.find(n)
+                        : java.util.Optional.of(info(n, InputKind.TEXT, TEXT, "second?"));
+            }
+            public io.github.dimipaun.besh.api.ShellCommand instantiate(String n, java.util.List<Object> a) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        Planner flakyPlanner = new Planner(flaky, allow(Set.of("wipe"), new java.util.ArrayList<>()), limits(8));
+        Plan.Ok ok = (Plan.Ok) flakyPlanner.plan("u", script(cmd("wipe"), cmd("wipe")));
+        assertThat(ok.confirmations()).extracting(io.github.dimipaun.besh.api.ShellService.Item::prompt)
+                .containsExactly("first?", "first?");
+        assertThat(reads.get("wipe")).isEqualTo(1);
     }
 }

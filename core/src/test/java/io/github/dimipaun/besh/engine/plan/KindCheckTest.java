@@ -10,9 +10,13 @@ import io.github.dimipaun.besh.api.InputKind;
 import io.github.dimipaun.besh.api.OutputKind;
 import io.github.dimipaun.besh.lang.ast.Node.Command;
 import java.util.Set;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class KindCheckTest {
+    @BeforeEach
+    void resetPositions() { Fx.reset(); }
+
     private final Planner p = planner(Set.of("src", "sink", "recs", "txt", "any", "gen"),
             info("src", NONE, TEXT, null), info("sink", NONE, OutputKind.NONE, null),
             info("recs", InputKind.RECORDS, RECORDS, null), info("txt", InputKind.TEXT, TEXT, null),
@@ -56,5 +60,19 @@ class KindCheckTest {
                 allow(Set.of("txt"), new java.util.ArrayList<>()), limits(2));
         assertThat(shallow.plan("u", script(pipe(cmd("txt"), cmd("txt"), cmd("txt"))))).isInstanceOf(Plan.Invalid.class);
         assertThat(shallow.plan("u", script(pipe(cmd("txt"), cmd("txt"))))).isInstanceOf(Plan.Ok.class);
+    }
+
+    @Test
+    void inputRedirectIntoNoInputCommandIsRejected() {
+        io.github.dimipaun.besh.lang.ast.Node.Redirect r = new io.github.dimipaun.besh.lang.ast.Node.Redirect(
+                io.github.dimipaun.besh.lang.ast.Node.RedirectKind.IN, true, lit("f"), pos());
+        Plan res = p.plan("u", script(new Command("src", java.util.List.of(), java.util.List.of(r), pos())));
+        assertThat(res).isInstanceOf(Plan.Invalid.class);
+        assertThat(((Plan.Invalid) res).position()).isEqualTo(r.position());
+        assertThat(((Plan.Invalid) res).message()).contains("src").contains("redirect");
+        io.github.dimipaun.besh.lang.ast.Node.Redirect out = new io.github.dimipaun.besh.lang.ast.Node.Redirect(
+                io.github.dimipaun.besh.lang.ast.Node.RedirectKind.OUT, true, lit("f"), pos());
+        assertThat(p.plan("u", script(new Command("src", java.util.List.of(), java.util.List.of(out), pos()))))
+                .isInstanceOf(Plan.Ok.class);
     }
 }

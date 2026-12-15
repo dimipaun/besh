@@ -4,7 +4,12 @@ import io.github.dimipaun.besh.api.ShellService.Item;
 import io.github.dimipaun.besh.lang.Position;
 import java.util.List;
 
-/** The planner's verdict. */
+/**
+ * The planner's verdict. Callers (T20/T21): hold {@link Ok#confirmations()} back while anything is missing and
+ * when the request is already {@code confirmed} (F38); turn a thrown exception into a 500 that does not echo
+ * its message; a kind error ({@link Invalid}) points at the downstream stage until T7 records pipe positions;
+ * duplicate {@code @Confirm} commands yield duplicate items.
+ */
 public sealed interface Plan {
 
     /**

@@ -17,7 +17,10 @@ import java.util.*;
 final class Fx {
     private Fx() {}
 
-    static int col = 1;
+    private static int col = 1;
+
+    /** Restarts positions; call from {@code @BeforeEach} so they never depend on test order. */
+    static void reset() { col = 1; }
 
     static Position pos() { return new Position(col, 1, col++); }
 

@@ -8,9 +8,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.dimipaun.besh.api.ShellService.Item;
 import java.util.List;
 import java.util.Set;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class ConfirmItemTest {
+    @BeforeEach
+    void resetPositions() { Fx.reset(); }
+
     private final Planner p = planner(Set.of("ok", "wipe", "purge"), info("ok", NONE, TEXT, null),
             info("wipe", NONE, TEXT, "Wipe everything?"), info("purge", NONE, TEXT, "Purge?"));
 
