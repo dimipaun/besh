@@ -32,6 +32,15 @@ final class Cmds {
         }
     }
 
+    @Command(name = "envy")
+    public static class Env implements ShellCommand {
+        @Option(names = "--h", description = "home ${env:HOME}") String h;
+
+        public int run(Input in, Output out, Context ctx) {
+            return 0;
+        }
+    }
+
     static class Modes implements Iterable<String> {
         public java.util.Iterator<String> iterator() {
             return List.of("fast", "slow").iterator();

@@ -36,11 +36,22 @@ public final class DefaultCommandRegistry implements CommandRegistry {
      * @throws IllegalArgumentException if the class is not a command or its name is taken
      */
     public synchronized DefaultCommandRegistry register(Class<? extends ShellCommand> type) {
-        CommandInfo info = PicocliAdapter.describe(type);
-        if (types.putIfAbsent(info.name(), type) != null) {
-            throw new IllegalArgumentException("command '" + info.name() + "' is already registered");
+        return registerAll(List.of(type));
+    }
+
+    /** Validates every class first, so a failure registers none. */
+    private DefaultCommandRegistry registerAll(Collection<Class<? extends ShellCommand>> batch) {
+        Map<String, CommandInfo> newInfos = new LinkedHashMap<>();
+        Map<String, Class<? extends ShellCommand>> newTypes = new LinkedHashMap<>();
+        for (Class<? extends ShellCommand> type : batch) {
+            CommandInfo info = PicocliAdapter.describe(type);
+            if (types.containsKey(info.name()) || newTypes.putIfAbsent(info.name(), type) != null) {
+                throw new IllegalArgumentException("command '" + info.name() + "' is already registered");
+            }
+            newInfos.put(info.name(), info);
         }
-        infos.put(info.name(), info);
+        types.putAll(newTypes);
+        infos.putAll(newInfos);
         return this;
     }
 
@@ -50,9 +61,8 @@ public final class DefaultCommandRegistry implements CommandRegistry {
      * @param provider the provider
      * @return this registry
      */
-    public DefaultCommandRegistry register(CommandProvider provider) {
-        provider.commands().forEach(this::register);
-        return this;
+    public synchronized DefaultCommandRegistry register(CommandProvider provider) {
+        return registerAll(provider.commands());
     }
 
     @Override

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.dimipaun.besh.api.*;
+import io.github.dimipaun.besh.api.Record;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -93,5 +94,41 @@ class PicocliAdapterTest {
         }
         assertThat(out.size()).isZero();
         assertThat(err.size()).isZero();
+    }
+
+    @Test
+    void recordsBindThroughTheRecordCodecEvenNested() {
+        var c = (Cmds.Greet) reg.instantiate("greet", List.of(Record.of("k", 1),
+                List.of(Record.of("k", 1), java.util.Map.of("n", Record.text("x"))), Record.text("x")));
+        assertThat(c.rest).containsExactly("{\"k\":1}", "[{\"k\":1},{\"n\":{\"line\":\"x\"}}]", "{\"line\":\"x\"}");
+    }
+
+    @Test
+    void optionValuesAreImmutable() {
+        var role = reg.find("greet").orElseThrow().options().stream()
+                .filter(o -> o.names().contains("--role")).findFirst().orElseThrow();
+        assertThatThrownBy(() -> role.values().add("x")).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void descriptionsAreNeverInterpolated() {
+        var r = new DefaultCommandRegistry().register(Cmds.Env.class);
+        var o = r.find("envy").orElseThrow().options().get(0);
+        assertThat(o.description()).isEqualTo("home ${env:HOME}");
+    }
+
+    @Test
+    void unserializableArgumentErrorCarriesNoJacksonMessage() {
+        assertThatThrownBy(() -> reg.instantiate("greet", List.of(new Object() { })))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("argument is not a JSON value");
+    }
+
+    @Test
+    void providerRegistrationIsAtomic() {
+        var r = new DefaultCommandRegistry().register(Cmds.Plain.class);
+        CommandProvider p = () -> List.of(Cmds.Greet.class, Cmds.Plain.class);
+        assertThatThrownBy(() -> r.register(p)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(r.find("greet")).isEmpty();
     }
 }
