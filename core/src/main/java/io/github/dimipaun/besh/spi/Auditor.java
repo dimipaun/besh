@@ -1,5 +1,6 @@
 package io.github.dimipaun.besh.spi;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
@@ -26,9 +27,10 @@ public interface Auditor {
      * @param time when the request arrived
      * @param user the authenticated user, or null if none
      * @param script the script text
-     * @param outcome for example {@code ok}, {@code denied} or {@code error}
+     * @param status the HTTP status returned to the client
+     * @param duration how long the request took
      */
-    record RequestEntry(Instant time, String user, String script, String outcome) {
+    record RequestEntry(Instant time, String user, String script, int status, Duration duration) {
     }
 
     /**
@@ -39,7 +41,9 @@ public interface Auditor {
      * @param command the command name
      * @param args the resolved arguments
      * @param status the exit status
+     * @param duration how long the command ran
      */
-    record CommandEntry(Instant time, String user, String command, List<Object> args, int status) {
+    record CommandEntry(Instant time, String user, String command, List<Object> args, int status,
+            Duration duration) {
     }
 }

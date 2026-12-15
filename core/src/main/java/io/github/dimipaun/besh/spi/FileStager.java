@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Instant;
+import java.util.List;
 
 /**
  * Holds files and objects staged for a user. A handle binds the user, the direction and an expiry;
@@ -76,6 +77,26 @@ public interface FileStager {
      * @throws IOException if a staged-object limit is exceeded
      */
     OutputStream createForWriting(String user, String name) throws IOException;
+
+    /**
+     * Opens one of the user's named staged objects for reading. The name is validated: no {@code /},
+     * no {@code ..} and no control characters. It never reaches another user's namespace.
+     *
+     * @param user the requesting user
+     * @param name the staged object name
+     * @return the content
+     * @throws IOException if it does not exist or cannot be read
+     * @throws IllegalArgumentException if the name is invalid
+     */
+    InputStream open(String user, String name) throws IOException;
+
+    /**
+     * Lists the names of the user's staged objects. Only this user's namespace is visible.
+     *
+     * @param user the requesting user
+     * @return the names, never including another user's objects
+     */
+    List<String> names(String user);
 
     /**
      * Stores an uploaded body.

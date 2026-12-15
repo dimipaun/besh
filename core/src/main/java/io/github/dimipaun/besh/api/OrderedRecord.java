@@ -19,8 +19,12 @@ public final class OrderedRecord implements Record {
      *
      * @param fields the fields, in iteration order; copied
      * @param text whether this is a text record
+     * @throws IllegalArgumentException if {@code text} is true and there is no {@code line} field
      */
     public OrderedRecord(Map<String, Object> fields, boolean text) {
+        if (text && !fields.containsKey("line")) {
+            throw new IllegalArgumentException("a text record needs a 'line' field");
+        }
         this.fields = Collections.unmodifiableMap(new LinkedHashMap<>(fields));
         this.text = text;
     }

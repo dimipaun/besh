@@ -37,7 +37,7 @@ public interface Record {
      *
      * @param keyValues name, value, name, value, ...; names must be non-null strings
      * @return an immutable record with the fields in the given order
-     * @throws IllegalArgumentException if the count is odd or a name is not a string
+     * @throws IllegalArgumentException if the count is odd, a name is not a string or a name repeats
      */
     static Record of(Object... keyValues) {
         if (keyValues.length % 2 != 0) {
@@ -47,6 +47,9 @@ public interface Record {
         for (int i = 0; i < keyValues.length; i += 2) {
             if (!(keyValues[i] instanceof String name)) {
                 throw new IllegalArgumentException("Record.of name at position " + i + " is not a string");
+            }
+            if (m.containsKey(name)) {
+                throw new IllegalArgumentException("Record.of has duplicate name '" + name + "'");
             }
             m.put(name, keyValues[i + 1]);
         }
@@ -58,8 +61,10 @@ public interface Record {
      *
      * @param line the text
      * @return an immutable text record
+     * @throws NullPointerException if {@code line} is null
      */
     static Record text(String line) {
+        java.util.Objects.requireNonNull(line, "Record.text needs a non-null line");
         return new OrderedRecord(Map.of("line", line), true);
     }
 }

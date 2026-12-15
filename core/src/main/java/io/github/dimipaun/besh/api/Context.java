@@ -1,5 +1,7 @@
 package io.github.dimipaun.besh.api;
 
+import io.github.dimipaun.besh.spi.Limits;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -42,12 +44,26 @@ public interface Context {
     StagedObjects staged();
 
     /**
-     * Returns the typed argument values of this command: strings, numbers, booleans, records, lists
+     * Returns the typed argument values of this stage's command: strings, numbers, booleans, records, lists
      * and {@link Block} handles. picocli binds strings; this gives the original values.
      *
      * @return the typed values
      */
     List<Object> rawArgs();
+
+    /**
+     * Returns the configured limits, so built-ins can enforce buffered-row and regex-input bounds.
+     *
+     * @return the limits
+     */
+    Limits limits();
+
+    /**
+     * Returns the execution deadline; the run is cancelled after it.
+     *
+     * @return the deadline
+     */
+    Instant deadline();
 
     /**
      * Runs a block (an {@code each { ... }} body) once.

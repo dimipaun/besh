@@ -46,4 +46,22 @@ class OrderedRecordTest {
         assertThatThrownBy(() -> Record.of("a")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> Record.of(1, 2)).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void textRejectsNull() {
+        assertThatThrownBy(() -> Record.text(null)).isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("line");
+    }
+
+    @Test
+    void ofRejectsDuplicateKeys() {
+        assertThatThrownBy(() -> Record.of("a", 1, "a", 2)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("duplicate").hasMessageContaining("a");
+    }
+
+    @Test
+    void textFlagNeedsLineField() {
+        assertThatThrownBy(() -> new OrderedRecord(Map.of("x", 1), true)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("line");
+    }
 }

@@ -6,7 +6,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
-/** Declares the {@link OutputKind} of a command. The planner uses it to check each pipe. Absent means ANY. */
+/** Declares the {@link OutputKind} of a command. The planner uses it to check each pipe. Absent means TEXT (plan T11), not ANY. */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
