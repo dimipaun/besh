@@ -98,4 +98,28 @@ class DeadlineCharSequenceTest {
         sb.setCharAt(0, 'z');
         assertThat(seq.charAt(0)).isEqualTo('a');
     }
+
+    @Test
+    @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void nearCapPatternTripsDeadlineQuickly() {
+        var re = com.google.re2j.Pattern.compile("(?:a{1,1000}){1,249}b");
+        var input = new DeadlineCharSequence("a".repeat(2001), 10_000, Instant.now().plusMillis(500), () -> false);
+        var start = System.nanoTime();
+        assertThatThrownBy(() -> re.matcher(input).find())
+                .isInstanceOfSatisfying(RegexBudgetExceeded.class, e -> assertThat(e.deadlineExceeded()).isTrue());
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
+    }
+
+    @Test
+    void tooLongIsRefusedBeforeSnapshot() {
+        var huge = new CharSequence() {
+            public int length() { return 100; }
+            public char charAt(int i) { return 'a'; }
+            public CharSequence subSequence(int s, int e) { return this; }
+            @Override public String toString() { throw new AssertionError("toString must not be called"); }
+        };
+        var later = Instant.now().plusSeconds(60);
+        assertThatThrownBy(() -> new DeadlineCharSequence(huge, 10, later, () -> false))
+                .isInstanceOfSatisfying(RegexBudgetExceeded.class, e -> assertThat(e.tooLong()).isTrue());
+    }
 }

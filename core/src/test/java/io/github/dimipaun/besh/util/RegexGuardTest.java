@@ -147,4 +147,35 @@ class RegexGuardTest {
             for (var f : futures) assertThat(f.get()).isTrue();
         }
     }
+
+    private static Throwable onSmallStack(Runnable r) throws Exception {
+        var thrown = new Throwable[1];
+        var t = new Thread(null, () -> {
+            try {
+                r.run();
+            } catch (Throwable e) {
+                thrown[0] = e;
+            }
+        }, "small-stack", 256 * 1024);
+        t.start();
+        t.join();
+        return thrown[0];
+    }
+
+    @Test
+    void deeplyNestedPatternRefusedOnSmallStack() throws Exception {
+        // shortcut: "(?:a*"x512 compiles without overflowing even at 64 KB, so only the paren bomb is pinned
+        var pattern = "(".repeat(2048) + ")".repeat(2048);
+        assertThat(onSmallStack(() -> SafeRegex.compile(pattern, 0)))
+                .isInstanceOfSatisfying(RegexSyntaxException.class,
+                        e -> assertThat(e.getMessage()).contains("too deeply nested").doesNotContain("(("));
+    }
+
+    @Test
+    void deepPatternMatchStackOverflowIsTooComplex() throws Exception {
+        var re = SafeRegex.compile("(?:a?){1000}".repeat(240) + "b", 0);
+        assertThat(onSmallStack(() -> RegexGuard.find(re, "a".repeat(10), Instant.MAX, () -> false, 100)))
+                .isInstanceOfSatisfying(RegexBudgetExceeded.class,
+                        e -> assertThat(e.reason()).isEqualTo(RegexBudgetExceeded.Reason.TOO_COMPLEX));
+    }
 }

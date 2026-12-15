@@ -7,7 +7,8 @@ import java.util.Objects;
 /**
  * A compiled regular expression in the RE2 dialect, run in time linear in the input (see {@link RegexGuard}).
  * Immutable and thread-safe: one instance may be shared by many threads. This is the only regex type besh code outside
- * this class may use; {@code java.util.regex} is not used, and no RE2/J type appears in a public signature.
+ * this class may use; {@code java.util.regex} is not used for user-supplied patterns (a fixed, safe pattern exists in
+ * {@code InMemoryFileStager}), and no RE2/J type appears in a public signature.
  *
  * <p>Dialect differences from {@code java.util.regex} that users will hit (in {@code matches}, {@code t2r --pattern},
  * {@code grep}):
@@ -24,6 +25,9 @@ import java.util.Objects;
  *       LITERAL, UNICODE_CASE, CANON_EQ, UNIX_LINES and UNICODE_CHARACTER_CLASS have no equivalent (inline
  *       {@code (?i)}, {@code (?m)}, {@code (?s)}, {@code (?U)} work inside the pattern).
  * </ul>
+ *
+ * <p>A literal-prefix search inside the engine is O(n*m) in input and pattern length, but every read still goes
+ * through the deadline check.
  *
  * <p>Callers must still cap pattern length themselves before building a pattern from user data; {@link #compile}
  * refuses anything over {@value #MAX_PATTERN_LENGTH} chars as a backstop.
@@ -50,7 +54,7 @@ public final class SafeRegex {
      * Compiles a pattern.
      *
      * @param flags any combination of {@link #CASE_INSENSITIVE}, {@link #MULTILINE}, {@link #DOTALL}
-     * @throws RegexSyntaxException if the pattern is too long, malformed or outside the RE2 dialect; the message never
+     * @throws RegexSyntaxException if the pattern is too long, too deeply nested, malformed or outside the RE2 dialect; the message never
      *     contains the pattern
      * @throws IllegalArgumentException if {@code flags} has an unknown bit
      * @throws NullPointerException if {@code pattern} is null
@@ -65,6 +69,8 @@ public final class SafeRegex {
         if ((flags & DOTALL) != 0) f |= Pattern.DOTALL;
         try {
             return new SafeRegex(Pattern.compile(pattern, f));
+        } catch (StackOverflowError e) {
+            throw new RegexSyntaxException("pattern too deeply nested", -1);
         } catch (PatternSyntaxException e) {
             // getDescription() is RE2's fixed error code; getMessage()/getPattern() would echo the pattern.
             throw new RegexSyntaxException("invalid regex: " + e.getDescription(), e.getIndex());

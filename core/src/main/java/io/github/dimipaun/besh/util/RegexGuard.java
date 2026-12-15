@@ -11,8 +11,9 @@ import java.util.function.BooleanSupplier;
  * <p>Bounded: RE2 guarantees matching time linear in the input length (no backtracking, no exponential blowup, no
  * backreferences or lookaround), and a compiled program is size-capped at compile. On top of that, the engine reads the
  * input through {@code charAt}, so the deadline and cancellation are checked every
- * {@value DeadlineCharSequence#DEFAULT_CHECK_EVERY} reads and {@code maxLen} caps the input: wall-clock time is
- * bounded by the deadline plus one check interval, and the linear work is bounded by {@code maxLen}.
+ * {@value DeadlineCharSequence#DEFAULT_CHECK_EVERY} reads and {@code maxLen} caps the input. The deadline is the real
+ * wall-clock bound (plus one check interval); {@code maxLen} alone is not: per-character cost grows with pattern size,
+ * up to about 10 ms per char for a near-cap pattern.
  *
  * <p>Not bounded: {@link SafeRegex#compile} (linear in the pattern; callers must cap pattern length before compiling,
  * and compile enforces {@value SafeRegex#MAX_PATTERN_LENGTH} as a backstop), and any single slow step between reads.
