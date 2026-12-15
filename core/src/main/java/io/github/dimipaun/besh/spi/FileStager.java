@@ -17,7 +17,7 @@ import java.util.List;
  * The stager only holds the objects; it never sees an {@code @path}.
  *
  * <p>Staged-object names follow an allowlist: {@code [A-Za-z0-9._-]{1,128}}, not starting with
- * {@code .}. The core validates a name before it delegates to a stager, so a stager can rely on it.
+ * {@code .} or {@code -}. The core validates a name before it delegates to a stager, so a stager can rely on it.
  * The reserved {@code /dev/null} discard is handled by the interpreter and protocol layer; it never
  * reaches the stager.
  */
@@ -54,7 +54,7 @@ public interface FileStager {
      *
      * @param user the user the handle binds to
      * @param name the staged object name, an allowlist name: {@code [A-Za-z0-9._-]{1,128}}, not starting
-     *     with {@code .}
+     *     with {@code .} or {@code -}
      * @return the target
      */
     Target mintDownload(String user, String name);
@@ -85,7 +85,7 @@ public interface FileStager {
      *
      * @param user the requesting user
      * @param name the object name, an allowlist name: {@code [A-Za-z0-9._-]{1,128}}, not starting with
-     *     {@code .}
+     *     {@code .} or {@code -}
      * @return a stream to write to; close it to finish
      * @throws IOException if a staged-object limit is exceeded
      * @throws IllegalArgumentException if the name is invalid
@@ -94,7 +94,7 @@ public interface FileStager {
 
     /**
      * Opens one of the user's named staged objects for reading. The name follows the allowlist
-     * {@code [A-Za-z0-9._-]{1,128}}, not starting with {@code .}. It never reaches another user's namespace.
+     * {@code [A-Za-z0-9._-]{1,128}}, not starting with {@code .} or {@code -}. It never reaches another user's namespace.
      *
      * @param user the requesting user
      * @param name the staged object name
