@@ -1,0 +1,61 @@
+package io.github.dimipaun.besh.api;
+
+import java.util.List;
+import java.util.Map;
+
+/** What a running command may know about its caller and its surroundings. */
+public interface Context {
+
+    /**
+     * Returns the authenticated user, as set by the Authenticator. Never taken from variables.
+     *
+     * @return the authenticated user, as set by the Authenticator. Never taken from variables
+     */
+    String user();
+
+    /**
+     * Returns the script variables (JSON values). They are data and never grant authority.
+     *
+     * @return the script variables (JSON values). They are data and never grant authority
+     */
+    Map<String, Object> variables();
+
+    /**
+     * Returns true once the pipeline has been cancelled; long-running commands should check it and stop.
+     *
+     * @return true once the pipeline has been cancelled; long-running commands should check it and stop
+     */
+    boolean isCancelled();
+
+    /**
+     * Returns the engine that evaluates filter expressions with {@code $name} variables.
+     *
+     * @return the engine that evaluates filter expressions with {@code $name} variables
+     */
+    ExpressionEngine expressions();
+
+    /**
+     * Returns the calling user's staged objects, the only files built-in commands may reach.
+     *
+     * @return the calling user's staged objects, the only files built-in commands may reach
+     */
+    StagedObjects staged();
+
+    /**
+     * Returns the typed argument values of this command: strings, numbers, booleans, records, lists
+     * and {@link Block} handles. picocli binds strings; this gives the original values.
+     *
+     * @return the typed values
+     */
+    List<Object> rawArgs();
+
+    /**
+     * Runs a block (an {@code each { ... }} body) once.
+     *
+     * @param block the block handle taken from {@link #rawArgs()}
+     * @param bindings variables visible inside the block, for example the current record as {@code $it}
+     * @param output where the block's output goes
+     * @return the block's exit status
+     */
+    int runBlock(Block block, Map<String, Object> bindings, Output output);
+}

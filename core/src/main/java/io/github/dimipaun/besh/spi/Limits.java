@@ -1,0 +1,133 @@
+package io.github.dimipaun.besh.spi;
+
+import java.time.Duration;
+
+/** Bounds on untrusted input and on work done. Every limit fails closed with a clear error. */
+public interface Limits {
+
+    /**
+     * Returns the largest request body, in bytes.
+     *
+     * @return the largest request body, in bytes
+     */
+    long maxBodyBytes();
+
+    /**
+     * Returns the most request headers.
+     *
+     * @return the most request headers
+     */
+    int maxHeaderCount();
+
+    /**
+     * Returns the longest script, in characters.
+     *
+     * @return the longest script, in characters
+     */
+    int maxScriptLength();
+
+    /**
+     * Returns the deepest nesting of a {@code Var} header value.
+     *
+     * @return the deepest nesting of a {@code Var} header value
+     */
+    int maxVarNestingDepth();
+
+    /**
+     * Returns the deepest nesting of record and list literals and substitutions.
+     *
+     * @return the deepest nesting of record and list literals and substitutions
+     */
+    int maxLiteralNestingDepth();
+
+    /**
+     * Returns the most stages in one pipeline.
+     *
+     * @return the most stages in one pipeline
+     */
+    int maxPipelineDepth();
+
+    /**
+     * Returns the most iterations of one loop.
+     *
+     * @return the most iterations of one loop
+     */
+    long maxLoopIterations();
+
+    /**
+     * Returns the longest a request may execute.
+     *
+     * @return the longest a request may execute
+     */
+    Duration maxExecutionTime();
+
+    /**
+     * Returns the most output bytes one response may carry.
+     *
+     * @return the most output bytes one response may carry
+     */
+    long maxOutputBytes();
+
+    /**
+     * Returns the longest input a regex may match against.
+     *
+     * @return the longest input a regex may match against
+     */
+    int maxRegexInputLength();
+
+    /**
+     * Returns the most bytes captured by one {@code $(...)}.
+     *
+     * @return the most bytes captured by one {@code $(...)}
+     */
+    long maxCaptureBytes();
+
+    /**
+     * Returns the most bytes one variable may hold.
+     *
+     * @return the most bytes one variable may hold
+     */
+    long maxVariableBytes();
+
+    /**
+     * Returns the most rows sort, uniq, group and tail may buffer.
+     *
+     * @return the most rows sort, uniq, group and tail may buffer
+     */
+    int maxBufferedRows();
+
+    /**
+     * Returns the largest single staged object, in bytes.
+     *
+     * @return the largest single staged object, in bytes
+     */
+    long maxStagedObjectBytes();
+
+    /**
+     * Returns the most staged objects per user.
+     *
+     * @return the most staged objects per user
+     */
+    int maxStagedObjectsPerUser();
+
+    /**
+     * Returns the most staged bytes per user.
+     *
+     * @return the most staged bytes per user
+     */
+    long maxStagedBytesPerUser();
+
+    /**
+     * Returns the most concurrent requests per user.
+     *
+     * @return the most concurrent requests per user
+     */
+    int maxConcurrentRequestsPerUser();
+
+    /**
+     * Returns the most concurrent requests in total.
+     *
+     * @return the most concurrent requests in total
+     */
+    int maxConcurrentRequests();
+}

@@ -1,0 +1,20 @@
+package io.github.dimipaun.besh.api;
+
+import java.lang.annotation.Documented;
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+/** Declares the {@link InputKind} of a command. The planner uses it to check each pipe. Absent means ANY. */
+@Documented
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.TYPE)
+public @interface Accepts {
+    /**
+     * Returns the declared kind.
+     *
+     * @return the declared kind
+     */
+    InputKind value();
+}
