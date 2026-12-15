@@ -36,7 +36,7 @@ public sealed interface Node {
     /**
      * {@code local} is true for {@code > @path} / {@code < @path} (D11); a plain {@code > name} is a server
      * object. For a local redirect the target Word is exactly one {@link PathRef} part; for a server object
-     * it is a literal Word with no expansion parts. T7 enforces both.
+     * it is a literal Word with no expansion parts. T7 enforces both; the literal server-object target is a v1 rule of T7, not an F43 requirement.
      */
     record Redirect(RedirectKind kind, boolean local, Word target, Position position) implements Node {}
 
