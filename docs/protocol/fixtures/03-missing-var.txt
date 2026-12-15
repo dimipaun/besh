@@ -1,0 +1,25 @@
+# 03-missing-var: with Set: nounset an undefined variable is a 428 variable item (spec: reported only under nounset).
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Set: nounset
+
+users | head -n $limit
+<<< 428
+Content-Type: application/json
+
+{"missing":[{"kind":"variable","name":"limit"}]}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Var: limit=1
+Set: nounset
+
+users | head -n $limit
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"out","record":{"name":"alice","role":"admin"}}
+{"type":"end","status":0,"vars":{"limit":1}}

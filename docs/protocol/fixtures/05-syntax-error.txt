@@ -1,0 +1,11 @@
+# 05-syntax-error: a script that does not parse is a 400 with its 1-based line and column.
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+users | grep 'oops
+<<< 400
+Content-Type: application/json
+
+{"error":"unterminated single quote","line":1,"column":14}
