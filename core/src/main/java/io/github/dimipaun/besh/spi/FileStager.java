@@ -15,6 +15,8 @@ import java.util.List;
  * {@code ./users.csv} is never itself a name. {@code > @path} writes to an interpreter-chosen valid name,
  * later delivered as a download through a {@code file} event ({@link io.github.dimipaun.besh.api.ResultSink#file}).
  * The stager only holds the objects; it never sees an {@code @path}.
+ *
+ * <p>Staged-object names follow an allowlist: {@code [A-Za-z0-9._-]{1,128}}, not starting with {@code .}. The core validates a name before it delegates to a stager, so a stager can rely on it. The reserved {@code /dev/null} discard is handled by the interpreter and protocol layer; it never reaches the stager.
  */
 public interface FileStager {
 
@@ -78,8 +80,7 @@ public interface FileStager {
      * Creates a user-scoped object for writing, for {@code > name} and {@code > @path}.
      *
      * @param user the requesting user
-     * @param name the object name, validated like {@link #open}'s: no {@code /}, no {@code ..}, no
-     *         control characters
+     * @param name the object name, an allowlist name, {@code [A-Za-z0-9._-]{1,128}} not starting with {@code .}
      * @return a stream to write to; close it to finish
      * @throws IOException if a staged-object limit is exceeded
      * @throws IllegalArgumentException if the name is invalid
@@ -87,8 +88,8 @@ public interface FileStager {
     OutputStream createForWriting(String user, String name) throws IOException;
 
     /**
-     * Opens one of the user's named staged objects for reading. The name is validated: no {@code /},
-     * no {@code ..} and no control characters. It never reaches another user's namespace.
+     * Opens one of the user's named staged objects for reading. The name follows the allowlist
+     * {@code [A-Za-z0-9._-]{1,128}}, not starting with {@code .}. It never reaches another user's namespace.
      *
      * @param user the requesting user
      * @param name the staged object name

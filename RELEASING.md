@@ -8,11 +8,12 @@ Artifacts: `io.github.dimipaun:besh-core` and `io.github.dimipaun:besh-http`, pu
 2. Generate a portal user token at https://central.sonatype.com/usertoken. Its username and password are the two Central secrets below. The token cannot be shown again.
 3. `gpg --full-generate-key`, then `gpg --keyserver keyserver.ubuntu.com --send-keys <KEYID>`.
 4. Export the key with `gpg --export-secret-keys --armor <KEYID>` and add these GitHub secrets: `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD`, `SIGNING_IN_MEMORY_KEY`, `SIGNING_IN_MEMORY_KEY_PASSWORD`.
-5. `cp docs/pending-workflows/release.yml .github/workflows/release.yml`, then commit and push.
+5. Recommended: create a GitHub Environment named `release` (Settings > Environments). Put the four secrets above in it as environment secrets, not repository secrets. Add a deployment tag rule `v*` and yourself as required reviewer. The `publish` job declares `environment: release`, so it waits for your approval and only then sees the secrets.
+6. `cp docs/pending-workflows/release.yml .github/workflows/release.yml`, then commit and push.
 
 ## Each release
 
-`git tag v0.1.0 && git push origin v0.1.0` (the tag must be `vMAJOR.MINOR.PATCH` on a commit already in `main`; the workflow refuses anything else). The workflow builds, strips the `v` to set the version, runs `publishToMavenCentral` (uploads and validates, does not release) and creates the GitHub release.
+`git tag v0.1.0 && git push origin v0.1.0` (the tag must be `vMAJOR.MINOR.PATCH` on a commit already in `main`; the copy of the workflow on `main` refuses anything else, but a tag on another commit runs that commit's own workflow file, so the `release` environment's `v*` rule and required reviewer are what actually protect the secrets). The `publish` job builds, strips the `v` to set the version and runs `publishToMavenCentral` (uploads and validates, does not release); it holds the secrets and only `contents: read`. The `release` job then creates the GitHub release and holds only `contents: write`.
 
 Then sign in to https://central.sonatype.com, open Deployments, check the uploaded deployment and click Publish. The release is manual on purpose: a Central release is irreversible (versions cannot be deleted or replaced), so a human looks at the staged artifacts first. Drop the deployment in the portal instead if something is wrong. The GitHub release is created before this manual Publish, so if you drop the deployment you must also delete the GitHub release and the tag (`gh release delete vX.Y.Z --cleanup-tag`).
 

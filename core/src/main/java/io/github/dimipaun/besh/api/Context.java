@@ -50,7 +50,8 @@ public interface Context {
 
     /**
      * Returns the typed argument values of this stage's command: strings, numbers, booleans, records, lists
-     * and {@link Block} handles. picocli binds strings; this gives the original values.
+     * and {@link Block} handles. picocli binds strings; this gives the original values. A {@link Block}
+     * binds to picocli as the fixed placeholder string {@code {block}} (F46); take its typed value from here.
      *
      * @return the typed values
      */

@@ -14,12 +14,13 @@ public sealed interface Node {
 
     enum ListOp { SEQUENCE, AND, OR }
 
-    /** {@code left op right}: {@code ;} or newline, {@code &&}, {@code ||}. Left-associative. */
+    /** {@code left op right}: {@code ;} or newline, {@code &&}, {@code ||}. Left-associative: {@code a && b || c} is
+     * {@code (a && b) || c}, a contract T7 must meet. */
     record ListNode(Node left, ListOp op, Node right, Position position) implements Node {}
 
     /**
      * Elements are {@link Command}s, or a {@link RecordLiteral}/{@link ListLiteral} as the head (a data
-     * source). A bare scalar source is a parse error.
+     * source). T7, not this type, rejects a bare scalar source as a parse error.
      */
     record Pipeline(List<Node> elements, Position position) implements Node {
         public Pipeline { elements = List.copyOf(elements); }
@@ -35,7 +36,7 @@ public sealed interface Node {
     /**
      * {@code local} is true for {@code > @path} / {@code < @path} (D11); a plain {@code > name} is a server
      * object. For a local redirect the target Word is exactly one {@link PathRef} part; for a server object
-     * it is a literal Word with no expansion parts beyond what the plan allows. T7 enforces both.
+     * it is a literal Word with no expansion parts. T7 enforces both.
      */
     record Redirect(RedirectKind kind, boolean local, Word target, Position position) implements Node {}
 

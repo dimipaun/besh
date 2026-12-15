@@ -10,7 +10,8 @@ public interface ShellService {
     /**
      * Plans a script without running it. Plan-time authorization covers every command, including
      * those inside blocks and substitutions. A denial is decided before any missing item is reported
-     * (F50), and confirm items appear only when nothing else is missing (F38).
+     * (F50), and before any plan error other than a parse error. An {@link Prepared.Invalid} never names a
+     * command the user may not run (F50). Confirm items appear only when nothing else is missing (F38).
      *
      * @param user the authenticated user
      * @param script the script text

@@ -2,7 +2,8 @@ package io.github.dimipaun.besh.api;
 
 import java.util.Map;
 
-/** Suggests completions for a partly typed line. Offers only commands the user may run. */
+/** Suggests completions for a partly typed line. Offers only commands the user may run, and never an option or value of a command
+ * the user may not run. */
 public interface Completer {
 
     /**
