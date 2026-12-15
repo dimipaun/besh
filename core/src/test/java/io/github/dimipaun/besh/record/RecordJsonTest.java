@@ -139,4 +139,63 @@ class RecordJsonTest {
         assertThat(rs).hasSize(2);
         assertThat(rs.get(1).fields().get("a")).isEqualTo(2);
     }
+
+    @Test
+    void nestedRecordsSerialiseAsFields() {
+        assertThat(RecordJson.toJson(Record.of("a", Record.of("b", 1)))).isEqualTo("{\"a\":{\"b\":1}}");
+        assertThat(RecordJson.toJson(Record.of("a", Record.text("hi")))).isEqualTo("{\"a\":{\"line\":\"hi\"}}");
+        assertThat(RecordJson.toJson(Record.of("a", List.of(Record.of("b", 1))))).isEqualTo("{\"a\":[{\"b\":1}]}");
+        assertThat(RecordJson.toJson(Record.of("a", Map.of("m", Record.of("b", 1))))).isEqualTo("{\"a\":{\"m\":{\"b\":1}}}");
+    }
+
+    @Test
+    void nestedRecordsReadBackAsMaps() {
+        Record back = RecordJson.fromJson(RecordJson.toJson(Record.of("a", Record.of("b", 1))));
+        assertThat(back.fields().get("a")).isEqualTo(Map.of("b", 1));
+        assertThat(RecordJson.toJson(back)).isEqualTo("{\"a\":{\"b\":1}}");
+    }
+
+    @Test
+    void tooDeepFailsCleanly() {
+        Object deep = 1;
+        for (int i = 0; i < 100_000; i++) deep = Map.of("k", deep);
+        Record r = Record.of("a", deep);
+        assertThatThrownBy(() -> RecordJson.toJson(r)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> RecordJson.bounded(3, 1000, 10).write(Record.of("a", Record.of("b", Record.of("c", Record.of("d", 1))))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("nesting");
+    }
+
+    @Test
+    void cyclicListFailsCleanly() {
+        List<Object> l = new java.util.ArrayList<>();
+        l.add(l);
+        assertThatThrownBy(() -> RecordJson.toJson(Record.of("a", l))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void nonFiniteInNestedRecordRejected() {
+        assertThatThrownBy(() -> RecordJson.toJson(Record.of("a", Record.of("b", Double.NaN))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("non-finite");
+        assertThatThrownBy(() -> RecordJson.toJson(Record.of("a", List.of(Record.of("b", Double.POSITIVE_INFINITY)))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("non-finite");
+    }
+
+    @Test
+    void nestedRecordCountsAsOneLevel() {
+        RecordJson b3 = RecordJson.bounded(3, 1000, 10);
+        assertThat(b3.write(Record.of("a", Record.of("b", Record.of("c", 1))))).isEqualTo("{\"a\":{\"b\":{\"c\":1}}}");
+        assertThatThrownBy(() -> b3.write(Record.of("a", Record.of("b", Record.of("c", Record.of("d", 1))))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("nesting");
+        Object chain = 1;
+        for (int i = 0; i < 599; i++) chain = Record.of("k", chain);
+        Record deep = Record.of("k", chain);
+        assertThat(RecordJson.toJson(deep)).startsWith("{\"k\":{\"k\":");
+    }
+
+    @Test
+    void cycleThroughRecordFieldFailsCleanly() {
+        Map<String, Object> m = new java.util.HashMap<>();
+        m.put("r", Record.of("x", m));
+        assertThatThrownBy(() -> RecordJson.toJson(Record.of("a", m))).isInstanceOf(IllegalArgumentException.class);
+    }
 }
