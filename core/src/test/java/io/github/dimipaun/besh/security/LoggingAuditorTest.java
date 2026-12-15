@@ -11,7 +11,7 @@ import java.util.ResourceBundle;
 import org.junit.jupiter.api.Test;
 
 class LoggingAuditorTest {
-    private static final class Capture implements System.Logger {
+    private static class Capture implements System.Logger {
         final List<String> lines = new ArrayList<>();
 
         @Override
@@ -119,7 +119,7 @@ class LoggingAuditorTest {
         }
     }
 
-    private static final String SHA = "sha256=[0-9a-f]{16}\\]";
+    private static final String SHA = "sha256=[0-9a-f]{32}\\]";
 
     @Test
     void longValuesAreTruncatedWithMarker() {
@@ -133,6 +133,37 @@ class LoggingAuditorTest {
     void paddingCannotHideDifferentTails() {
         String head = "x".repeat(LoggingAuditor.MAX_FIELD_CHARS);
         assertThat(req("a", head + "rm -rf /")).isNotEqualTo(req("a", head + "ls"));
+    }
+
+    @Test
+    void sameLengthDifferentTailsLogDifferentMarkers() {
+        String head = "x".repeat(LoggingAuditor.MAX_FIELD_CHARS);
+        assertThat(req("a", head + "rm -rf /")).isNotEqualTo(req("a", head + "ls -la /"));
+    }
+
+    @Test
+    void unpairedSurrogateTailsAreDistinguishedFromEachOtherAndFromReplacementChar() {
+        String head = "x".repeat(LoggingAuditor.MAX_FIELD_CHARS);
+        var lines = java.util.Set.of(req("a", head + "\ud800"), req("a", head + "\udbff"), req("a", head + "\ufffd"));
+        assertThat(lines).hasSize(3);
+    }
+
+    @Test
+    void nothingIsFormattedWhenTheLevelIsNotLoggable() {
+        var log = new Capture() {
+            @Override
+            public boolean isLoggable(Level level) {
+                return false;
+            }
+        };
+        var bomb = new Object() {
+            @Override
+            public String toString() {
+                throw new AssertionError("formatted although not loggable");
+            }
+        };
+        new LoggingAuditor(log).command(new Auditor.CommandEntry(Instant.EPOCH, "u", "c", List.of(bomb), 0, Duration.ZERO));
+        assertThat(log.lines).isEmpty();
     }
 
     @Test
@@ -173,7 +204,7 @@ class LoggingAuditorTest {
     void digitsAreAsciiInAnyDefaultLocale() {
         var old = java.util.Locale.getDefault();
         try {
-            java.util.Locale.setDefault(new java.util.Locale("ar", "EG"));
+            java.util.Locale.setDefault(java.util.Locale.of("ar", "EG"));
             assertThat(req("a", "s\u0001")).contains("status=0", "duration=0ms", "\\u0001");
             var log = new Capture();
             new LoggingAuditor(log).request(new Auditor.RequestEntry(Instant.EPOCH, "a", "s", 42, Duration.ofMillis(7)));

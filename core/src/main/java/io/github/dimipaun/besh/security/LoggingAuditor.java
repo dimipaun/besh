@@ -8,10 +8,12 @@ import java.time.Duration;
  * text (script, user, command name, each argument) is double-quoted, with backslash, quote, control, Unicode
  * line/paragraph separator and format characters escaped, so it cannot forge a field or a log line. Each value
  * is capped at {@value #MAX_FIELD_CHARS} characters followed by a {@code ...[truncated N chars sha256=H]} marker
- * (N is the original length, H the first 16 hex digits of the SHA-256 of the full value), and at most
+ * (N is the original length, H the first 32 hex digits (128 bits) of the SHA-256 of the full value's raw UTF-16 units, so the
+ * hash covers the dropped tail and tells unpaired surrogates apart), and at most
  * {@value #MAX_ARGS} arguments are logged, then a {@code ...[N more]} marker. A line is therefore bounded by
- * roughly {@code (MAX_ARGS + 3) * (6 * MAX_FIELD_CHARS + 80)} characters. Every escape is exactly
- * {@code \\uXXXX} (one per UTF-16 unit) and numbers are formatted with {@link java.util.Locale#ROOT}.
+ * roughly {@code (MAX_ARGS + 3) * (6 * MAX_FIELD_CHARS + 80)} characters. Numeric and Unicode escapes are
+ * exactly <code>&#92;uXXXX</code> (one per UTF-16 unit); <code>&#92;&#92;</code>, <code>&#92;"</code>,
+ * <code>&#92;n</code> and <code>&#92;r</code> are the short escapes. Numbers are formatted with {@link java.util.Locale#ROOT}.
  *
  * <p>Caveats for hosts:
  * <ul>
@@ -47,12 +49,18 @@ public final class LoggingAuditor implements Auditor {
 
     @Override
     public void request(RequestEntry e) {
+        if (!logger.isLoggable(System.Logger.Level.INFO)) {
+            return;
+        }
         write("request time=%s user=%s script=%s status=%d duration=%s", e.time(), quote(e.user()),
                 quote(e.script()), e.status(), millis(e.duration()));
     }
 
     @Override
     public void command(CommandEntry e) {
+        if (!logger.isLoggable(System.Logger.Level.INFO)) {
+            return;
+        }
         write("command time=%s user=%s name=%s args=%s status=%d duration=%s", e.time(), quote(e.user()),
                 quote(e.command()), args(e.args()), e.status(), millis(e.duration()));
     }
@@ -119,9 +127,11 @@ public final class LoggingAuditor implements Auditor {
 
     private static String sha(String s) {
         try {
-            byte[] d = java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_16BE));
-            return java.util.HexFormat.of().formatHex(d, 0, 8);
+            // Raw chars, not getBytes(UTF_16BE), which maps unpaired surrogates to U+FFFD.
+            var raw = java.nio.ByteBuffer.allocate(s.length() * 2);
+            raw.asCharBuffer().put(s);
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(raw.array());
+            return java.util.HexFormat.of().formatHex(d, 0, 16);
         } catch (java.security.NoSuchAlgorithmException ex) {
             throw new IllegalStateException(ex); // SHA-256 is mandatory on every JRE
         }
