@@ -3,6 +3,7 @@ picocli = "4.7.7"
 jackson = "2.19.2"
 junit = "5.12.2"
 assertj = "3.27.3"
+mavenPublish = "0.37.0"
 
 [libraries]
 picocli = { module = "info.picocli:picocli", version.ref = "picocli" }
@@ -10,3 +11,6 @@ jackson-databind = { module = "com.fasterxml.jackson.core:jackson-databind", ver
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 assertj = { module = "org.assertj:assertj-core", version.ref = "assertj" }
+
+[plugins]
+maven-publish = { id = "com.vanniktech.maven.publish", version.ref = "mavenPublish" }
