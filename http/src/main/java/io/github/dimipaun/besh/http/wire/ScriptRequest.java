@@ -1,5 +1,7 @@
 package io.github.dimipaun.besh.http.wire;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -19,7 +21,7 @@ public record ScriptRequest(String script, Map<String, Object> vars, Map<String,
 
     /** Copies the collections so the record is immutable. */
     public ScriptRequest {
-        vars = Map.copyOf(vars);
+        vars = Collections.unmodifiableMap(new LinkedHashMap<>(vars)); // Map.copyOf would reject a null value (Var: x=null)
         files = Map.copyOf(files);
         flags = Set.copyOf(flags);
     }

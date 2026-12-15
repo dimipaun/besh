@@ -18,8 +18,18 @@ users | head -n $limit
 ```
 
 - The method is `POST` and `Content-Type` is exactly `application/x-besh`. A different content type is a 400. The type forces a CORS preflight, so a hostile web page cannot run commands as a cookie-authenticated user (F36).
-- A request with an `Origin` header is refused with 403 unless the host allow-lists that origin (F36, F40). Native clients send no `Origin`.
+- A request with an `Origin` header is refused with 403 unless the host allow-lists that origin (F36, F40). Native clients send no `Origin`. HTTP header names are case-insensitive: `origin` and `ORIGIN` are the same header, and the map a transport gives the handler is case-insensitive (`ProtocolHandler.headers`), so the guard cannot be skipped by a change of case.
 - The body is UTF-8: a header block, one **mandatory blank line** (even when there are no headers), then the script exactly as typed (F40). A body without the blank line is a 400.
+
+### Body framing
+
+- **Line ends.** In the header block a line ends with LF or CRLF, mixed freely; the blank line is therefore `LF LF` or `CRLF CRLF`. A single trailing CR is dropped from each header line; nothing else is trimmed.
+- **`Name: value`.** The space after `:` is required (`Var:x=1` is a 400). The value is everything after that one space, verbatim: whitespace after it, leading or trailing, is part of the value and is not trimmed.
+- **BOM.** A body that starts with a UTF-8 byte-order mark is a 400. Invalid UTF-8 is a 400.
+- **Script.** The script is every byte after the blank line, exactly as sent, including any trailing newline and any CR. The server neither adds nor strips a newline. Fixtures hold a script without a trailing newline.
+- **Duplicates.** A repeated `Set`, `Confirm`, `Render` or `Complete` header, and a repeated `File` path, is a 400 (a repeated `Var` name already is). Put several flags in one `Set` line.
+- **Values.** An unquoted `File` path must not start with `"` (a quoted path is a JSON string). An unknown `Set` flag is a 400. A `Render` value other than `text` is a 400. A `Complete` offset below 0, above the script length, or between the two halves of a surrogate pair is a 400.
+- **Positions.** A 400 for a script that does not parse reports `line` and `column` relative to the **script text**: line 1 is the first script line (not a body line), and the column counts UTF-16 code units from 1. A 400 for a header reports them relative to the **body**: line 1 is the first header line. A header error's `error` text names the header (`duplicate Var: limit`).
 - Authentication reads only transport credentials (HTTP headers or cookies), never the body (F11). Authentication is host-defined and outside this protocol.
 
 ### Headers
@@ -42,10 +52,14 @@ The status is sent before any output.
 | Status | Meaning | Body |
 | --- | --- | --- |
 | 200 | Accepted and started. Not success: the `end` event carries the result. | NDJSON events, `Content-Type: application/x-ndjson`, chunked |
-| 400 | Malformed request, or a script that does not parse. | `{"error": "...", "line": n, "column": n}`; `line` and `column` (1-based, within the body) are present when the error has a position in the body, as for a syntax error or a bad header |
-| 401 | No or invalid credentials. | `{"error": "..."}` |
+| 400 | Malformed request, a script that does not parse, or a `File` handle the server rejects. | `{"error": "...", "line": n, "column": n}`; `line` and `column` (1-based, UTF-16 code units; see Positions) are present together when the error has a position, as for a syntax error or a bad header |
+| 401 | No or invalid credentials. Carries `WWW-Authenticate` (the scheme is host-defined). | `{"error": "..."}` |
 | 403 | Origin not allowed, or at least one denied command. | `{"error": "..."}`; for commands also `"denied": ["name", ...]` |
+| 413 | The request body exceeds the server's limit. | `{"error": "..."}` |
 | 428 | Something is missing; nothing ran. | `{"missing": [...]}` |
+| 429 | The user has too many concurrent requests (F45). Carries `Retry-After`. | `{"error": "..."}` |
+
+**Precedence.** When several statuses apply, the first of these wins: wrong `Content-Type` or `Origin` (400, 403) -> 401 -> 429 -> 413 -> header or parse error (400) -> denied command (403) -> missing file or variable (428) -> missing confirmation (428). A 400 never names a command the user may not run (F50).
 
 Error and 428 bodies are one JSON object, `Content-Type: application/json`.
 
@@ -60,6 +74,8 @@ Error and 428 bodies are one JSON object, `Content-Type: application/json`.
 ]}
 ```
 
+`missing[]` is in script order.
+
 | Kind | Fields | Meaning |
 | --- | --- | --- |
 | `file` | `name`, `upload` | The script reads `@name` and no `File` header covers it. PUT the file to `upload`, then repost with `File: name=<upload>`. |
@@ -68,9 +84,19 @@ Error and 428 bodies are one JSON object, `Content-Type: application/json`.
 
 A `confirm` item appears only once no file and no variable is missing (D12, F38): the handles are then stable, and the token covers them. So a response never mixes `confirm` with the other kinds.
 
+### File handles (F9)
+
+- The server never dereferences a `File` value: it does not fetch it, open it or follow it. The value must be `/dev/null` or an upload URL the server minted.
+- The handle is the last non-empty segment of the URL's path, percent-decoded; the query and fragment are ignored. A value that is not an absolute `http` or `https` URL, has no path segment, or is a download URL (its handle has the wrong direction), is a 400. `FileStager.validate` takes that handle.
+- A handle that is unknown, expired, minted for another user or not minted by this server is a 400 (`invalid file handle for ./users.csv`); one message covers all four so it is no oracle. A client that gets it drops its cached handle for that path and reposts without the `File` header, which yields a fresh 428 `file` item.
+- A valid handle whose `PUT` has not landed (nothing was uploaded, or the upload is incomplete) is a 428 `file` item with a fresh upload URL, as if no `File` header were sent. This keeps the resolve loop a single path: every 428 `file` item means "upload this, then repost".
+
 ### Confirmation
 
 Ask the user each `prompt` of the `confirm` items. If every one is accepted, repost the identical request with `Confirm: <token>` added. There is one token for the whole script; it covers every `confirm` item (F17). The token is bound to the user, the script and the `Var`, `Set` and `File` headers, so changing any of them needs a new confirmation (F44). It expires after 60 seconds. Replaying the identical request inside that window is accepted (F44). A client must never send `Confirm` before the server has asked.
+
+- **Identical** means the same parsed values: the same script text and the same `Var` names and JSON values (numbers by numeric value), `Set` flags (as a set) and `File` path-to-handle pairs. Header order, spacing inside a JSON value and the `Authorization` credential's form do not matter.
+- A `Confirm` that is invalid, expired, minted for another user or request, or not asked for is **ignored**, as if absent. The server then resolves the request normally and, if a confirmation is needed, issues a fresh 428 `confirm` with a new token. It fails closed: nothing a bad token says can run a script.
 
 ## Events
 
@@ -84,15 +110,18 @@ A 200 body is newline-delimited JSON: one object per line, each with a `type`.
 | `candidate` | `text`, `description` | One completion candidate. |
 | `localFile` | none | Completion after `@`: the client completes a path on its own machine. |
 | `ping` | none | Sent after 5 s of silence so that a dropped client is detected (F21). Ignore it. |
-| `end` | `status`, `vars` | Sent exactly once, last. `status` is the exit status; `vars` holds **all** script-level variables, which the client sends back as `Var` headers with its next command (F27). |
+| `end` | `status`, `vars` | Sent exactly once, last. `status` is the exit status; `vars` holds **all** script-level variables, which the client sends back as `Var` headers with its next command (F27). Values may be `null`. |
 
 - Ignore unknown `type` values (F21); the set can grow within v0.x.
 - A response that stops without `end` was cut off. Report it as such and do not trust partial results.
 - A non-zero `status` is a script failure, not a protocol failure.
+- **Variables.** On a 200 `end`, the client **replaces** its variables with `end.vars`, so a variable the script unset disappears. The exception is a completion request (below): its `end.vars` is `{}` and the client must not apply it. On a 4xx, or a stream cut off before `end`, the client keeps the variables it had.
 
 ## Completion
 
 A request with `Complete: <offset>` asks for completions at that offset in the script; `Var` and the other headers apply as usual. The response is a 200 stream of `candidate` events and then `end` (F24). The server offers only commands the user may run.
+
+A completion request never gets 400 for a script that is partial or does not parse (the unparseable part just yields no candidates), never 403 for a denied command (it is not offered) and never 428 (missing files, variables and confirmations are ignored). It still gets 400 for a bad header or offset, 401, 413 and 429. Its `end` carries `status` 0 and `vars` `{}`; the client must not replace its variables from it.
 
 When the cursor is directly after `@`, the stream has no `candidate` events and carries one `{"type":"localFile"}` event, then `end`. The server cannot list the client's files, so the client completes the path on its own disk.
 
@@ -106,14 +135,27 @@ File bytes never pass through the script endpoint (F47, F44).
 
 - **Upload.** The 428 `upload` value is a capability URL: its path holds a signed handle that binds the user, the direction (upload) and an expiry (F39). The client sends a raw `PUT` with the file bytes as the body and **no credentials** (no `Authorization`, no cookies). It is write-once; a second `PUT` is refused. Any 2xx is success. The client then reposts with `File: <path>=<that same upload URL>`.
 - **Download.** The `file` event's `download` is a capability URL for a `GET`, again with no credentials.
-- A handle minted for another user, for the other direction, or past its expiry is refused by the server.
+- A handle minted for another user, for the other direction, or past its expiry is refused by the server (a 400, see File handles).
+
+## CORS
+
+For an allow-listed origin, the server answers `OPTIONS <endpoint>` with 204 and `Access-Control-Allow-Origin: <that origin>`, `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers: Content-Type` (plus `Authorization` when the host uses it), `Access-Control-Max-Age` and `Vary: Origin`. Every response to an allow-listed origin carries `Access-Control-Allow-Origin` and `Vary: Origin`. A preflight from any other origin is a 403 with no CORS headers. Origins are compared as exact strings. `Origin: null` never matches the allow-list, even if the list contains the text `null`. The wire `Response.start` takes the extra headers for this.
+
+## Security notes
+
+- A capability URL is a bearer secret until it expires: anyone holding it can use it. Neither side logs it. Every response that carries one or serves staged bytes (a 428 `file` item, a `file` event, the staging `PUT` and `GET`) sends `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+- A client accepts only `http` and `https` upload and download URLs.
+- A 400 never names an unavailable command (F50).
 
 ### What a client must refuse (F48)
 
 A hostile server must not make a client read or write arbitrary local files.
 
-- **Upload.** Upload only `@` paths that the user typed literally in the script. If a 428 `file` item names any other path, refuse it and do not upload.
-- **Download.** Write a `file` event only to a `> @path` target the user typed literally in the script, and only the name exactly as typed. Refuse any other `name`, including a `../` path, an absolute path or a different spelling.
+"Typed literally" means an `@` word outside any quotes in the script text the user typed, compared as written.
+
+- **Upload.** Upload only input `@path` words (an argument such as `cat @./users.csv`). A `> @path` target is never an upload. If a 428 `file` item names any other path, refuse it and do not upload.
+- **Download.** Write a `file` event only to a `> @path` target word the user typed literally, and only the name exactly as typed. Refuse any other `name`, including a `../` path, an absolute path or a different spelling. The server sends at most one `file` event per target; a client refuses a second one for the same name.
+- **URLs.** A client follows an upload or download URL only if its scheme is `http` or `https`.
 
 ## Fixture format
 
@@ -138,7 +180,7 @@ Content-Type: application/x-ndjson
 - A request starts with a line beginning `>>> ` (column 0) followed by the method and path, then HTTP headers, a blank line, and the body (Besh headers, a blank line, the script). A response starts with `<<< ` followed by the status, then HTTP headers, a blank line, and the body. Trailing blank lines are ignored.
 - Requests that expect success carry `Authorization: Bearer test-token-not-secret`; transport authentication is host-defined and the value is a dummy. Fixture 10 omits it on purpose.
 - Compare a response by status, then by JSON value line by line, not by text. A fixture never contains `ping`: pings are timing-dependent, so a replay drops `ping` events before comparing.
-- **Placeholders** stand for values the server mints: `<upload-url>`, `<download-url>` and `<token>`. They appear only as a whole JSON string value in a response (`"upload":"<upload-url>"`) and as a whole header value or the whole handle after `=` in a request (`Confirm: <token>`, `File: ./users.csv=<upload-url>`). On replay, a response placeholder matches any non-empty string and **binds** to the value received; the binding lasts to the end of the fixture, and each placeholder name is bound once per fixture. A later request substitutes the bound value. A placeholder used in a request before a response bound it is a fixture error. These three are the only placeholders.
+- **Placeholders** stand for values the server mints: `<upload-url>`, `<download-url>` and `<token>`, each optionally numbered (`<upload-url:2>`) so one fixture can hold two of a kind; the numbered form is a separate name. They appear only as a whole JSON string value in a response, in the field of their kind (`"upload":"<upload-url>"`, `"download":"<download-url>"`, `"token":"<token>"`), and as a whole header value or the whole handle after `=` in a request (`Confirm: <token>`, `File: ./users.csv=<upload-url>`). On replay, a response placeholder matches any non-empty string and **binds** to the value received; the binding lasts to the end of the fixture, and each placeholder name is bound once per fixture. A later request substitutes the bound value. A placeholder used in a request before a response bound it is a fixture error. These three are the only placeholders.
 - **`!disconnect`** is a line that may end the last response. The replayer reads the response lines before it, then closes the connection, and the server must cancel the pipeline; no `end` line is expected (fixture 08).
 - Fixture commands (`users`, `t2r`, `head`, `cat`, `purge`, `slow-count`) come from the demo host. `purge` carries a confirmation; `drop-db` and `frobnicate` are denied or unknown.
 
@@ -148,12 +190,12 @@ Content-Type: application/x-ndjson
 | `02-missing-file` | 428 `file`, upload URL, repost with `File` |
 | `03-missing-var` | 428 `variable` under `nounset` |
 | `04-confirm` | `confirm` only after the file resolves, `Confirm` token |
-| `05-syntax-error` | 400 with line and column |
+| `05-syntax-error` | 400 with line and column, relative to the script text |
 | `06-render-text` | `Render: text` |
 | `07-complete` | `candidate` events, `localFile` after `@` |
 | `08-cancel` | `!disconnect` |
 | `09-download` | `file` event with `download`; `File: ...=/dev/null` |
 | `10-unauthenticated` | 401 |
 | `11-denied` | 403 listing every denied command, before any 428 |
-| `12-bad-var` | 400 for a duplicate and an invalid `Var` name |
+| `12-bad-var` | 400 for a duplicate and an invalid `Var` name; position relative to the body |
 | `13-cross-origin` | 403 for a foreign `Origin`; 400 for a wrong content type |

@@ -1,4 +1,4 @@
-package io.github.dimipaun.besh.http.wire;
+package io.github.dimipaun.besh.http.stub;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -16,24 +16,24 @@ import java.util.stream.Stream;
  * @param name the file name without {@code .txt}
  * @param exchanges the request and response pairs, in order
  */
-record Fixture(String name, List<Exchange> exchanges) {
+public record Fixture(String name, List<Exchange> exchanges) {
 
-    record Header(String name, String value) {
+    public record Header(String name, String value) {
     }
 
     /** One request: HTTP line and headers, then the body split into Besh headers and script. */
-    record Request(String method, String path, Map<String, String> headers, List<Header> bodyHeaders, String script) {
+    public record Request(String method, String path, Map<String, String> headers, List<Header> bodyHeaders, String script) {
     }
 
     /** One response; {@code lines} are the non-blank body lines, placeholders unresolved. */
-    record Response(int status, Map<String, String> headers, List<String> lines, boolean disconnect) {
+    public record Response(int status, Map<String, String> headers, List<String> lines, boolean disconnect) {
     }
 
-    record Exchange(Request request, Response response) {
+    public record Exchange(Request request, Response response) {
     }
 
     /** Reads every fixture under the {@code besh.fixtures} directory, sorted by name. */
-    static List<Fixture> all() {
+    public static List<Fixture> all() {
         try (Stream<Path> files = Files.list(Path.of(System.getProperty("besh.fixtures")))) {
             return files.filter(p -> p.toString().endsWith(".txt")).sorted().map(p -> {
                 String n = p.getFileName().toString();
@@ -48,7 +48,7 @@ record Fixture(String name, List<Exchange> exchanges) {
         }
     }
 
-    static Fixture parse(String name, String text) {
+    public static Fixture parse(String name, String text) {
         List<Exchange> out = new ArrayList<>();
         List<String> req = null;
         List<String> res = null;
@@ -88,7 +88,7 @@ record Fixture(String name, List<Exchange> exchanges) {
         Map<String, String> headers = new LinkedHashMap<>();
         int i = 1;
         for (; i < lines.size() && !lines.get(i).isEmpty(); i++) {
-            String[] kv = lines.get(i).split(": ", 2);
+            String[] kv = headerLine(name, lines.get(i));
             headers.put(kv[0], kv[1]);
         }
         List<String> body = trim(lines.subList(Math.min(i + 1, lines.size()), lines.size()));
@@ -112,7 +112,7 @@ record Fixture(String name, List<Exchange> exchanges) {
         Map<String, String> headers = new LinkedHashMap<>();
         int i = 1;
         for (; i < lines.size() && !lines.get(i).isEmpty(); i++) {
-            String[] kv = lines.get(i).split(": ", 2);
+            String[] kv = headerLine(name, lines.get(i));
             headers.put(kv[0], kv[1]);
         }
         List<String> body = new ArrayList<>(trim(lines.subList(Math.min(i + 1, lines.size()), lines.size())));
@@ -121,6 +121,14 @@ record Fixture(String name, List<Exchange> exchanges) {
             body.removeLast();
         }
         return new Response(status, headers, List.copyOf(body), disconnect);
+    }
+
+    private static String[] headerLine(String name, String line) {
+        String[] kv = line.split(": ", 2);
+        if (kv.length != 2) {
+            throw new IllegalArgumentException(name + ": HTTP header line must be 'Name: value' (colon and space): " + line);
+        }
+        return kv;
     }
 
     private static List<String> trim(List<String> lines) {

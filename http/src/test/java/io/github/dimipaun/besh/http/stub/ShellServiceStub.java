@@ -23,12 +23,12 @@ public class ShellServiceStub implements ShellService {
     @Override
     public Prepared prepare(String user, String script, Map<String, Object> vars, Map<String, String> files,
             Set<String> flags, boolean confirmed) {
+        if (script.contains("'oops")) { // a parse error comes first: denial needs a parsed script (api.md, ShellService.prepare)
+            return new Prepared.Invalid("unterminated single quote", 1, script.indexOf('\'') + 1);
+        }
         List<String> denied = DENIED.stream().filter(script::contains).toList();
         if (!denied.isEmpty()) {
             return new Prepared.Denied(denied); // before any 428 (F50)
-        }
-        if (script.contains("'oops")) {
-            return new Prepared.Invalid("unterminated single quote", 1, script.indexOf('\'') + 1);
         }
         List<Item> items = new ArrayList<>();
         for (String f : FILES) {

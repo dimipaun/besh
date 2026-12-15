@@ -1,4 +1,4 @@
-# 12-bad-var: a duplicate Var name and an illegal Var name are each a 400 at the header's line.
+# 12-bad-var: a duplicate Var name and an illegal Var name are each a 400; header errors count lines in the body (line 1 = first header line).
 >>> POST /besh
 Content-Type: application/x-besh
 Authorization: Bearer test-token-not-secret

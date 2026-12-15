@@ -1,4 +1,4 @@
-# 05-syntax-error: a script that does not parse is a 400 with its 1-based line and column.
+# 05-syntax-error: a script that does not parse is a 400; line and column are 1-based and relative to the script text (line 1 = first script line, column in UTF-16 code units).
 >>> POST /besh
 Content-Type: application/x-besh
 Authorization: Bearer test-token-not-secret
