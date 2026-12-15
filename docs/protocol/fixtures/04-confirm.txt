@@ -1,0 +1,35 @@
+# 04-confirm: a confirm item appears only once no file or variable is missing (D12, F38); one token covers the script and is replayed in Confirm (F44).
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+cat @./old.csv | t2r --csv | purge
+<<< 428
+Content-Type: application/json
+
+{"missing":[{"kind":"file","name":"./old.csv","upload":"<upload-url>"}]}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+File: ./old.csv=<upload-url>
+
+cat @./old.csv | t2r --csv | purge
+<<< 428
+Content-Type: application/json
+
+{"missing":[{"kind":"confirm","name":"purge","prompt":"Delete every listed user?","token":"<token>"}]}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Confirm: <token>
+File: ./old.csv=<upload-url>
+
+cat @./old.csv | t2r --csv | purge
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"out","record":{"purged":2}}
+{"type":"end","status":0,"vars":{}}

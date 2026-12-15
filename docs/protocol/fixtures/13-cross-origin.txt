@@ -1,0 +1,22 @@
+# 13-cross-origin: a request with an Origin the host does not allow-list is refused; a body that is not application/x-besh is a 400 (F36, F40).
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+Origin: https://evil.example
+
+
+users
+<<< 403
+Content-Type: application/json
+
+{"error":"origin not allowed"}
+>>> POST /besh
+Content-Type: text/plain
+Authorization: Bearer test-token-not-secret
+
+
+users
+<<< 400
+Content-Type: application/json
+
+{"error":"Content-Type must be application/x-besh","where":"header"}

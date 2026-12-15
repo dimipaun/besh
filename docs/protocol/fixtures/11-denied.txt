@@ -1,0 +1,11 @@
+# 11-denied: any denied or unknown command is a 403 listing every one, decided before the missing file is reported (F40, F50).
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+cat @./x.csv | drop-db; frobnicate
+<<< 403
+Content-Type: application/json
+
+{"error":"not available: drop-db, frobnicate","denied":["drop-db","frobnicate"]}

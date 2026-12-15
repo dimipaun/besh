@@ -1,0 +1,14 @@
+# 17-ping: after 5 s of silence the server sends ping; a replay drops ping events from both sides before comparing.
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+slow-count
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"out","record":{"n":1}}
+{"type":"ping"}
+{"type":"out","record":{"n":2}}
+{"type":"end","status":0,"vars":{}}
