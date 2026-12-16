@@ -22,6 +22,9 @@ final class FakeShellService implements ShellService {
     volatile String lastCompleteLine;
     volatile int lastCompleteCursor = -1;
     volatile RuntimeException runFailure;
+    volatile Throwable sneakyRun; // thrown without a throws clause, as the Shell's sneaky rethrow does
+    volatile Throwable sneakyPrepare;
+    volatile Throwable sneakyComplete;
     volatile Runnable onRun = () -> { };
     int prepareCalls;
     int completeCalls;
@@ -30,6 +33,9 @@ final class FakeShellService implements ShellService {
     public Prepared prepare(String user, String script, Map<String, Object> vars, Map<String, String> files,
             Set<String> flags, boolean confirmed) {
         prepareCalls++;
+        if (sneakyPrepare != null) {
+            FakeShellService.<RuntimeException>sneaky(sneakyPrepare);
+        }
         lastPrepare = new Call(user, script, vars, files, flags, confirmed);
         return prepare.apply(lastPrepare);
     }
@@ -39,6 +45,9 @@ final class FakeShellService implements ShellService {
             boolean confirmed, ResultSink sink) {
         lastRun = new Call(user, script, vars, files, flags, confirmed);
         onRun.run();
+        if (sneakyRun != null) {
+            FakeShellService.<RuntimeException>sneaky(sneakyRun);
+        }
         if (runFailure != null) {
             throw runFailure;
         }
@@ -48,9 +57,17 @@ final class FakeShellService implements ShellService {
     @Override
     public Completion complete(String user, String line, int cursor, Map<String, Object> vars) {
         completeCalls++;
+        if (sneakyComplete != null) {
+            FakeShellService.<RuntimeException>sneaky(sneakyComplete);
+        }
         lastCompleteUser = user;
         lastCompleteLine = line;
         lastCompleteCursor = cursor;
         return completion;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void sneaky(Throwable t) throws T {
+        throw (T) t;
     }
 }

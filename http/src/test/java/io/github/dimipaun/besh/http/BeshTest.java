@@ -7,6 +7,7 @@ import io.github.dimipaun.besh.engine.exec.SyncExecutor;
 import io.github.dimipaun.besh.http.demo.Demo;
 import io.github.dimipaun.besh.security.DefaultLimits;
 import io.github.dimipaun.besh.http.jdk.JdkHttpTransport;
+import io.github.dimipaun.besh.http.protocol.response.NdjsonEventWriter;
 import io.github.dimipaun.besh.spi.FileStager;
 import io.github.dimipaun.besh.spi.Limits;
 import io.github.dimipaun.besh.staging.InMemoryFileStager;
@@ -89,6 +90,16 @@ class BeshTest {
         assertThatThrownBy(() -> Besh.http(Demo.shell(limits, stager, new SyncExecutor()))
                 .authenticator(Demo.AUTHENTICATOR).stagingPath("/besh").start())
                 .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void aBadStagingPathMakesStartThrowAndLeavesNoPingThread() {
+        Limits limits = DefaultLimits.defaults();
+        var stager = new InMemoryFileStager(Demo.KEY, limits, "http://127.0.0.1:1/staging", Duration.ofMinutes(1), Demo.CLOCK);
+        assertThatThrownBy(() -> Besh.http(Demo.shell(limits, stager, new SyncExecutor()))
+                .authenticator(Demo.AUTHENTICATOR).stagingPath("no-slash").start())
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(Thread.getAllStackTraces().keySet()).noneMatch(t -> t.getName().equals(NdjsonEventWriter.PING_THREAD));
     }
 
     private static HttpResponse<String> post(Demo demo, String body) throws Exception {
