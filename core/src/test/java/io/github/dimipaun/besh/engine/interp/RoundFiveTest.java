@@ -15,6 +15,8 @@ import io.github.dimipaun.besh.security.DefaultLimits;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -179,7 +181,34 @@ class RoundFiveTest {
     @Test
     void eightConcurrentStagesRefuseAnOversizeLineWithinTheBudget() throws Exception {
         String h = k.upload("{\"a\":\"" + "x".repeat((int) VAR * 3) + "\"}\n");
-        run(parallelInterpreter(), Map.of(), Map.of("f", h), eight(recsF()));
+        Interpreter in = parallelInterpreter();
+        // the first refusal kills the run (Session.dead): a block that has not yet got past its dead checks is
+        // skipped, not refused. Hold each input reader at its first cancellation poll, which comes after every dead
+        // check and right before the read, until all eight are there, so every one reads the line and refuses.
+        Set<Thread> blockThreads = ConcurrentHashMap.newKeySet();
+        Set<Thread> readers = ConcurrentHashMap.newKeySet();
+        CountDownLatch all = new CountDownLatch(8);
+        k.def("blk", (i, out, ctx, a) -> {
+            blockThreads.add(Thread.currentThread());
+            return ctx.runBlock((Block) a.get(0), Map.of(), out);
+        });
+        in.budgetHook = b -> budget = b;
+        result = in.run(new Script(List.of(eight(recsF())), pos()), new Interpreter.Request("alice", Map.of(), Map.of("f", h), Set.of(),
+                Instant.now().plus(Duration.ofMinutes(1)), () -> {
+                    Thread t = Thread.currentThread();
+                    if (t.getName().startsWith("stage") && !blockThreads.contains(t) && readers.add(t)) {
+                        all.countDown();
+                        try {
+                            if (!all.await(20, TimeUnit.SECONDS)) {
+                                throw new IllegalStateException("readers did not all start");
+                            }
+                        } catch (InterruptedException e) {
+                            throw new IllegalStateException(e);
+                        }
+                    }
+                    return false;
+                }), k.out);
+        assertThat(readers).as("one input reader per stage").hasSize(8);
         assertThat(k.errs).as("every stage refused").filteredOn(e -> e.endsWith(TOO_BIG)).hasSize(8);
         clean();
     }
