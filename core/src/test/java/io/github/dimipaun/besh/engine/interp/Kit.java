@@ -41,6 +41,7 @@ final class Kit {
     final List<String> stagerCalls = new ArrayList<>();
     final Map<String, Body> bodies = new HashMap<>();
     final Map<String, InputKind> accepts = new HashMap<>();
+    volatile java.util.concurrent.CountDownLatch gate; // a test holds openForReading here
     Limits limits = DefaultLimits.defaults();
     InMemoryFileStager real = new InMemoryFileStager(new byte[32], limits, "http://x", Duration.ofMinutes(5), Clock.systemUTC());
 
@@ -106,7 +107,7 @@ final class Kit {
         public Target mintUpload(String u) { return real.mintUpload(u); }
         public Target mintDownload(String u, String n) { return real.mintDownload(u, n); }
         public boolean validate(String u, Direction d, String h) { return real.validate(u, d, h); }
-        public InputStream openForReading(String u, String h) throws IOException { stagerCalls.add("openForReading"); return real.openForReading(u, h); }
+        public InputStream openForReading(String u, String h) throws IOException { stagerCalls.add("openForReading"); if (gate != null) { try { gate.await(); } catch (InterruptedException e) { throw new IOException(e); } } return real.openForReading(u, h); }
         public OutputStream createForWriting(String u, String n) throws IOException { stagerCalls.add("create:" + n); return real.createForWriting(u, n); }
         public InputStream open(String u, String n) throws IOException { stagerCalls.add("open:" + n); return real.open(u, n); }
         public List<String> names(String u) { return real.names(u); }

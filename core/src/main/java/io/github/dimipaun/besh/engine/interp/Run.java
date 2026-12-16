@@ -38,6 +38,8 @@ final class Run {
     int last;
     boolean stop;
     boolean fatal;
+    /** Bytes held outside this run's store that its captures must leave room for (parent arguments, enclosing captures). */
+    long reserved;
 
     Run(Session s, Store store, Output out, int depth, int last) {
         this.s = s;
@@ -158,14 +160,12 @@ final class Run {
             }
             case While w -> {
                 int st = 0;
-                for (long it = 0; !stop; ) {
+                while (!stop) {
                     int c = exec(w.condition(), true);
                     if (stop || c != 0) {
                         break;
                     }
-                    if (++it > lim.maxLoopIterations()) {
-                        throw new ScriptError(w.position(), "loop exceeds the iteration limit", true);
-                    }
+                    s.step(w.position());
                     st = exec(w.body(), checked);
                 }
                 return st;
@@ -189,6 +189,7 @@ final class Run {
                     if (stop) {
                         break;
                     }
+                    s.step(f.position());
                     assign(f.variable(), item, f.position());
                     st = exec(f.body(), checked);
                 }
@@ -204,6 +205,7 @@ final class Run {
             throw new ScriptError(els.get(0).position(), "pipeline has too many stages", true);
         }
         List<Executor.Stage> stages = new ArrayList<>();
+        ex.pending = 0;
         Output finalOut = out;
         FileOutput file = null;
         String downloadPath = null;
@@ -216,7 +218,7 @@ final class Run {
                     stages.add(stage(source(v, el.position()), List.of()));
                     continue;
                 }
-                List<Object> args = ex.words(c.args());
+                List<Object> args = ex.stageArgs(c.args());
                 // authorize first, whether or not the command exists, so unknown and denied look the same (F50)
                 Optional<CommandInfo> info = Optional.empty();
                 boolean ok;
@@ -287,6 +289,7 @@ final class Run {
             }
             return finish(st, checked);
         } finally {
+            ex.pending = 0;
             if (file != null) {
                 file.close();
             }

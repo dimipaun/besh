@@ -6,6 +6,7 @@ import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.lang.ast.Node;
 import io.github.dimipaun.besh.lang.ast.Node.*;
 import io.github.dimipaun.besh.record.RecordJson;
+import io.github.dimipaun.besh.spi.Limits;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -24,30 +25,51 @@ final class Expander {
     private static final Object MISSING = new Object();
     private static final Pattern BRACED = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
 
+    /** Test hook: how many sizes were computed by walking (a cached size does not count). */
+    static final java.util.concurrent.atomic.AtomicLong WALKS = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Physical overhead charged per record, map or list (a text record is ~250 bytes in memory), and floor per element or String. */
+    static final int CONTAINER = 64;
+    static final int ELEMENT = 16;
+
     private final Run run;
+    /** Bytes the words being built here already hold (running total), so a capture only gets what is left. */
+    long pending;
 
     Expander(Run run) {
         this.run = run;
     }
 
     List<Object> words(List<Word> ws) {
-        return words(ws, false);
+        return words(ws, false, false);
+    }
+
+    /** The arguments of one pipeline stage: what they hold stays charged ({@link #pending}) for the stages after, until the caller resets it. */
+    List<Object> stageArgs(List<Word> ws) {
+        return words(ws, false, true);
     }
 
     /**
-     * The values of several words, bounded as they are built: a running total (1 byte per element, so empty
+     * The values of several words, bounded as they are built: a running total (a floor per element, so empty
      * strings count) stops a hostile fan-out before it is allocated, never after.
      */
-    private List<Object> words(List<Word> ws, boolean json) {
+    private List<Object> words(List<Word> ws, boolean json, boolean keep) {
         List<Object> out = new ArrayList<>();
-        long total = 0, max = run.s.cfg.limits.maxVariableBytes();
-        for (Word w : ws) {
-            for (Object v : word(w, json)) {
-                total += 1 + measure(v, w.position());
-                if (total > max) {
-                    throw tooBig(w.position());
+        long base = pending, total = 0, max = run.s.cfg.limits.maxVariableBytes();
+        try {
+            for (Word w : ws) {
+                for (Object v : word(w, json)) {
+                    total += ELEMENT + measure(v, w.position());
+                    if (base + total > max) {
+                        throw tooBig(w.position());
+                    }
+                    out.add(v);
+                    pending = base + total; // a capture in the next word gets what is left
                 }
-                out.add(v);
+            }
+        } finally {
+            if (!keep) {
+                pending = base;
             }
         }
         return out;
@@ -92,14 +114,21 @@ final class Expander {
 
     private String concat(List<WordPart> parts) {
         StringBuilder sb = new StringBuilder();
-        for (WordPart p : parts) {
-            if (p instanceof Spread) {
-                throw new ScriptError(p.position(), "a spread must be a whole word", false);
+        long base = pending;
+        try {
+            for (WordPart p : parts) {
+                if (p instanceof Spread) {
+                    throw new ScriptError(p.position(), "a spread must be a whole word", false);
+                }
+                sb.append(text(part(p), p.position()));
+                run.s.cfg.peakConcat.accumulateAndGet(sb.length(), Math::max);
+                if (sb.length() > run.s.cfg.limits.maxVariableBytes()) { // stop while building, never after
+                    throw tooBig(p.position());
+                }
+                pending = base + sb.length();
             }
-            sb.append(text(part(p), p.position()));
-            if (sb.length() > run.s.cfg.limits.maxVariableBytes()) { // stop while building, never after
-                throw tooBig(p.position());
-            }
+        } finally {
+            pending = base;
         }
         return sb.toString();
     }
@@ -116,7 +145,8 @@ final class Expander {
     /** The value's logical size, or a fatal positioned error if it is over the limit or nested too deeply. */
     long measure(Object v, Position pos) {
         long max = run.s.cfg.limits.maxVariableBytes();
-        long n = size(v, max, depthLimit());
+        Long known = run.store.measured(v); // a stored value was measured once, when it was assigned
+        long n = known != null ? known : size(v, max, depthLimit());
         if (n == Long.MAX_VALUE) {
             throw new ScriptError(pos, "value is nested too deeply", true);
         }
@@ -180,6 +210,7 @@ final class Expander {
 
     /** Logical byte size of a value; stops counting once it passes {@code cap} and refuses nesting past {@code maxDepth}. */
     private static void walk(Object v, long[] n, long cap, int depth, int maxDepth) {
+        WALKS.incrementAndGet();
         if (n[0] > cap) {
             return;
         }
@@ -191,13 +222,14 @@ final class Expander {
             throw new TooDeep();
         }
         if (v instanceof String s) {
-            n[0] += s.length() > cap ? cap + 1 : s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            n[0] += ELEMENT + (s.length() > cap ? cap + 1 : s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
         } else if (v instanceof Record r) {
+            n[0] += CONTAINER;
             walk(r.isText() ? r.line() : r.fields(), n, cap, depth, maxDepth);
         } else if (v instanceof Map<?, ?> m) {
-            n[0] += 2;
+            n[0] += CONTAINER;
             for (Map.Entry<?, ?> e : m.entrySet()) {
-                n[0] += 2;
+                n[0] += 2 * ELEMENT;
                 walk(e.getKey(), n, cap, depth + 1, maxDepth);
                 walk(e.getValue(), n, cap, depth + 1, maxDepth);
                 if (n[0] > cap) {
@@ -205,16 +237,16 @@ final class Expander {
                 }
             }
         } else if (v instanceof Iterable<?> it) {
-            n[0] += 2;
+            n[0] += CONTAINER;
             for (Object o : it) {
-                n[0] += 1;
+                n[0] += ELEMENT;
                 walk(o, n, cap, depth + 1, maxDepth);
                 if (n[0] > cap) {
                     return;
                 }
             }
         } else {
-            n[0] += 8;
+            n[0] += ELEMENT;
         }
     }
 
@@ -284,9 +316,21 @@ final class Expander {
     }
 
     private Object substitute(CommandSubstitution c) {
-        CaptureOutput cap = new CaptureOutput(run.out, run.s.cfg.limits.maxCaptureBytes());
+        Limits lim = run.s.cfg.limits;
+        CaptureOutput outer = run.out instanceof CaptureOutput o ? o : null; // this run is itself a capture
+        long held = outer == null ? 0 : outer.bytes();
+        long claimed = run.store.used + run.reserved + pending + held; // what the run holds before this capture
+        long room = Math.min(lim.maxCaptureBytes(), lim.maxVariableBytes() - claimed);
+        if (outer != null) {
+            room = Math.min(room, outer.left()); // a child never gets more than its parent has left
+        }
+        CaptureOutput cap = new CaptureOutput(run.out, room, claimed, depthLimit(), run.s.cfg.peakCapture);
         Run child = new Run(run.s, run.store.copy(), cap, run.depth, run.last);
+        child.reserved = run.reserved + pending + held;
         child.exec(c.body(), false);
+        if (cap.overflow && room < lim.maxCaptureBytes()) { // the store's budget ran out first
+            throw tooBig(c.position());
+        }
         if (cap.overflow) {
             throw new ScriptError(c.position(), "command substitution output exceeds the capture limit", true);
         }
@@ -298,26 +342,31 @@ final class Expander {
 
     private Record record(RecordLiteral r) {
         Map<String, Object> m = new LinkedHashMap<>();
-        long total = 0, max = run.s.cfg.limits.maxVariableBytes();
+        long base = pending, total = 0, max = run.s.cfg.limits.maxVariableBytes();
+        try {
         for (Entry e : r.entries()) {
             String k = text(single(e.key(), "a record key"), e.position());
             List<Object> vs = word(e.value(), true);
             if (vs.size() != 1) {
                 throw new ScriptError(e.value().position(), "a record value must be a single value", false);
             }
-            total += 1 + k.length() + measure(vs.get(0), e.position()); // running, like words()
-            if (total > max) {
+            total += ELEMENT + k.length() + measure(vs.get(0), e.position()); // running, like words()
+            if (base + total > max) {
                 throw tooBig(e.position());
             }
+            pending = base + total;
             if (m.put(k, vs.get(0)) != null) {
                 throw new ScriptError(e.position(), "duplicate record key", false);
             }
+        }
+        } finally {
+            pending = base;
         }
         return new OrderedRecord(m, false);
     }
 
     private List<Object> list(ListLiteral l) {
-        return java.util.Collections.unmodifiableList(words(l.items(), true));
+        return java.util.Collections.unmodifiableList(words(l.items(), true, false));
     }
 
     /** Text of a value: strings as-is, anything else as compact JSON. */

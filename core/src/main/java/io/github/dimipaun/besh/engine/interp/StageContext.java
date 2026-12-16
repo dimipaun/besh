@@ -45,6 +45,12 @@ final class StageContext implements Context {
         if (!(block instanceof BlockHandle h) || h.session() != s) {
             throw new IllegalArgumentException("not a block of this run");
         }
+        try {
+            s.step(h.node().position()); // each element counts against the run-wide budget
+        } catch (ScriptError e) {
+            output.err(e.pos + ": " + e.getMessage());
+            return 1;
+        }
         Store v = h.store().copy();
         long max = s.cfg.limits.maxVariableBytes();
         try {

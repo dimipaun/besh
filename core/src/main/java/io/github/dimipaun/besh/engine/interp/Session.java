@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** State shared by every run of one request: staged inputs and downloads, cancellation. */
 final class Session {
@@ -42,6 +44,18 @@ final class Session {
 
     boolean cancelled() {
         return req.cancelled().getAsBoolean() || timedOut();
+    }
+
+    private final java.util.concurrent.atomic.AtomicLong steps = new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * One loop iteration or {@code each} element. {@code maxLoopIterations} is a budget for the whole run, shared
+     * by every loop, nested loop, substitution, block and {@code each}, so nesting cannot multiply it (10k^k).
+     */
+    void step(Position pos) {
+        if (steps.incrementAndGet() > cfg.limits.maxLoopIterations()) {
+            throw new ScriptError(pos, "loop exceeds the iteration limit", true);
+        }
     }
 
     boolean flag(String name) {
@@ -81,7 +95,15 @@ final class Session {
             task.run();
         }
         try {
-            return task.get();
+            while (true) { // bounded wait: re-check the deadline and cancellation, never block for good
+                try {
+                    return task.get(100, TimeUnit.MILLISECONDS);
+                } catch (TimeoutException e) {
+                    if (cancelled()) {
+                        throw new ScriptError(pos, "cancelled", true);
+                    }
+                }
+            }
         } catch (ExecutionException e) {
             synchronized (this) {
                 inputs.remove(path, task); // a failed copy may be retried

@@ -31,6 +31,10 @@ public final class Interpreter {
     final Authorizer authorizer;
     final Auditor auditor;
     final Limits limits;
+    /** Test hook: the most bytes any one capture held live. */
+    /** Test hook: the longest string a concatenation held while being built. */
+    final java.util.concurrent.atomic.AtomicLong peakConcat = new java.util.concurrent.atomic.AtomicLong();
+    final java.util.concurrent.atomic.AtomicLong peakCapture = new java.util.concurrent.atomic.AtomicLong();
 
     /**
      * Creates an interpreter.
@@ -103,6 +107,11 @@ public final class Interpreter {
         } catch (StackOverflowError | LinkageError e) {
             out.err(script.position() + ": script is nested too deeply");
             status = 1;
+        } catch (OutOfMemoryError e) { // the last line of defence: a fixed fatal status, like the executor's
+            r = null;
+            store.vars.clear(); // release what the run held before reporting
+            out.err(script.position() + ": out of resources");
+            return new Result(1, Map.of(), Map.copyOf(s.downloads()));
         }
         return new Result(status, Collections.unmodifiableMap(r.vars), Map.copyOf(s.downloads()));
     }

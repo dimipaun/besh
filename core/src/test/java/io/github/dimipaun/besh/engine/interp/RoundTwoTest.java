@@ -112,13 +112,7 @@ class RoundTwoTest {
         failsFatally(k.run(st.toArray(new Node[0])));
     }
 
-    @Test
-    void concatStopsInsideTheLoop() {
-        limit(64 * 1024);
-        List<Node> st = new ArrayList<>(List.of(doubling("a", "x", 14))); // 16 KB
-        st.add(set("b", many(140_000, v("a")))); // 2.2 GB if materialized: over a StringBuilder's limit
-        failsFatally(k.run(st.toArray(new Node[0])));
-    }
+    // concatStopsInsideTheLoop moved to RoundThreeTest (it asserts on a peak-length hook)
 
     // ---- 2: the whole store is one budget ----
     @Test
