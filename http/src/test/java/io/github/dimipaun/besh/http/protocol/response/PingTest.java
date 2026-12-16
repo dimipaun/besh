@@ -1,0 +1,132 @@
+package io.github.dimipaun.besh.http.protocol.response;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.http.wire.Event;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+class PingTest {
+
+    @Test
+    void pingAfterFiveSecondsOfSilence() {
+        Support s = new Support();
+        s.advanceSeconds(4);
+        s.writer.tick();
+        assertThat(s.lines()).isEmpty();
+        s.advanceSeconds(1);
+        s.writer.tick();
+        assertThat(s.lines()).containsExactly("{\"type\":\"ping\"}");
+        s.writer.tick(); // the ping itself restarts the silence
+        assertThat(s.lines()).hasSize(1);
+    }
+
+    @Test
+    void outputResetsTheSilence() {
+        Support s = new Support();
+        s.advanceSeconds(4);
+        s.writer.send(new Event.Out(Record.of("a", 1)));
+        s.advanceSeconds(4);
+        s.writer.tick();
+        assertThat(s.lines()).hasSize(1);
+    }
+
+    @Test
+    void noPingAfterEnd() {
+        Support s = new Support();
+        s.writer.send(new Event.End(0, Map.of()));
+        s.advanceSeconds(60);
+        s.writer.tick();
+        assertThat(s.lines()).hasSize(1);
+    }
+
+    @Test
+    void pingDoesNotCountAgainstTheOutputLimit() {
+        Support s = new Support(io.github.dimipaun.besh.security.DefaultLimits.builder().maxOutputBytes(400).build(), false);
+        for (int i = 0; i < 50; i++) {
+            s.advanceSeconds(5);
+            s.writer.tick();
+        }
+        assertThat(s.lines()).hasSize(50);
+        assertThat(s.writer.cancelled()).isFalse();
+        assertThat(s.writer.send(new Event.Out(Record.of("a", 1)))).isTrue();
+        assertThat(s.lines()).hasSize(51);
+    }
+
+    @Test
+    @Timeout(10)
+    void listenerOnFailedPingMayCallCancelledFromAnotherThread() {
+        var clock = new java.util.concurrent.atomic.AtomicLong(10_000_000_000L);
+        var w = new NdjsonEventWriter(new java.io.OutputStream() {
+            @Override public void write(int b) throws java.io.IOException {
+                throw new java.io.IOException("gone");
+            }
+        }, io.github.dimipaun.besh.security.DefaultLimits.builder().build(), false, clock::get,
+                java.time.Duration.ofSeconds(5));
+        w.onCancel(() -> {
+            var t = new Thread(w::cancelled);
+            t.start();
+            try {
+                t.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        clock.addAndGet(6_000_000_000L);
+        w.tick();
+        assertThat(w.cancelled()).isTrue();
+    }
+
+    @Test
+    @Timeout(10)
+    void schedulerDrivesTicks() throws Exception {
+        Support s = new Support();
+        s.advanceSeconds(10);
+        var ses = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var f = s.writer.schedule(ses);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+            while (s.lines().isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            f.cancel(false);
+            assertThat(s.lines()).contains("{\"type\":\"ping\"}");
+        } finally {
+            ses.shutdownNow();
+        }
+    }
+
+    @Test
+    void schedulingTwiceCancelsTheFirstTick() {
+        Support s = new Support();
+        var ses = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var first = s.writer.schedule(ses);
+            var second = s.writer.schedule(ses);
+            assertThat(first.isCancelled()).isTrue();
+            assertThat(second.isCancelled()).isFalse();
+            s.writer.send(new Event.Out(Record.of("a", 1)));
+            s.writer.send(new Event.End(0, Map.of()));
+            assertThat(second.isCancelled()).isTrue();
+        } finally {
+            ses.shutdownNow();
+        }
+    }
+
+    @Test
+    void truncationCancelsTheTick() {
+        Support s = new Support(io.github.dimipaun.besh.security.DefaultLimits.builder().maxOutputBytes(100).build(), false);
+        var ses = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var f = s.writer.schedule(ses);
+            s.writer.send(new Event.Out(Record.of("a", "x".repeat(200))));
+            assertThat(f.isCancelled()).isTrue();
+        } finally {
+            ses.shutdownNow();
+        }
+    }
+}
