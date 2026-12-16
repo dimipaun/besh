@@ -39,7 +39,7 @@ class T2rTest {
 
     @Test
     void patternUsesNamedGroups() {
-        assertThat(t2r(List.of("--pattern", "(?<k>\\w+)=(?<v>\\d+)"), "x=1", "bad").records)
+        assertThat(t2r(List.of("--pattern", "(?P<k>\\w+)=(?P<v>\\d+)"), "x=1", "bad").records)
                 .containsExactly(Record.of("k", "x", "v", "1"));
     }
 
@@ -54,8 +54,82 @@ class T2rTest {
     void expiredDeadlineStopsRegex() {
         var r = Fakes.run(new T2r(), List.of("--pattern", "(a+)+b"), List.of(), Map.of(),
                 Fakes.text("a".repeat(900)), Instant.now().minusSeconds(1));
+        assertThat(r.status).isEqualTo(124);
+        assertThat(r.errors).hasSize(1);
+        assertThat(r.errors.get(0)).contains("deadline").doesNotContain("aaaa").doesNotContain("(a+)+b");
+    }
+
+    @Test
+    void liveDeadlineStopsHugeLine() {
+        long t0 = System.nanoTime();
+        var r = Fakes.run(new T2r(), List.of("--pattern", "(?:[a-q]{1000}){3}z"), List.of(), Map.of(),
+                Fakes.text("a".repeat(3_000_000)), Instant.now().plusMillis(200), () -> false, 3_000_000);
+        assertThat(r.status).isEqualTo(124);
+        assertThat(System.nanoTime() - t0).isLessThan(5_000_000_000L);
+    }
+
+    @Test
+    void cancelledStops() {
+        var r = Fakes.run(new T2r(), List.of("--pattern", "(a)"), List.of(), Map.of(), Fakes.text("a"),
+                Instant.MAX, () -> true, 1000);
+        assertThat(r.status).isEqualTo(124);
+    }
+
+    @Test
+    void tooLongLineIsReportedAndSkipped() {
+        var r = t2r(List.of("--pattern", "(a)"), "a".repeat(1001), "a");
         assertThat(r.status).isEqualTo(1);
-        assertThat(r.errors.get(0)).contains("deadline");
+        assertThat(r.records).containsExactly(Record.of("f1", "a"));
+        assertThat(r.errors).hasSize(1);
+    }
+
+    @Test
+    void tooComplexIsReportedWithoutEcho() throws Exception {
+        var res = new Fakes.Result[1];
+        var t = new Thread(null, () -> res[0] = Fakes.run(new T2r(), List.of("--pattern", "(?:a?){1000}".repeat(240) + "b"),
+                List.of(), Map.of(), Fakes.text("aaaaaaaaaa")), "small", 256 * 1024);
+        t.start();
+        t.join();
+        assertThat(res[0].status).isEqualTo(1);
+        assertThat(res[0].errors).hasSize(1);
+        assertThat(res[0].errors.get(0)).contains("too complex").doesNotContain("aaaaaaaa").doesNotContain("a?");
+    }
+
+    @Test
+    void backreferenceAndLookaroundAreSyntaxErrors() {
+        for (String p : List.of("(a)\\1", "(?=a)a", "a*+")) {
+            var r = t2r(List.of("--pattern", p), "a");
+            assertThat(r.status).as(p).isEqualTo(2);
+            assertThat(r.errors).hasSize(1);
+            assertThat(r.errors.get(0)).startsWith("t2r: bad pattern").doesNotContain(p);
+        }
+    }
+
+    @Test
+    void duplicateFieldNamesAreAnError() {
+        var h = t2r(List.of("--csv", "--header"), "a,b,a", "1,2,3");
+        assertThat(h.status).isEqualTo(2);
+        assertThat(h.records).isEmpty();
+        assertThat(t2r(List.of("--fields", "x,x"), "1 2").status).isEqualTo(2);
+    }
+
+    @Test
+    void strayQuoteInUnquotedCellIsLiteral() {
+        assertThat(t2r(List.of("--csv"), "ab\"c,d\"").records).containsExactly(Record.of("f1", "ab\"c", "f2", "d\""));
+    }
+
+    @Test
+    void unterminatedQuoteIsReported() {
+        var r = t2r(List.of("--csv"), "\"abc,d", "x,y");
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.records).containsExactly(Record.of("f1", "x", "f2", "y"));
+    }
+
+    @Test
+    void badJsonSetsStatus1() {
+        var r = t2r(List.of("--json"), "{nope", "{\"a\":1}");
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.records).containsExactly(Record.of("a", 1));
     }
 
     @Test

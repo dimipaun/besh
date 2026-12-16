@@ -22,10 +22,10 @@ final class Fakes {
         }
     }
 
-    static Limits limits() {
+    static Limits limits(int maxRegexLen) {
         return (Limits) Proxy.newProxyInstance(Fakes.class.getClassLoader(), new Class<?>[] {Limits.class},
                 (p, m, a) -> switch (m.getName()) {
-                    case "maxRegexInputLength" -> 1000;
+                    case "maxRegexInputLength" -> maxRegexLen;
                     case "maxBufferedRows" -> 100;
                     default -> m.getReturnType() == int.class ? 0 : m.getReturnType() == long.class ? 0L : null;
                 });
@@ -38,7 +38,13 @@ final class Fakes {
 
     static Result run(ShellCommand cmd, List<String> argv, List<Object> rawArgs, Map<String, String> staged,
             List<Record> input, Instant deadline) {
-        new CommandLine(cmd).parseArgs(argv.toArray(String[]::new));
+        return run(cmd, argv, rawArgs, staged, input, deadline, () -> false, 1000);
+    }
+
+    static Result run(ShellCommand cmd, List<String> argv, List<Object> rawArgs, Map<String, String> staged,
+            List<Record> input, Instant deadline, java.util.function.BooleanSupplier cancelled, int maxRegexLen) {
+        // like PicocliAdapter: '@file' arguments are data, never an argument file
+        new CommandLine(cmd).setExpandAtFiles(false).parseArgs(argv.toArray(String[]::new));
         Result res = new Result();
         Iterator<Record> it = input.iterator();
         Input in = new Input() {
@@ -79,11 +85,11 @@ final class Fakes {
                 throw new UnsupportedOperationException();
             }
         };
-        Limits lim = limits();
+        Limits lim = limits(maxRegexLen);
         Context ctx = new Context() {
             public String user() { return "u"; }
             public Map<String, Object> variables() { return Map.of(); }
-            public boolean isCancelled() { return false; }
+            public boolean isCancelled() { return cancelled.getAsBoolean(); }
             public ExpressionEngine expressions() { throw new UnsupportedOperationException(); }
             public StagedObjects staged() { return so; }
             public List<Object> rawArgs() { return rawArgs; }

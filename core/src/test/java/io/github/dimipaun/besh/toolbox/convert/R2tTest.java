@@ -34,4 +34,12 @@ class R2tTest {
     void templateSubstitutesFields() {
         assertThat(r2t(List.of("--template", "{name}={n}{x}"))).containsExactly("a,b=1", "c=2");
     }
+
+    @Test
+    void cancelStopsWith124OnEveryPath() {
+        for (var argv : List.of(List.<String>of(), List.of("--csv"), List.of("--json"))) {
+            var r = Fakes.run(new R2t(), argv, List.of(), Map.of(), RECS, java.time.Instant.MAX, () -> true, 1000);
+            assertThat(r.status).as(argv.toString()).isEqualTo(124);
+        }
+    }
 }
