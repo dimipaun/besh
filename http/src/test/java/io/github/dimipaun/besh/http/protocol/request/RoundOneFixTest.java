@@ -185,6 +185,23 @@ class RoundOneFixTest {
     }
 
     @Test
+    void anErrorFromTheFiveHundredsOwnStartDoesNotReplaceTheOriginal() {
+        Harness h = new Harness(DefaultLimits.defaults(), RequestOptions.defaults(), s -> s,
+                (out, text) -> new EventSink() {
+                    @Override public boolean send(Event event) {
+                        throw new LinkageError("boom");
+                    }
+                }, m -> { });
+        h.service.completion = new Completion(List.of(new Candidate("cat", "d")), false);
+        assertThatThrownBy(() -> h.handler.handle("POST",
+                io.github.dimipaun.besh.http.wire.ProtocolHandler.headers(Harness.good()),
+                new java.io.ByteArrayInputStream("Complete: 2\n\nca".getBytes(StandardCharsets.UTF_8)),
+                (s, ct, hd) -> {
+                    throw new InternalError("start");
+                })).isInstanceOf(LinkageError.class).hasMessage("boom").hasSuppressedException(new InternalError("start"));
+    }
+
+    @Test
     void loggerThatThrowsStillRefusesWithA500() {
         Harness h = new Harness(DefaultLimits.defaults(), RequestOptions.defaults(), s -> s,
                 (out, text) -> new EventSink() {

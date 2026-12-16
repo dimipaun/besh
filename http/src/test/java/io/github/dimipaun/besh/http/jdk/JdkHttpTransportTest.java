@@ -139,4 +139,28 @@ class JdkHttpTransportTest {
             first.get().body().close();
         }
     }
+
+    @Test
+    void mountRejectsAPathWithoutALeadingSlashAndStartStillWorks() throws Exception {
+        try (var t = new JdkHttpTransport((ProtocolHandler) (m, hd, in, r) -> { }, JdkHttpTransport.Config.defaults())) {
+            assertThrows(IllegalArgumentException.class, () -> t.mount("staging", ex -> { }));
+            assertTrue(t.start() > 0);
+        }
+    }
+
+    @Test
+    void aFailedStartReleasesThePortAndAllowsARetry() throws Exception {
+        int port;
+        try (var s = new java.net.ServerSocket(0, 0, java.net.InetAddress.getLoopbackAddress())) {
+            port = s.getLocalPort();
+        }
+        try (var t = new JdkHttpTransport((ProtocolHandler) (m, hd, in, r) -> { }, JdkHttpTransport.Config.defaults().withPort(port))) {
+            t.mount("/", ex -> { }); // the same context as the protocol path: createContext throws
+            assertThrows(IllegalArgumentException.class, t::start);
+            try (var s = new java.net.ServerSocket(port, 0, java.net.InetAddress.getLoopbackAddress())) {
+                assertEquals(port, s.getLocalPort()); // not leaked
+            }
+            assertThrows(IllegalArgumentException.class, t::start); // not "already started"
+        }
+    }
 }

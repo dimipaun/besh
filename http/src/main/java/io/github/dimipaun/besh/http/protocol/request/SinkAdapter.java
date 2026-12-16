@@ -8,6 +8,7 @@ import java.util.Map;
 
 /** Turns the engine's {@link ResultSink} calls into wire events; a failed write stops the producer and drops the rest. */
 final class SinkAdapter implements ResultSink {
+    private static final System.Logger LOG = System.getLogger(SinkAdapter.class.getName());
     private final EventSink sink;
     private boolean live = true;
     private boolean ended;
@@ -38,7 +39,10 @@ final class SinkAdapter implements ResultSink {
             Event end;
             try {
                 end = new Event.End(status, variables);
-            } catch (RuntimeException | StackOverflowError tooDeep) { // too deep, or vars mutated during the copy; not logged: the adapter has no logging seam, so an NPE/CME shows only as this notice
+            } catch (RuntimeException | StackOverflowError tooDeep) { // too deep, or vars mutated during the copy
+                if (tooDeep instanceof RuntimeException && !(tooDeep instanceof IllegalArgumentException)) { // too-deep (IAE or SOE) is expected; anything else is a bug to see
+                    LOG.log(System.Logger.Level.WARNING, "end variables copy failed", tooDeep);
+                }
                 // the writer's outcome for oversize vars: one notice and no end, so the client keeps its variables
                 live = live && sink.endRefused();
                 return;

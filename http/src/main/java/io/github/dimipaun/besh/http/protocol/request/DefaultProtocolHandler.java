@@ -322,7 +322,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
                 Refusal r = Refusal.of(500, "internal error");
                 try {
                     reply(response, r.status, r.body, merge(cors, r.headers));
-                } catch (IOException | RuntimeException x) {
+                } catch (IOException | RuntimeException | Error x) {
                     err.addSuppressed(x); // the Error is the failure to report, not the failed 500
                 }
             }

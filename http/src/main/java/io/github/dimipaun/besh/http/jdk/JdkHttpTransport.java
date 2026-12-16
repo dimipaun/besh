@@ -169,7 +169,10 @@ public final class JdkHttpTransport implements AutoCloseable {
         if (server != null) {
             throw new IllegalStateException("already started");
         }
-        mounts.put(Objects.requireNonNull(path, "path"), Objects.requireNonNull(h, "handler"));
+        if (!Objects.requireNonNull(path, "path").startsWith("/")) {
+            throw new IllegalArgumentException("path must start with /");
+        }
+        mounts.put(path, Objects.requireNonNull(h, "handler"));
         return this;
     }
 
@@ -187,9 +190,16 @@ public final class JdkHttpTransport implements AutoCloseable {
             throw new IllegalStateException("already started");
         }
         server = HttpServer.create(new InetSocketAddress(config.bindAddress(), config.port()), 128);
-        server.setExecutor(executor);
-        server.createContext(config.path(), this::serve);
-        mounts.forEach(server::createContext);
+        try {
+            server.setExecutor(executor);
+            server.createContext(config.path(), this::serve);
+            mounts.forEach(server::createContext);
+        } catch (RuntimeException e) { // e.g. a duplicate path: do not leak the bound port
+            server.start(); // an unstarted JDK server keeps its socket bound after stop()
+            server.stop(0);
+            server = null;
+            throw e;
+        }
         server.start();
         return server.getAddress().getPort();
     }

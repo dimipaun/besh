@@ -9,6 +9,7 @@ import io.github.dimipaun.besh.http.protocol.response.NdjsonEventWriter;
 import io.github.dimipaun.besh.http.staging.InMemoryStagingEndpoint;
 import io.github.dimipaun.besh.spi.Authenticator;
 import io.github.dimipaun.besh.spi.Limits;
+import io.github.dimipaun.besh.staging.InMemoryFileStager;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.concurrent.Executors;
@@ -20,8 +21,9 @@ import java.util.concurrent.ScheduledExecutorService;
  * Configure, then {@link #start}; the authenticator is required (no default: an unauthenticated server fails closed).
  *
  * <p>The staging endpoint serves the shell's in-memory stager, so build that stager with the public URL
- * {@code http://host:port} + {@link #stagingPath} (default {@code /staging}). A host with a cloud stager calls
- * {@code stagingPath(null)} and mounts nothing.
+ * {@code http://host:port} + {@link #stagingPath} (default {@code /staging}). With any other stager nothing is
+ * mounted: a host that wraps the in-memory stager gets no {@code /staging} (404), so call {@code stagingPath(null)} and
+ * hand out your own URLs.
  */
 public final class Besh implements AutoCloseable {
     private static final String PING_THREAD = NdjsonEventWriter.PING_THREAD;
@@ -145,10 +147,10 @@ public final class Besh implements AutoCloseable {
         };
         JdkHttpTransport t = new JdkHttpTransport(
                 new DefaultProtocolHandler(shell, authenticator, shell.stager(), limits, sinks, options), c);
-        if (stagingPath != null) {
-            t.mount(stagingPath, new InMemoryStagingEndpoint(shell.stager(), limits));
-        }
-        try {
+        try { // mount inside the try so a bad stagingPath still releases the scheduler
+            if (stagingPath != null && shell.stager() instanceof InMemoryFileStager) { // a cloud stager has no endpoint here
+                t.mount(stagingPath, new InMemoryStagingEndpoint(shell.stager(), limits));
+            }
             int port = t.start();
             running = t;
             return port;
