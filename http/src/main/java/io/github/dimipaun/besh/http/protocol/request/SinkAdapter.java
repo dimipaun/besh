@@ -38,7 +38,7 @@ final class SinkAdapter implements ResultSink {
             Event end;
             try {
                 end = new Event.End(status, variables);
-            } catch (IllegalArgumentException | StackOverflowError tooDeep) {
+            } catch (RuntimeException | StackOverflowError tooDeep) { // too deep, or vars mutated during the copy; not logged: the adapter has no logging seam, so an NPE/CME shows only as this notice
                 // the writer's outcome for oversize vars: one notice and no end, so the client keeps its variables
                 live = live && sink.endRefused();
                 return;

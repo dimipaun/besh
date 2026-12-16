@@ -72,16 +72,18 @@ import java.util.function.LongSupplier;
  * The clock is injectable, so tests never sleep.
  *
  * <p><b>Minimum limit.</b> {@link Limits#maxOutputBytes()} must be at least {@link #MIN_OUTPUT_BYTES}: twice the
- * size of the "output limit exceeded" notice, because half the limit (up to 64 KiB) is the reserve that holds
- * the notice and the end line. Smaller limits are refused with {@link IllegalArgumentException}.
+ * size of the longer notice (the 65-byte refused-end notice), because half the limit (up to 64 KiB) is the reserve kept for the notice
+ * and the end line. A refused end always yields exactly one notice; for tiny limits a valid end may not fit, and the
+ * stream then ends with the limit notice and no end, which a client treats as cut off. Smaller limits are refused with {@link IllegalArgumentException}.
  */
 public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     /** Silence before a ping (F21). */
     public static final Duration PING_AFTER = Duration.ofSeconds(5);
     private static final long MAX_RESERVE = 64 * 1024;
     private static final String LIMIT_NOTICE = "{\"type\":\"err\",\"message\":\"output limit exceeded\"}";
-    /** Smallest accepted {@link Limits#maxOutputBytes()}: the reserve (half of it) must hold the limit notice. */
-    public static final long MIN_OUTPUT_BYTES = 2 * (LIMIT_NOTICE.length() + 1);
+    private static final String END_NOTICE = "{\"type\":\"err\",\"message\":\"end variables exceed the output limit\"}";
+    /** Smallest accepted {@link Limits#maxOutputBytes()}: the reserve (half of it) must hold the longer notice. */
+    public static final long MIN_OUTPUT_BYTES = 2 * (Math.max(LIMIT_NOTICE.length(), END_NOTICE.length()) + 1);
     /** Most distinct fields a rendered table may have. */
     static final int MAX_COLUMNS = 256;
     /**
@@ -528,7 +530,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         if (failed) { // a torn line is on the wire
             return false;
         }
-        String notice = line(new Event.Err("end variables exceed the output limit"));
+        String notice = END_NOTICE;
         if (!truncated && total + size(notice) <= hardMax) { // a truncation notice was already written
             write(notice, true);
         }

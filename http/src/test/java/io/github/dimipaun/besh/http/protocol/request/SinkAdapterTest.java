@@ -33,4 +33,16 @@ class SinkAdapterTest {
         new SinkAdapter(sink).end(0, Map.of("v", nest(ScriptRequest.MAX_DEPTH)));
         assertThat(sink.events()).hasSize(1).first().isInstanceOf(Event.End.class);
     }
+
+    @Test
+    void anyRuntimeExceptionFromTheVarsCopyIsOneNoticeAndNoEnd() {
+        RecordingEventSink sink = new RecordingEventSink();
+        Map<String, Object> racy = new java.util.AbstractMap<>() {
+            @Override public java.util.Set<Entry<String, Object>> entrySet() {
+                throw new java.util.ConcurrentModificationException();
+            }
+        };
+        new SinkAdapter(sink).end(0, racy);
+        assertThat(sink.events()).containsExactly(new Event.Err("end variables exceed the output limit"));
+    }
 }

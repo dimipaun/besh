@@ -278,6 +278,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
             return;
         }
         boolean refuse = false;
+        Throwable failure = null;
         try {
             boolean live = true;
             if (c.localFile()) {
@@ -290,19 +291,42 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
             if (live) {
                 sink.send(new Event.End(0, Map.of()));
             }
-        } catch (RuntimeException e) {
-            log.accept("sink failed: " + e.getClass().getName());
+        } catch (Throwable e) { // an Error is rethrown after the response is finished
+            failure = e;
             refuse = !out.started(); // else bytes are out: close, and the client sees a cut-off stream
-        } finally {
-            if (refuse) {
-                closeQuietly(sink); // not out: closing it would start the 200
-                if (out.started()) { // the sink's close wrote: the 200 is out, so no second response
-                    out.close();
-                    return;
-                }
-            } else {
-                finish(sink, out);
+            try { // refuse is set first and a throwing logger is kept as suppressed: either way the client gets its 500
+                log.accept("sink failed: " + e.getClass().getName());
+            } catch (Throwable t) {
+                e.addSuppressed(t);
             }
+        } finally {
+            try {
+                if (refuse) {
+                    closeQuietly(sink); // not out: closing it would start the 200
+                    if (out.started()) { // the sink's close wrote: the 200 is out, so no second response
+                        refuse = false; // before the close, so a failed close never leads to a 500 after the 200
+                        out.close();
+                    }
+                } else {
+                    finish(sink, out);
+                }
+            } catch (Throwable t) {
+                if (!(failure instanceof Error err)) {
+                    throw t;
+                }
+                err.addSuppressed(t); // the original Error is the one that propagates
+            }
+        }
+        if (failure instanceof Error err) { // the 500 is written here: the Error must propagate, not a Refusal
+            if (refuse && !out.started()) { // a close that wrote then threw has started the 200
+                Refusal r = Refusal.of(500, "internal error");
+                try {
+                    reply(response, r.status, r.body, merge(cors, r.headers));
+                } catch (IOException | RuntimeException x) {
+                    err.addSuppressed(x); // the Error is the failure to report, not the failed 500
+                }
+            }
+            throw err;
         }
         if (refuse) {
             throw Refusal.of(500, "internal error");

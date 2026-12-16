@@ -121,6 +121,85 @@ class RoundOneFixTest {
     }
 
     @Test
+    void completionWhoseSinkThrowsAnErrorStillGets500ThenTheErrorPropagates() {
+        Harness h = new Harness(DefaultLimits.defaults(), RequestOptions.defaults(), s -> s,
+                (out, text) -> new EventSink() {
+                    @Override public boolean send(Event event) {
+                        throw new LinkageError("boom");
+                    }
+                }, m -> { });
+        h.service.completion = new Completion(List.of(new Candidate("cat", "d")), false);
+        assertThatThrownBy(() -> h.post("Complete: 2\n\nca")).isInstanceOf(LinkageError.class);
+        assertThat(h.starts).containsExactly(500);
+    }
+
+    /** A sink whose send throws an Error and whose close flushes bytes, which starts the 200. */
+    private static final class ErrorThenWritingCloseSink implements EventSink, AutoCloseable {
+        private final OutputStream body;
+        private final List<String> trace;
+
+        ErrorThenWritingCloseSink(OutputStream body, List<String> trace) {
+            this.body = body;
+            this.trace = trace;
+        }
+
+        @Override public boolean send(Event event) {
+            throw new LinkageError("boom");
+        }
+
+        @Override public void close() throws IOException {
+            trace.add("close");
+            body.write('x');
+        }
+    }
+
+    @Test
+    void errorFromSendWhoseCloseStartsThe200StillPropagates() {
+        List<String> trace = new java.util.ArrayList<>();
+        Harness h = new Harness(DefaultLimits.defaults(), RequestOptions.defaults(), s -> s,
+                (out, text) -> new ErrorThenWritingCloseSink(out, trace), m -> { });
+        h.service.completion = new Completion(List.of(new Candidate("cat", "d")), false);
+        assertThatThrownBy(() -> h.post("Complete: 2\n\nca")).isInstanceOf(LinkageError.class);
+        assertThat(h.starts).containsExactly(200);
+        assertThat(trace).containsExactly("close");
+    }
+
+    @Test
+    void errorPropagatesEvenWhenTheFiveHundredCannotBeWritten() {
+        Harness h = new Harness(DefaultLimits.defaults(), RequestOptions.defaults(), s -> s,
+                (out, text) -> new EventSink() {
+                    @Override public boolean send(Event event) {
+                        throw new LinkageError("boom");
+                    }
+                }, m -> { });
+        h.service.completion = new Completion(List.of(new Candidate("cat", "d")), false);
+        List<Integer> starts = new java.util.ArrayList<>();
+        assertThatThrownBy(() -> h.handler.handle("POST",
+                io.github.dimipaun.besh.http.wire.ProtocolHandler.headers(Harness.good()),
+                new java.io.ByteArrayInputStream("Complete: 2\n\nca".getBytes(StandardCharsets.UTF_8)),
+                (s, ct, hd) -> {
+                    starts.add(s);
+                    throw new IOException("client gone");
+                })).isInstanceOf(LinkageError.class).hasSuppressedException(new IOException("client gone"));
+        assertThat(starts).containsExactly(500);
+    }
+
+    @Test
+    void loggerThatThrowsStillRefusesWithA500() {
+        Harness h = new Harness(DefaultLimits.defaults(), RequestOptions.defaults(), s -> s,
+                (out, text) -> new EventSink() {
+                    @Override public boolean send(Event event) {
+                        throw new IllegalStateException("send failed");
+                    }
+                }, m -> {
+                    throw new LinkageError("log");
+                });
+        h.service.completion = new Completion(List.of(new Candidate("cat", "d")), false);
+        assertThat(h.post("Complete: 2\n\nca").status()).isEqualTo(500);
+        assertThat(h.starts).containsExactly(500);
+    }
+
+    @Test
     void shrinkingTheStackStillTakesTheNoticePath() throws Exception {
         Object deep = nest(990);
         for (long stack : new long[] {32 * 1024, 64 * 1024, 128 * 1024}) {
