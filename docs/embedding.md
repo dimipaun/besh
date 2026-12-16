@@ -44,7 +44,7 @@ static class StdoutAuditor implements Auditor {
 }
 ```
 
-`status` is the shell exit status, not HTTP (0 success, 1 failure or missing items, 2 invalid, 124 deadline or cancel, 126 denied). An exception thrown by your auditor reaches the caller after the command ran, so a host that needs guaranteed audit makes its auditor fail closed.
+`status` is the shell exit status, not HTTP (0 success, 1 failure or missing items, 2 invalid, 124 deadline or cancel, 126 denied). An exception thrown by your auditor does not stop the command, which has already run; it fails the run (status 1, with a generic `command failed` or `internal error` message, never the exception text), so a host that needs guaranteed audit makes its auditor fail closed.
 
 ## Limits
 
@@ -78,7 +78,7 @@ ContextPropagator propagator = task -> {
 };
 ```
 
-Give it to the shell, and to `VirtualThreadExecutor` if you use it (the executor takes its own propagator and the pipe capacity; it runs one virtual thread per stage):
+Give it to the shell, and to `VirtualThreadExecutor` if you use it (the executor takes its own propagator and the pipe capacity; it runs one virtual thread per stage, wrapping each stage's work with the propagator on the engine thread that calls it, where the shell's propagator has already set your state):
 
 ```java
 Shell shell = Shell.builder()

@@ -93,6 +93,19 @@ class DocSnippetsTest {
     }
     // end snippet
 
+    static ThreadLocal<String> probe; // the test's tenant, read by Probe (not shown in the docs)
+
+    @Command(name = "tenant", description = "Print the propagated tenant")
+    @Accepts(InputKind.NONE)
+    @Emits(OutputKind.RECORDS)
+    public static class Probe implements ShellCommand {
+        @Override
+        public int run(Input in, Output out, Context ctx) {
+            out.emit(Record.of("tenant", String.valueOf(probe.get())));
+            return 0;
+        }
+    }
+
     private static final byte[] KEY = "doc-snippet-key-not-secret-0123456789".getBytes(StandardCharsets.UTF_8);
 
     private static String post(int port, String script) throws Exception {
@@ -165,7 +178,18 @@ class DocSnippetsTest {
         Besh besh = Besh.http(shell).options(options)
                 .authenticator(h -> Optional.of("alice"));
         int port = besh.start();
-        tenant.set("t1");
+        // the handler thread is the request thread: the authenticator runs there, so it sets the tenant
+        probe = tenant;
+        Shell probing = Shell.builder().command(Probe.class).authorizer(AllowListAuthorizer.of("tenant"))
+                .contextPropagator(propagator).executor(new VirtualThreadExecutor(propagator, 64)).build();
+        Besh probeBesh = Besh.http(probing).authenticator(h -> {
+            tenant.set("t1");
+            return Optional.of("alice");
+        });
+        int probePort = probeBesh.start();
+        try (probeBesh) {
+            assertThat(post(probePort, "tenant")).contains("\"tenant\":\"t1\"").doesNotContain("null");
+        }
         try (besh) {
             String body = post(port, "report");
             assertThat(body).contains("user alice").contains("\"ok\":true").contains("\"status\":0");

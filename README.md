@@ -7,7 +7,7 @@ Backend Shell 🐚: embed a small, safe shell in your Java application and let a
 - **Stateless.** One `POST` per script; the client carries variables between requests.
 - **Built-ins.** Text/record conversion, filtering and logic commands ship with the core.
 
-Requires Java 21. Modules: `besh-core` (shell, API) and `besh-http` (HTTP server, JDK `HttpServer`, no servlet container).
+Requires Java 21. Maven artifacts (group `io.github.dimipaun`): `besh-core` (shell, API) and `besh-http` (HTTP server, JDK `HttpServer`, no servlet container).
 
 ## Embed in five minutes
 
