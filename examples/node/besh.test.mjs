@@ -780,7 +780,7 @@ describe('typed-ahead input is drained before a prompt (child process)', () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await wait(50); };
 
-  test('a y typed while the stream is open does not answer the overwrite prompt', async (t) => {
+  test('a y typed while the stream is open does not answer the overwrite prompt', { timeout: 20000 }, async (t) => {
     const r = await drive(t, (res, base) => {
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
       setTimeout(() => res.write(JSON.stringify({ type: 'file', name: './o', download: `${base}/stage/o` }) + '\n' + JSON.stringify({ type: 'end', status: 0, vars: {} }) + '\n'), 400);
@@ -794,7 +794,7 @@ describe('typed-ahead input is drained before a prompt (child process)', () => {
     assert.equal(await readFile(join(r.dir, 'o'), 'utf8'), 'OLD\n');
     assert.match(r.stderr, /discarded 1 line/);
   });
-  test('a pasted purge then y posts no Confirm header', async (t) => {
+  test('a pasted purge then y posts no Confirm header', { timeout: 20000 }, async (t) => {
     const r = await drive(t, (res) => {
       res.writeHead(428, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ missing: [{ kind: 'confirm', prompt: 'purge?', token: 'tok' }] }));
@@ -802,7 +802,7 @@ describe('typed-ahead input is drained before a prompt (child process)', () => {
     assert.equal(r.bodies.length, 1);
     assert.ok(!r.bodies.some((b) => b.includes('Confirm:')));
   });
-  test('the queue is bounded and the drop is reported', async (t) => {
+  test('the queue is bounded and the drop is reported', { timeout: 20000 }, async (t) => {
     const r = await drive(t, (res) => {
       res.writeHead(428, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ missing: [{ kind: 'confirm', prompt: 'purge?', token: 'tok' }] }));
@@ -842,7 +842,7 @@ describe('round 4: hostile server fields, caps, token', () => {
       await e.client.run('x');
     });
   }
-  test('main turns an unexpected error into a fixed message and a non-zero exit', async (t) => {
+  test('main turns an unexpected error into a fixed message and a non-zero exit', { timeout: 20000 }, async (t) => {
     const server = http.createServer((req, res) => { req.resume(); res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); res.end(); });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     t.after(() => { server.closeAllConnections(); server.close(); });
@@ -856,7 +856,7 @@ describe('round 4: hostile server fields, caps, token', () => {
     assert.notEqual(code, 0);
     assert.ok(!err.includes('SERVER-TEXT') && /besh: internal error/.test(err), err);
   });
-  test('a malformed BESH_TOKEN is refused with a fixed message that omits the value', async () => {
+  test('a malformed BESH_TOKEN is refused with a fixed message that omits the value', { timeout: 20000 }, async () => {
     for (const bad of ['sekrit\nX: y', 'sekrit\u20ac']) {
       const child = spawn(process.execPath, [join(here, 'besh.mjs'), 'http://127.0.0.1:9/b'], { env: { ...process.env, BESH_TOKEN: bad }, stdio: ['pipe', 'pipe', 'pipe'] });
       let err = ''; child.stderr.on('data', (d) => { err += d; });
@@ -920,19 +920,110 @@ describe('round 4: the typed-ahead cap is reported by the REPL (child process)',
     await exited;
     return { bodies, err };
   }
-  test('1,500 pasted lines during a slow command run nothing and are reported', async (t) => {
+  test('1,500 pasted lines during a slow command run nothing and are reported', { timeout: 20000 }, async (t) => {
     const r = await paste(t, Array.from({ length: 1500 }, (_, i) => `cmd${i}\n`).join(''));
     assert.equal(r.bodies.length, 1);
     assert.match(r.err, /besh: discarded 1500 lines of typed-ahead input/);
   });
-  test('the cap counts bytes: multi-byte lines under 1,000 lines still overflow', async (t) => {
+  test('the cap counts bytes: multi-byte lines under 1,000 lines still overflow', { timeout: 20000 }, async (t) => {
     const r = await paste(t, ('\u20ac'.repeat(400) + '\n').repeat(900));
     assert.equal(r.bodies.length, 1);
     assert.match(r.err, /discarded \d+ lines of typed-ahead input/);
   });
-  test('a 2 MiB paste without a newline is discarded, not run', async (t) => {
+  test('a 2 MiB paste without a newline is discarded, not run', { timeout: 20000 }, async (t) => {
     const r = await paste(t, 'a'.repeat(2 * MiB), 800);
     assert.equal(r.bodies.length, 1);
     assert.match(r.err, /discarded 1 line of typed-ahead input/);
+  });
+});
+
+describe('round 5: an over-long paste drops the rest of it (child process)', () => {
+  const T = { timeout: 20000 };
+  const BIG = 'x'.repeat(70 * 1024);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function session(t, respond, steps) {
+    const bodies = [];
+    const server = http.createServer(async (req, res) => {
+      const chunks = []; for await (const c of req) chunks.push(c);
+      bodies.push(Buffer.concat(chunks).toString());
+      respond(res, bodies.length);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const child = spawn(process.execPath, [join(here, 'besh.mjs'), `http://127.0.0.1:${server.address().port}/besh`], { stdio: ['pipe', 'pipe', 'pipe'] });
+    t.after(() => { child.kill(); server.closeAllConnections(); server.close(); });
+    let err = ''; child.stderr.on('data', (d) => { err += d; });
+    const exited = new Promise((r) => child.on('exit', r));
+    await steps(child, bodies);
+    child.stdin.end();
+    await exited;
+    return { bodies, err };
+  }
+  const slow = (res) => { res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); setTimeout(() => res.end(JSON.stringify({ type: 'end', status: 0, vars: {} }) + '\n'), 600); };
+  const scripts = (bodies) => bodies.map((b) => b.split('\n\n').slice(1).join('\n\n').trim());
+
+  test('command running: setup, 70 KB, after-big runs only the first', T, async (t) => {
+    const r = await session(t, slow, async (child, bodies) => {
+      child.stdin.write('first\n'); while (!bodies.length) await wait(20);
+      child.stdin.write(`setup\n${BIG}\nafter-big\n`); await wait(1500);
+    });
+    assert.deepEqual(scripts(r.bodies), ['first']);
+    assert.match(r.err, /discarded 3 lines/);
+  });
+  test('idle prompt: one, 70 KB, three runs nothing after the big line', T, async (t) => {
+    const r = await session(t, slow, async (child, bodies) => {
+      await wait(300); child.stdin.write(`one\n${BIG}\nthree\n`); await wait(1500);
+    });
+    assert.ok(!scripts(r.bodies).includes('three'), JSON.stringify(scripts(r.bodies)));
+    assert.match(r.err, /discarded/);
+  });
+  test('variable prompt: a 70 KB line and the next line answer nothing', T, async (t) => {
+    const r = await session(t, (res) => { res.writeHead(428, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ missing: [{ kind: 'variable', name: 'dir' }] })); },
+      async (child, bodies) => {
+        child.stdin.write('rm $dir\n'); while (!bodies.length) await wait(20);
+        await wait(300); child.stdin.write(`${BIG}\nrm-everything\n`); await wait(1500);
+      });
+    assert.equal(r.bodies.length, 1, r.bodies.join('|').slice(0, 300));
+    assert.ok(!r.bodies.some((b) => b.includes('rm-everything')));
+  });
+  test('typing after the discard message is accepted again', T, async (t) => {
+    const r = await session(t, slow, async (child, bodies) => {
+      child.stdin.write('first\n'); while (!bodies.length) await wait(20);
+      child.stdin.write(`${BIG}\n`); await wait(1500);
+      child.stdin.write('fresh\n'); await wait(1500);
+    });
+    assert.deepEqual(scripts(r.bodies), ['first', 'fresh']);
+  });
+  test('lines queued before EOF still run', T, async (t) => {
+    const r = await session(t, slow, async (child) => { child.stdin.write('a\nb\n'); await wait(100); });
+    assert.deepEqual(scripts(r.bodies), ['a', 'b']);
+  });
+  test('a non-object error body does not end the REPL', T, async (t) => {
+    const r = await session(t, (res) => { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end('null'); },
+      async (child, bodies) => { child.stdin.write('one\n'); while (!bodies.length) await wait(20); child.stdin.write('two\n'); await wait(500); });
+    assert.deepEqual(scripts(r.bodies), ['one', 'two']);
+    assert.ok(!/internal error/.test(r.err), r.err);
+  });
+});
+
+describe('round 5: non-object error bodies', () => {
+  for (const status of [400, 428, 503]) for (const body of ['null', '[]', '1', '"x"', 'true']) {
+    test(`${status} with body ${body} does not throw`, async (t) => {
+      const e = await env(t, [R(status, [body]), R(200, [END])]);
+      await e.client.run('x');
+      assert.equal((await e.client.run('y')).exit, 0);
+    });
+  }
+  test('__proto__ as a variable is refused with a message', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'variable', name: '__proto__' }] }])], undefined, { ask: async () => '{"a":1}' });
+    const r = await e.client.run('x');
+    assert.equal(r.failed, true);
+    assert.match(e.err.join('\n'), /__proto__/);
+    assert.equal(e.fk.used, 1);
+  });
+  test('a Var dropped after a 400 is announced', async (t) => {
+    const e = await env(t, [R(400, [{ error: 'bad', where: 'header', line: 1, column: 1 }]), R(200, [END])]);
+    e.client.vars = { a: 1 };
+    await e.client.run('x');
+    assert.match(e.err.join('\n'), /rejected Var a/);
   });
 });

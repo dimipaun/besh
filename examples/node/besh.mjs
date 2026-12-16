@@ -132,7 +132,7 @@ async function readBounded(res, cap) {
   const parts = []; let n = 0;
   for await (const chunk of res.body ?? []) {
     n += chunk.length;
-    if (n > cap) throw new Error('response too large');
+    if (n > cap) { await res.body.cancel().catch(() => {}); throw new Error('response too large'); }
     parts.push(chunk);
   }
   return Buffer.concat(parts).toString('utf8');
@@ -190,10 +190,11 @@ export class Client {
       let res;
       const hl = this.#headerLines({ vars, set, files: handles, confirm, complete });
       try { res = await this.#post(script, hl, signal); }
-      catch (e) { if (signal?.aborted) return { aborted: true }; this.err(`besh: request failed: ${clean(e.cause?.code ?? e.message)}`); return { failed: true }; }
+      catch (e) { if (signal?.aborted) return { aborted: true }; this.err(`besh: request failed: ${e.cause?.code ?? e.message}`); return { failed: true }; }
       if (res.status === 200) return this.#stream(res, typed, handles, signal, complete !== undefined);
       let body;
       try { body = JSON.parse(await readBounded(res, this.maxLine)); } catch { body = {}; }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) body = {}; // null, 1, "x" parse fine and would throw below
       this.trace?.({ status: res.status, body });
       if (posts >= maxPosts) return { stopped: true, status: res.status, body };
       if (res.status === 428 && complete !== undefined) {
@@ -209,7 +210,7 @@ export class Client {
       if (res.status === 400 && body.where === 'header') {
         const v = Number.isInteger(body.line) ? hl[body.line - 1]?.var : undefined; // docs/protocol.md: drop the Var at `line`, never read `error`
         if (typeof body.file === 'string' && handles.get(body.file) !== '/dev/null' && handles.delete(body.file)) continue;
-        if (v !== undefined && Object.hasOwn(vars, v)) { delete vars[v]; continue; }
+        if (v !== undefined && Object.hasOwn(vars, v)) { delete vars[v]; this.err(`besh: server rejected Var ${v}; retrying without it`); continue; }
       }
       const pos = Number.isInteger(body.line) && Number.isInteger(body.column)
         ? ` (${body.where === 'header' || body.where === 'script' ? body.where : '?'} ${body.line}:${body.column})` : '';
@@ -238,6 +239,7 @@ export class Client {
         try { handles.set(m.name, await this.#upload(m.name, m.upload, signal)); }
         catch (e) { this.err(`besh: upload of ${JSON.stringify(clean(m.name))} failed: ${clean(e.message)}`); return { stop: { failed: true } }; }
       } else if (m.kind === 'variable') {
+        if (m.name === '__proto__') { this.err('besh: refused the variable name __proto__'); return { stop: { failed: true } }; }
         if (typeof m.name !== 'string' || !NAME.test(m.name) || !this.ask) { this.err(`besh: missing variable ${clean(m.name)}`); return { stop: { failed: true } }; }
         // An empty line is an empty value; EOF (null) is not an answer, and must not run the script with `$name` set to ''.
         const a = await this.ask(`besh: value for $${m.name} (JSON or text): `);
@@ -397,9 +399,10 @@ async function repl(argv, env) {
   rl.on('line', (l) => {
     const n = Buffer.byteLength(l);
     // shortcut: readline buffers a newline-less paste before this fires, so the cap bounds what is kept, not what is read
-    if (n > MAX_LINE) { lost++; return discard(); }
+    // Once anything was lost, every further line is dropped too, until the discard that reports it runs (the loop top or the next prompt):
+    // lines of one paste must not run without the lines before them. A paste still arriving in later chunks after that discard is accepted.
+    if (lost || n > MAX_LINE || queue.length >= MAX_LINES || qBytes + n > MiB) { lost++; return waiters.shift()?.({ lost: true }); }
     if (waiters.length) return waiters.shift()({ value: l });
-    if (queue.length >= MAX_LINES || qBytes + n > MiB) { lost++; return; } // the loop reports and clears
     queue.push(l); qBytes += n;
   });
   rl.on('close', () => { done = true; for (const w of waiters.splice(0)) w({ done: true }); });
@@ -409,7 +412,7 @@ async function repl(argv, env) {
     discard();
     process.stderr.write(p);
     const r = await next();
-    return r.done ? null : r.value; // EOF is null, never ''
+    return r.done || r.lost ? null : r.value; // EOF or a lost paste is null, never ''
   };
   const client = new Client({ endpoint: o.endpoint, render: o.render, ask, ...(o.maxBytes ? { maxBytes: o.maxBytes } : {}),
     headers: env.BESH_TOKEN ? { Authorization: `Bearer ${env.BESH_TOKEN}` } : {} });
@@ -419,6 +422,7 @@ async function repl(argv, env) {
       process.stderr.write('besh> ');
       const r = await next();
       if (r.done) break;
+      if (r.lost) continue;
       if (!r.value.trim()) continue;
       const ac = new AbortController();
       const onInt = () => ac.abort(); // Ctrl-C closes the connection, which cancels the pipeline
