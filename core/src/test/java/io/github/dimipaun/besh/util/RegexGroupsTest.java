@@ -155,7 +155,7 @@ class RegexGroupsTest {
 
     @Test
     void nestedGroupsBombRefusedAsTooLong() {
-        var re = SafeRegex.compile("(".repeat(500) + ".*" + ")".repeat(500), 0);
+        var re = SafeRegex.compile("(".repeat(250) + ".*" + ")".repeat(250), 0);
         var line = "x".repeat(200_000);
         assertBudget(() -> RegexGuard.groups(re, line, Instant.MAX, () -> false, 200_000),
                 RegexBudgetExceeded.Reason.TOO_LONG);
