@@ -144,4 +144,37 @@ class RegexGroupsTest {
                 RegexBudgetExceeded.Reason.DEADLINE);
         assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(10));
     }
+
+    @Test
+    void overflowDuringExtractionIsConverted() {
+        assertBudget(() -> RegexGuard.convertOverflow(() -> {
+            throw new StackOverflowError();
+        }), RegexBudgetExceeded.Reason.TOO_COMPLEX);
+        assertThat(RegexGuard.convertOverflow(() -> "ok")).isEqualTo("ok");
+    }
+
+    @Test
+    void nestedGroupsBombRefusedAsTooLong() {
+        var re = SafeRegex.compile("(".repeat(500) + ".*" + ")".repeat(500), 0);
+        var line = "x".repeat(200_000);
+        assertBudget(() -> RegexGuard.groups(re, line, Instant.MAX, () -> false, 200_000),
+                RegexBudgetExceeded.Reason.TOO_LONG);
+    }
+
+    @Test
+    void severalGroupsUnderBoundWork() {
+        var g = RegexGuard.groups(SafeRegex.compile("(a+)(b+)(c+)", 0), "aabbbc", Instant.MAX, () -> false, 100);
+        assertThat(g).containsExactly("aa", "bbb", "c");
+    }
+
+    @Test
+    void totalGroupLengthBoundaryIsInclusive() {
+        var re = SafeRegex.compile("(a+)(b+)", 0);
+        assertThat(RegexGuard.groups(re, "aabbb", Instant.MAX, () -> false, 5)).containsExactly("aa", "bbb");
+        // nested: input "aa" has groups of 2 + 1 + 1 = 4 chars total
+        var nested = SafeRegex.compile("((a)(a))", 0);
+        assertThat(RegexGuard.groups(nested, "aa", Instant.MAX, () -> false, 4)).containsExactly("aa", "a", "a");
+        assertBudget(() -> RegexGuard.groups(nested, "aa", Instant.MAX, () -> false, 3),
+                RegexBudgetExceeded.Reason.TOO_LONG);
+    }
 }

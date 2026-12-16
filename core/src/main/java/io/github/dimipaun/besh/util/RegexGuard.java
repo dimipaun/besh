@@ -1,12 +1,13 @@
 package io.github.dimipaun.besh.util;
 
-import java.time.Instant;
 import com.google.re2j.Matcher;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * One place for running a regex against untrusted input: max length, deadline and cancellation (through
@@ -49,19 +50,40 @@ public final class RegexGuard {
      * optional group) is the empty string, so it is indistinguishable from a group that matched empty. Same guarantees
      * as {@link #find}; the input is never echoed.
      *
+     * <p>Extraction re-runs the engine over the match span to compute the groups (still under the deadline and
+     * cancellation, and a stack overflow there is converted too). The total length of all captured groups may not
+     * exceed {@code maxLen} (nested groups count once per group), else {@link RegexBudgetExceeded} TOO_LONG is thrown
+     * before any substring is copied, so memory stays bounded by {@code maxLen}.
+     *
      * @throws RegexBudgetExceeded on too-long input, deadline, cancellation or stack overflow
      * @throws NullPointerException if any reference argument is null
      */
     public static List<String> groups(
             SafeRegex regex, CharSequence input, Instant deadline, BooleanSupplier cancelled, int maxLen) {
-        var m = match(regex, input, deadline, cancelled, maxLen);
-        if (m == null) return null;
-        var out = new ArrayList<String>(m.groupCount());
-        for (int i = 1; i <= m.groupCount(); i++) {
-            var g = m.group(i);
-            out.add(g == null ? "" : g);
+        return convertOverflow(() -> {
+            var m = match(regex, input, deadline, cancelled, maxLen);
+            if (m == null) return null;
+            long total = 0;
+            for (int i = 1; i <= m.groupCount(); i++) {
+                if (m.start(i) >= 0) total += m.end(i) - m.start(i);
+            }
+            if (total > maxLen) throw new RegexBudgetExceeded(RegexBudgetExceeded.Reason.TOO_LONG);
+            var out = new ArrayList<String>(m.groupCount());
+            for (int i = 1; i <= m.groupCount(); i++) {
+                var g = m.group(i);
+                out.add(g == null ? "" : g);
+            }
+            return Collections.unmodifiableList(out);
+        });
+    }
+
+    /** Runs {@code body}, converting a {@link StackOverflowError} to {@link RegexBudgetExceeded}. */
+    static <T> T convertOverflow(Supplier<T> body) {
+        try {
+            return body.get();
+        } catch (StackOverflowError e) {
+            throw new RegexBudgetExceeded(RegexBudgetExceeded.Reason.TOO_COMPLEX);
         }
-        return Collections.unmodifiableList(out);
     }
 
     /** The matcher positioned on the first match, or null. Shared by find and groups; extracts nothing. */
@@ -71,11 +93,9 @@ public final class RegexGuard {
         Objects.requireNonNull(input, "input");
         var guarded = new DeadlineCharSequence(input, maxLen, deadline, cancelled);
         guarded.check();
-        try {
+        return convertOverflow(() -> {
             var m = regex.pattern.matcher(guarded);
             return m.find() ? m : null;
-        } catch (StackOverflowError e) {
-            throw new RegexBudgetExceeded(RegexBudgetExceeded.Reason.TOO_COMPLEX);
-        }
+        });
     }
 }
