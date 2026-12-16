@@ -281,9 +281,11 @@ final class Statements extends TokenCursor {
         Token op = next();
         boolean in = op.type() == Type.REDIRECT_IN;
         // The spec parks file descriptors (spec.md: out of scope), so bash's 'N>' must not parse as argument N plus '>'.
+        // A digit glued to the end of a word (${x}2>) is part of that word, as in bash.
         Token before = p >= 2 ? toks.get(p - 2) : null;
         if (before != null && before.type() == Type.WORD && before.text().chars().allMatch(c -> c >= '0' && c <= '9')
-                && adjacent(before, op)) {
+                && adjacent(before, op)
+                && !(p >= 3 && WORDY.contains(toks.get(p - 3).type()) && adjacent(toks.get(p - 3), before))) {
             throw err(before, "file descriptor redirects are not supported");
         }
         if (in && peek().type() == Type.REDIRECT_IN && adjacent(op, peek())) {

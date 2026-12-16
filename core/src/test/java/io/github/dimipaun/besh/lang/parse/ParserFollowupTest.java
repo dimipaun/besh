@@ -140,6 +140,19 @@ class ParserFollowupTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"echo ${x}2> x", "echo \"$x\"2> x", "echo $(echo a)2>x", "echo ${x}2 > x"})
+    void aDigitGluedToTheEndOfAWordIsPartOfTheWord(String src) {
+        parse(src);
+    }
+
+    @Test
+    void aSpacedDigitAfterAnExpansionIsStillAFileDescriptor() {
+        for (String src : new String[] {"echo $x 2> x", "echo \"$x\" 2> x", "echo ${x} 2>x"}) {
+            assertThat(fail(src).getMessage()).contains("file descriptor redirects are not supported");
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"echo >(x)", "cat < <x", "cat < <(x)", "echo > >x", "echo >(x) y", "cat <(x)"})
     void redirectTargetsStartingWithParenOrAngleAreRejected(String src) {
         var e = fail(src);
