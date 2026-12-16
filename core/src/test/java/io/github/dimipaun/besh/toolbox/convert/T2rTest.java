@@ -1,0 +1,175 @@
+package io.github.dimipaun.besh.toolbox.convert;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.dimipaun.besh.api.Record;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+class T2rTest {
+    private static Fakes.Result t2r(List<String> argv, String... lines) {
+        return Fakes.run(new T2r(), argv, List.of(), Map.of(), Fakes.text(lines));
+    }
+
+    @Test
+    void csvHeaderNamesFields() {
+        var r = t2r(List.of("--csv", "--header"), "name,age", "alice,31", "\"bob, jr\",40");
+        assertThat(r.records).containsExactly(Record.of("name", "alice", "age", "31"),
+                Record.of("name", "bob, jr", "age", "40"));
+    }
+
+    @Test
+    void defaultSplitsOnWhitespace() {
+        assertThat(t2r(List.of(), "a  b\tc").records).containsExactly(Record.of("f1", "a", "f2", "b", "f3", "c"));
+    }
+
+    @Test
+    void delimiterAndFieldNames() {
+        assertThat(t2r(List.of("-d", ":", "--fields", "user,uid"), "root:0:x").records)
+                .containsExactly(Record.of("user", "root", "uid", "0", "f3", "x"));
+    }
+
+    @Test
+    void jsonLinesBecomeRecords() {
+        assertThat(t2r(List.of("--json"), "{\"a\":1}", "[{\"b\":2},{\"c\":3}]").records)
+                .containsExactly(Record.of("a", 1), Record.of("b", 2), Record.of("c", 3));
+    }
+
+    @Test
+    void patternUsesNamedGroups() {
+        assertThat(t2r(List.of("--pattern", "(?P<k>\\w+)=(?P<v>\\d+)"), "x=1", "bad").records)
+                .containsExactly(Record.of("k", "x", "v", "1"));
+    }
+
+    @Test
+    void patternNoMatchFailsStatus() {
+        var r = t2r(List.of("--pattern", "(\\d+)"), "zz");
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.errors).hasSize(1);
+    }
+
+    @Test
+    void expiredDeadlineStopsRegex() {
+        var r = Fakes.run(new T2r(), List.of("--pattern", "(a+)+b"), List.of(), Map.of(),
+                Fakes.text("a".repeat(900)), Instant.now().minusSeconds(1));
+        assertThat(r.status).isEqualTo(124);
+        assertThat(r.errors).hasSize(1);
+        assertThat(r.errors.get(0)).contains("deadline").doesNotContain("aaaa").doesNotContain("(a+)+b");
+    }
+
+    @Test
+    void liveDeadlineStopsHugeLine() {
+        long t0 = System.nanoTime();
+        var r = Fakes.run(new T2r(), List.of("--pattern", "(?:[a-q]{1000}){3}z"), List.of(), Map.of(),
+                Fakes.text("a".repeat(3_000_000)), Instant.now().plusMillis(200), () -> false, 3_000_000);
+        assertThat(r.status).isEqualTo(124);
+        assertThat(System.nanoTime() - t0).isLessThan(5_000_000_000L);
+    }
+
+    @Test
+    void cancelledStops() {
+        var r = Fakes.run(new T2r(), List.of("--pattern", "(a)"), List.of(), Map.of(), Fakes.text("a"),
+                Instant.MAX, () -> true, 1000);
+        assertThat(r.status).isEqualTo(124);
+    }
+
+    @Test
+    void tooLongLineIsReportedAndSkipped() {
+        var r = t2r(List.of("--pattern", "(a)"), "a".repeat(1001), "a");
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.records).containsExactly(Record.of("f1", "a"));
+        assertThat(r.errors).hasSize(1);
+    }
+
+    @Test
+    void tooComplexIsReportedWithoutEcho() throws Exception {
+        var res = new Fakes.Result[1];
+        var t = new Thread(null, () -> res[0] = Fakes.run(new T2r(), List.of("--pattern", "(?:a?){1000}".repeat(240) + "b"),
+                List.of(), Map.of(), Fakes.text("aaaaaaaaaa")), "small", 256 * 1024);
+        t.start();
+        t.join();
+        assertThat(res[0].status).isEqualTo(1);
+        assertThat(res[0].errors).hasSize(1);
+        assertThat(res[0].errors.get(0)).contains("too complex").doesNotContain("aaaaaaaa").doesNotContain("a?");
+    }
+
+    @Test
+    void backreferenceAndLookaroundAreSyntaxErrors() {
+        for (String p : List.of("(a)\\1", "(?=a)a", "a*+")) {
+            var r = t2r(List.of("--pattern", p), "a");
+            assertThat(r.status).as(p).isEqualTo(2);
+            assertThat(r.errors).hasSize(1);
+            assertThat(r.errors.get(0)).startsWith("t2r: bad pattern").doesNotContain(p);
+        }
+    }
+
+    @Test
+    void duplicateFieldNamesAreAnError() {
+        var h = t2r(List.of("--csv", "--header"), "a,b,a", "1,2,3");
+        assertThat(h.status).isEqualTo(2);
+        assertThat(h.records).isEmpty();
+        assertThat(t2r(List.of("--fields", "x,x"), "1 2").status).isEqualTo(2);
+    }
+
+    @Test
+    void strayQuoteInUnquotedCellIsLiteral() {
+        assertThat(t2r(List.of("--csv"), "ab\"c,d\"").records).containsExactly(Record.of("f1", "ab\"c", "f2", "d\""));
+    }
+
+    @Test
+    void unterminatedQuoteIsReported() {
+        var r = t2r(List.of("--csv"), "\"abc,d", "x,y");
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.records).containsExactly(Record.of("f1", "x", "f2", "y"));
+    }
+
+    @Test
+    void badJsonSetsStatus1() {
+        var r = t2r(List.of("--json"), "{nope", "{\"a\":1}");
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.records).containsExactly(Record.of("a", 1));
+    }
+
+    @Test
+    void conflictingFormatsRefused() {
+        assertThat(t2r(List.of("--csv", "--json"), "x").status).isEqualTo(2);
+    }
+
+    @Test
+    void explicitNameCollidingWithGeneratedNameIsAnError() {
+        assertThat(t2r(List.of("--pattern", "(?P<f2>a)(b)"), "ab").status).isEqualTo(2);
+        assertThat(t2r(List.of("--fields", "f3"), "1 2 3").status).isEqualTo(2);
+        var h = t2r(List.of("--header"), "f2", "1 2");
+        assertThat(h.status).isEqualTo(2);
+        assertThat(h.records).isEmpty();
+    }
+
+    @Test
+    void badHeaderLineStopsInsteadOfPromotingData() {
+        var p = t2r(List.of("--pattern", "(\\d+)", "--header"), "nope", "12");
+        assertThat(p.status).isEqualTo(2);
+        assertThat(p.records).isEmpty();
+        var c = t2r(List.of("--csv", "--header"), "\"a,b", "1,2");
+        assertThat(c.status).isEqualTo(2);
+        assertThat(c.records).isEmpty();
+    }
+
+    @Test
+    void headerWithFieldsRefused() {
+        assertThat(t2r(List.of("--header", "--fields", "a"), "x").status).isEqualTo(2);
+    }
+
+    @Test
+    void trailingJsonIsAnError() {
+        var r = t2r(List.of("--json"), "{\"a\":1} {\"b\":2}");
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.records).isEmpty();
+    }
+
+    @Test
+    void badPatternMessageNamesTheLimit() {
+        assertThat(t2r(List.of("--pattern", "("), "x").errors.get(0)).contains("4096");
+    }
+}
