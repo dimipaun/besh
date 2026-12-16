@@ -175,7 +175,7 @@ public final class Lexer {
                     char oc = s.charAt(o);
                     throw new ParseException(pos(oc == '"' ? o : at(o)), oc == '"' ? "unterminated double quote"
                             : "unterminated " + (oc == '(' ? "command substitution"
-                            : oc == '[' ? "list literal" : s.charAt(o - 1) == '$' ? "expansion" : "literal or expansion"));
+                            : oc == '[' ? "list literal" : o > 0 && s.charAt(o - 1) == '$' ? "expansion" : "literal or expansion"));
                 }
                 char c = s.charAt(k);
                 boolean inQuote = s.charAt(open.peek()) == '"';
