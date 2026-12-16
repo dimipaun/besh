@@ -76,11 +76,77 @@ class NdjsonEventWriterTest {
         assertThat(s.text()).doesNotContain("secret-name", "NaN", "Infinity");
     }
 
+    private static final String VARS_NOTICE = "{\"type\":\"err\",\"message\":\"end variables exceed the output limit\"}";
+
+    private static void assertVarsOmitted(Support s, AtomicInteger cancels, boolean sent) {
+        assertThat(sent).isFalse();
+        assertThat(s.lines()).containsExactly(VARS_NOTICE);
+        assertThat(s.writer.cancelled()).isFalse();
+        assertThat(cancels).hasValue(0);
+        assertThat(s.writer.send(new Event.Err("late"))).isFalse(); // ended
+        assertThat(s.writer.send(new Event.End(0, Map.of()))).isFalse();
+        s.writer.close();
+        s.writer.close(); // idempotent
+        assertThat(s.lines()).containsExactly(VARS_NOTICE);
+    }
+
     @Test
-    void unserializableVarsStillEndWithNonZeroStatus() {
-        Support s = new Support();
-        s.writer.send(new Event.End(0, Map.of("v", Double.NaN)));
-        assertThat(s.lines()).containsExactly("{\"type\":\"end\",\"status\":1,\"vars\":{}}");
+    void unserializableVarsWriteOneNoticeAndNoEnd() {
+        for (Object bad : new Object[] {Double.NaN, deepList(200)}) {
+            Support s = new Support();
+            AtomicInteger cancels = new AtomicInteger();
+            s.writer.onCancel(cancels::incrementAndGet);
+            assertVarsOmitted(s, cancels, s.writer.send(new Event.End(0, Map.of("v", bad))));
+            assertThat(s.text()).doesNotContain("NaN");
+        }
+    }
+
+    @Test
+    void failedWriteOfTheVarsNoticeCancels() {
+        AtomicInteger cancels = new AtomicInteger();
+        var w = new NdjsonEventWriter(new OutputStream() {
+            @Override public void write(int b) throws IOException {
+                throw new IOException("gone");
+            }
+        }, DefaultLimits.builder().build(), false);
+        w.onCancel(cancels::incrementAndGet);
+        assertThat(w.send(new Event.End(0, Map.of("v", Double.NaN)))).isFalse();
+        assertThat(cancels).hasValue(1);
+    }
+
+    static Object deepList(int depth) {
+        Object deep = "leaf";
+        for (int i = 0; i < depth; i++) {
+            deep = List.of(deep);
+        }
+        return deep;
+    }
+
+    private static Object sharedDag() { // 1000 x 1000 x 1000 logical elements, a few KB of heap
+        Object l = java.util.Collections.nCopies(1000, "x");
+        l = java.util.Collections.nCopies(1000, l);
+        return java.util.Collections.nCopies(1000, l);
+    }
+
+    @Test
+    @Timeout(60)
+    void sharedSubtreeValueHitsTheNoticeInsteadOfExhaustingMemory() {
+        for (boolean render : new boolean[] {false, true}) {
+            Support s = new Support(DefaultLimits.builder().build(), render);
+            assertThat(s.writer.send(new Event.Out(Record.of("k", sharedDag())))).isTrue();
+            assertThat(s.writer.send(new Event.End(0, Map.of()))).isTrue();
+            assertThat(s.json()).extracting(n -> n.get("type").asText()).containsExactly("err", "end");
+            assertThat(s.json().get(0).get("message").asText()).isEqualTo("a record could not be serialized");
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void sharedSubtreeWithinTheLimitStillSerializes() {
+        Support s = new Support(DefaultLimits.builder().maxOutputBytes(100_000).build(), false);
+        Object l = java.util.Collections.nCopies(100, java.util.Collections.nCopies(100, "x"));
+        assertThat(s.writer.send(new Event.Out(Record.of("k", l)))).isTrue();
+        assertThat(s.json().get(0).get("type").asText()).isEqualTo("out");
     }
 
     @Test

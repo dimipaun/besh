@@ -33,11 +33,69 @@ class OutputLimitTest {
         assertThat(end.get("vars").get("v").asText()).isEqualTo("keep");
     }
 
+    private static final String NOTICE = "{\"type\":\"err\",\"message\":\"end variables exceed the output limit\"}";
+
     @Test
-    void oversizeVarsFallBackToEmptyVarsAndFailure() {
+    void oversizeVarsWriteOneNoticeAndNoEnd() {
         Support s = limited(300);
-        s.writer.send(new Event.End(0, Map.of("big", "y".repeat(1000))));
-        assertThat(s.lines()).containsExactly("{\"type\":\"end\",\"status\":1,\"vars\":{}}");
+        java.util.concurrent.atomic.AtomicInteger cancels = new java.util.concurrent.atomic.AtomicInteger();
+        s.writer.onCancel(cancels::incrementAndGet);
+        assertThat(s.writer.send(new Event.End(0, Map.of("big", "y".repeat(1000))))).isFalse();
+        assertThat(s.lines()).containsExactly(NOTICE);
+        assertThat(s.bytes.size()).isLessThanOrEqualTo(300);
+        assertThat(s.writer.cancelled()).isFalse();
+        assertThat(cancels).hasValue(0);
+        assertThat(s.writer.send(new Event.End(0, Map.of()))).isFalse();
+        assertThat(s.writer.send(new Event.Ping())).isFalse();
+        s.writer.close();
+        s.writer.close();
+        assertThat(s.lines()).containsExactly(NOTICE);
+    }
+
+    private static int endSize(String pad) {
+        Support ref = limited(100_000);
+        ref.writer.send(new Event.End(0, Map.of("v", pad)));
+        return ref.bytes.size();
+    }
+
+    @Test
+    void varsThatExactlyFillTheLimitAreWrittenNormally() {
+        int pad = 1000 - endSize("");
+        Support s = limited(1000);
+        assertThat(s.writer.send(new Event.End(0, Map.of("v", "y".repeat(pad))))).isTrue();
+        assertThat(s.bytes.size()).isEqualTo(1000);
+        assertThat(s.json()).extracting(n -> n.get("type").asText()).containsExactly("end");
+    }
+
+    @Test
+    void varsOneByteOverTheLimitWriteTheNoticeInstead() {
+        int pad = 1000 - endSize("") + 1;
+        Support s = limited(1000);
+        assertThat(s.writer.send(new Event.End(0, Map.of("v", "y".repeat(pad))))).isFalse();
+        assertThat(s.lines()).containsExactly(NOTICE);
+    }
+
+    @Test
+    void varsThatFitOnlyInTheReserveAreStillWritten() {
+        Support s = limited(1000); // budget 500, reserve 500
+        for (int i = 0; i < 4; i++) {
+            s.writer.send(new Event.Out(Record.of("p", "x".repeat(60))));
+        }
+        int used = s.bytes.size();
+        int pad = 1000 - used - endSize("");
+        assertThat(pad).isPositive();
+        assertThat(s.writer.send(new Event.End(0, Map.of("v", "y".repeat(pad))))).isTrue();
+        assertThat(s.bytes.size()).isEqualTo(1000);
+        assertThat(s.json().getLast().get("type").asText()).isEqualTo("end");
+    }
+
+    @Test
+    void varsTooBigAfterOutputsKeepEarlierLinesAndAddTheNotice() {
+        Support s = limited(1000);
+        s.writer.send(new Event.Out(Record.of("p", "x".repeat(60))));
+        s.writer.send(new Event.End(0, Map.of("v", "y".repeat(2000))));
+        assertThat(s.json()).extracting(n -> n.get("type").asText()).containsExactly("out", "err");
+        assertThat(s.bytes.size()).isLessThanOrEqualTo(1000);
     }
 
     @Test

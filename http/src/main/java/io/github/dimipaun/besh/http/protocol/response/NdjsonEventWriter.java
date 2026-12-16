@@ -25,15 +25,18 @@ import java.util.function.LongSupplier;
  * clients that split lines on them. Thread-safe: writes are serialized under one lock, so events from several
  * stage threads keep their send order and never interleave inside a line.
  *
- * <p><b>End.</b> {@code end} is written exactly once, last. After it (or after {@link #close}) every
+ * <p><b>End.</b> {@code end} is written exactly once, last, except when its vars cannot be serialized or do
+ * not fit the output limit (the reserve included): then one {@code err} notice ("end variables exceed the output
+ * limit") is written and the stream closes without an {@code end}, so a client treats it as cut off and keeps its
+ * previous variables (docs/protocol.md). {@link #send} returns false for that end, the writer is ended but not
+ * {@link #cancelled}, and {@link #close} stays idempotent. After the end (or after {@link #close}) (or after {@link #close}) every
  * {@link #send} returns false and writes nothing. A failed write marks the writer cancelled: {@link #cancelled}
  * turns true, {@link #onCancel} listeners run once, and later sends return false.
  *
  * <p><b>Bounds (F25, F27).</b> Events other than {@code end} and {@code ping} count against
  * {@link Limits#maxOutputBytes()} minus a reserve kept for the notice and the end line. The first event that
  * does not fit is dropped, one {@code err} notice is written, the writer cancels and returns false, and the end
- * status is forced non-zero so truncated output never looks successful. If the end line itself does not fit,
- * or its vars cannot be serialized, it is written with {@code vars} {@code {}} and a non-zero status.
+ * status is forced non-zero so truncated output never looks successful.
  * A record that cannot be serialized (NaN, too deep) becomes an {@code err} notice that never echoes it.
  *
  * <p><b>Render: text (D20).</b> Out and err events are held until {@code end} (or another event type), then
@@ -42,14 +45,23 @@ import java.util.function.LongSupplier;
  * {@code err} notice, and stays raw. A record the codec refuses is never held: the held run is rendered and
  * the record becomes the "could not be serialized" notice, in order.
  *
- * <p>The table is sized before it is built. {@link #estimateChars} is meant as an upper bound on the chars
- * {@link TableRenderer} produces (rows plus one header per table, each as wide as the widest cell of every
- * field, with a 3/2 allowance for surrogate-pair padding), times {@link #BYTES_PER_TABLE_CHAR} peak bytes per
- * char, and must fit the remaining output budget; otherwise the writer falls back to raw lines, as it does for
- * more than {@link #MAX_COLUMNS} distinct fields or a value the table's serializer refuses. The bound is
- * checked by a seeded fuzz test, not proved. It over-estimates (the table is later cut to the budget anyway), so
- * a fallback may happen for a table that would have fitted. It does not cover memory for held records
- * themselves beyond the byte bound on their JSON lines, nor wide characters shown in a terminal.
+ * <p>The table is sized before it is built. {@link #tableBytes} bounds the peak heap of the table render: an
+ * upper bound on the chars {@link TableRenderer} produces (rows plus one header per table, each as wide as the
+ * widest cell of every field, with a 3/2 allowance for surrogate-pair padding) times
+ * {@link #BYTES_PER_TABLE_CHAR}, plus {@link #BYTES_PER_CELL} for each cell (a String and its array slots, which
+ * dominate tables of many small cells). It must fit the remaining output budget; otherwise the writer falls back
+ * to raw lines, as it does for more than {@link #MAX_COLUMNS} distinct fields or a value the table's serializer
+ * refuses. The bound is checked by a seeded fuzz test and boundary tests, not proved; measured peak was at most
+ * 0.76 of it. It over-estimates, so a fallback may happen for a table that would have fitted. It does not cover
+ * the held records themselves: those take about 6x their JSON size in heap and are bounded only by
+ * {@link Limits#maxBufferedRows()} and the held-bytes budget (their JSON size against the output budget), by
+ * design. Nor does it cover wide characters shown in a terminal.
+ *
+ * <p><b>Value size.</b> Before any value is serialized (event lines, held-record checks, table cells) a counting
+ * walk with a stop at the output budget bounds its logical size, so a value that shares subtrees (the same list
+ * reused many times) is refused cheaply instead of being expanded in memory. The interpreter's
+ * maxVariableBytes check is the primary defence; this is the writer's own backstop. (An {@code end} event deep-copies
+ * its vars when it is built, before the writer sees it, so shared subtrees there are the interpreter's to bound.)
  *
  * <p><b>Pings (F21).</b> {@link #tick} writes {@code {"type":"ping"}} when nothing was written for the ping
  * interval; {@link #schedule} calls it periodically. The clock is injectable, so tests never sleep.
@@ -65,6 +77,8 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
      * cells array, the split lines and their JSON lines coexist during the render.
      */
     static final long BYTES_PER_TABLE_CHAR = 8;
+    /** Heap bytes per table cell: its String and array slot, plus the row's list and array slots. */
+    static final long BYTES_PER_CELL = 64;
     private static final JsonRenderer JSON = new JsonRenderer(); // what TableRenderer uses for nested cells
 
     private final Object lock = new Object();
@@ -73,6 +87,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     private final long hardMax;
     private final RecordJson codec;
     private final int maxRows;
+    private final int maxDepth;
     private final LongSupplier nanos;
     private final long pingAfterNanos;
     private final TableRenderer table = new TableRenderer();
@@ -121,8 +136,8 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         this.budget = hardMax - Math.min(hardMax / 2, MAX_RESERVE);
         this.render = renderText;
         this.maxRows = limits.maxBufferedRows();
-        this.codec = RecordJson.bounded(Math.max(limits.maxVarNestingDepth(), limits.maxLiteralNestingDepth()) + 4,
-                Integer.MAX_VALUE, Integer.MAX_VALUE);
+        this.maxDepth = Math.max(limits.maxVarNestingDepth(), limits.maxLiteralNestingDepth()) + 4;
+        this.codec = RecordJson.bounded(maxDepth, Integer.MAX_VALUE, Integer.MAX_VALUE);
         this.nanos = nanos;
         this.pingAfterNanos = pingAfter.toNanos();
         this.lastWrite = nanos.getAsLong();
@@ -190,8 +205,14 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     /** Test hook: the bound, in bytes, on the memory the table render of the held records would need. */
     long estimateBytes() {
         synchronized (lock) {
-            return satMul(estimateChars(), BYTES_PER_TABLE_CHAR);
+            return tableBytes();
         }
+    }
+
+    /** Peak-heap bound of the table render: padded chars plus a fixed cost per cell (rows and headers x columns). */
+    private long tableBytes() {
+        long cells = satMul(satAdd(tableRows, tables), colWidth.size() + 1L);
+        return satAdd(satMul(estimateChars(), BYTES_PER_TABLE_CHAR), satMul(cells, BYTES_PER_CELL));
     }
 
     /** Returns true once a write failed or the output limit was hit: the pipeline must stop. */
@@ -260,7 +281,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     /** Whether the codec accepts the event; a refused record is never held, it gets the notice in order. */
     private boolean serializable(Event e) {
         try {
-            codec.write(toRecord(e));
+            codec.write(checked(e));
             return true;
         } catch (IllegalArgumentException | StackOverflowError bad) {
             return false;
@@ -302,7 +323,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
                 }
             }
         }
-        return satMul(estimateChars(), BYTES_PER_TABLE_CHAR) <= budget - total;
+        return tableBytes() <= budget - total;
     }
 
     /**
@@ -325,6 +346,9 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
             return escapedLength(String.valueOf(v));
         }
         try { // the same mapper the table uses; the wrapper adds a few chars, which only over-estimates
+            if (weight(v, 0, hardMax) > hardMax) {
+                return -1;
+            }
             return escapedLength(JSON.render(List.of(Record.of("v", v))));
         } catch (IllegalArgumentException | StackOverflowError bad) {
             return -1;
@@ -410,13 +434,18 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         String l = null;
         try {
             l = line(new Event.End(status, end.vars()));
-        } catch (IllegalArgumentException tooBig) {
-            // fall through to the empty-vars end below
-        }
-        if (l == null || total + size(l) > hardMax) {
-            l = line(new Event.End(status == 0 ? 1 : status, java.util.Map.of()));
+        } catch (IllegalArgumentException unserializable) {
+            // no end line: see below
         }
         markEnded();
+        if (l == null || total + size(l) > hardMax) {
+            // vars cannot be delivered: a notice and no end, so the client keeps its previous vars (it sees a cut-off stream)
+            String notice = line(new Event.Err("end variables exceed the output limit"));
+            if (!truncated && total + size(notice) <= hardMax) { // a truncation notice was already written
+                write(notice, true);
+            }
+            return false;
+        }
         return write(l, true);
     }
 
@@ -458,13 +487,55 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     /** Serializes an event to one line; a record the codec refuses becomes a fixed err notice. */
     private String line(Event e) {
         try {
-            return escapeSeparators(codec.write(toRecord(e)));
+            return escapeSeparators(codec.write(checked(e)));
         } catch (IllegalArgumentException | StackOverflowError bad) {
             if (e instanceof Event.End) {
                 throw new IllegalArgumentException("end is not serializable");
             }
             return escapeSeparators(codec.write(toRecord(new Event.Err("a record could not be serialized"))));
         }
+    }
+
+    /** The event as a record, refused (like the codec does) if its logical size already exceeds the output limit. */
+    private Record checked(Event e) {
+        Record r = toRecord(e);
+        if (weight(r, 0, hardMax) > hardMax) {
+            throw new IllegalArgumentException("value too large");
+        }
+        return r;
+    }
+
+    /**
+     * Counts a value's logical size (one per node plus string chars, so at most its JSON size) and stops once it
+     * passes {@code limit}, so shared subtrees are never expanded in full. Too deep counts as over the limit.
+     */
+    private long weight(Object v, int depth, long limit) {
+        if (depth > maxDepth) {
+            return limit + 1;
+        }
+        long n = 1;
+        if (v instanceof CharSequence cs) {
+            return n + cs.length();
+        }
+        Iterable<?> items = v instanceof Iterable<?> it ? it : v instanceof Object[] a ? java.util.Arrays.asList(a) : null;
+        if (items != null) {
+            for (Object x : items) {
+                n += weight(x, depth + 1, limit - n);
+                if (n > limit) {
+                    return n;
+                }
+            }
+        } else if (v instanceof Record || v instanceof java.util.Map<?, ?>) {
+            var m = v instanceof Record r ? r.fields() : (java.util.Map<?, ?>) v;
+            for (var e : m.entrySet()) {
+                n += 1 + String.valueOf(e.getKey()).length();
+                n += weight(e.getValue(), depth + 1, limit - n);
+                if (n > limit) {
+                    return n;
+                }
+            }
+        }
+        return n;
     }
 
     private static Record toRecord(Event e) {

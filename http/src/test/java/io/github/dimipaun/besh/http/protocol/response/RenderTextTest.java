@@ -239,14 +239,14 @@ class RenderTextTest {
 
     @Test
     void renderEstimateBoundary() {
-        // budget = 100_000; chars = (rows + 1) * (150 + 1); bytes = 8 * chars
-        for (int rows : new int[] {81, 82}) {
+        // budget = 100_000; per table row: 152 chars * 8 + 2 cells * 64 = 1344 bytes, (rows + 1) of them
+        for (int rows : new int[] {73, 74}) {
             Support s = new Support(DefaultLimits.builder().maxOutputBytes(100_000 + 65_536).build(), true);
             for (int i = 0; i < rows; i++) {
                 s.writer.send(new Event.Out(Record.of("a", "x".repeat(100))));
             }
             s.writer.send(new Event.End(0, Map.of()));
-            if (rows == 81) {
+            if (rows == 73) {
                 assertThat(count(s, "err")).isZero();
                 assertThat(count(s, "out")).isEqualTo(rows + 1);
             } else {
@@ -256,15 +256,53 @@ class RenderTextTest {
     }
 
     @Test
+    void renderEstimateBoundaryWith256OneCharColumns() {
+        // budget 100_000; per row: 896 chars * 8 + 257 cells * 64 = 23_616 bytes, (rows + 1) of them
+        for (int rows : new int[] {3, 4}) {
+            Support s = new Support(DefaultLimits.builder().maxOutputBytes(100_000 + 65_536).build(), true);
+            var f = new java.util.LinkedHashMap<String, Object>();
+            for (int i = 0; i < 256; i++) {
+                f.put(String.valueOf((char) (0x4e00 + i)), 1);
+            }
+            for (int i = 0; i < rows; i++) {
+                s.writer.send(new Event.Out(record(f)));
+            }
+            s.writer.send(new Event.End(0, Map.of()));
+            if (rows == 3) {
+                assertThat(count(s, "err")).isZero();
+                assertThat(count(s, "out")).isEqualTo(rows + 1);
+            } else {
+                assertRawFallback(s, rows);
+            }
+        }
+    }
+
+    @Test
+    void columnWidthsResetAfterAFileEvent() {
+        Support s = new Support(DefaultLimits.builder().build(), true);
+        s.writer.send(new Event.Out(Record.of("a", "x".repeat(5000))));
+        s.writer.send(new Event.File("./f", "https://h/d/1")); // flushes the wide table
+        s.writer.send(new Event.Out(Record.of("a", "y".repeat(100))));
+        long estimate = s.writer.estimateBytes();
+        assertThat(estimate).isGreaterThanOrEqualTo(100 * NdjsonEventWriter.BYTES_PER_TABLE_CHAR); // not under-counted
+        assertThat(estimate).isLessThan(10_000); // and not inflated by the first table
+        assertThat(s.writer.rendering()).isTrue();
+        s.writer.send(new Event.End(0, Map.of()));
+        assertThat(count(s, "err")).isZero();
+        assertThat(s.json().getLast().get("type").asText()).isEqualTo("end");
+        assertThat(s.json().get(s.json().size() - 2).get("record").get("line").asText()).startsWith("yyy");
+    }
+
+    @Test
     void renderEstimateBoundaryWithTwoColumns() {
-        // budget 100_000; chars = (rows + 1) * (floor(1.5 * 150) + 2 + 1) = 228 * (rows + 1); bytes = 8 * chars
-        for (int rows : new int[] {53, 54}) {
+        // budget 100_000; per row: 229 chars * 8 + 3 cells * 64 = 2024 bytes, (rows + 1) of them
+        for (int rows : new int[] {48, 49}) {
             Support s = new Support(DefaultLimits.builder().maxOutputBytes(100_000 + 65_536).build(), true);
             for (int i = 0; i < rows; i++) {
                 s.writer.send(new Event.Out(Record.of("a", "x".repeat(100), "b", "y".repeat(50))));
             }
             s.writer.send(new Event.End(0, Map.of()));
-            if (rows == 53) {
+            if (rows == 48) {
                 assertThat(count(s, "err")).isZero();
                 assertThat(count(s, "out")).isEqualTo(rows + 1);
             } else {
