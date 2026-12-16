@@ -1042,10 +1042,13 @@ describe('round 6: request failed sink and the error-body cancel', () => {
     const real = globalThis.fetch;
     t.after(() => { globalThis.fetch = real; });
     let cancelled = false;
-    const body = new ReadableStream({ pull: (c) => c.enqueue(Buffer.alloc(100)), cancel: () => { cancelled = true; } });
+    let reads = 0;
+    // no return() on the iterator: only the explicit cancel() can signal the stop
+    const body = { cancel: async () => { cancelled = true; }, [Symbol.asyncIterator]: () => ({ next: async () => (reads++, { value: Buffer.alloc(100) }) }) };
     globalThis.fetch = async () => ({ status: 400, headers: new Headers(), body });
     const e = await env(t, [], undefined, { maxLine: 10 });
     await e.client.run('x');
     assert.equal(cancelled, true, 'the body was cancelled');
+    assert.ok(reads <= 2, `read stopped at the bound (${reads} reads)`);
   });
 });
