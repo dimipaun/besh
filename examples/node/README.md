@@ -9,6 +9,12 @@ This is an **example** client for the Besh protocol in [`docs/protocol.md`](../.
 
 Local paths must be relative, without `..`, and may not leave the working directory through a symlink. A download never overwrites an existing file unless you confirm, and never follows a symlink.
 
+Which `@` words count as typed is decided by a port of the server lexer (quotes with backslash escapes in double quotes, `$(...)`, `${...}`, `[...]`, `{"..."}`, comments, word breaks on space, tab, CR, LF, control characters and `|;&<>` only). A path inside any of those constructs, mid-word, or in a script the port finds malformed is never typed. Uploads open the file non-blocking, refuse anything but a regular file, and read at most the cap.
+
+Upload and download URLs must be http(s). A URL whose host is `localhost`, loopback, link-local, private or unspecified is refused without connecting, unless it has the same origin (scheme, host, port) as the script endpoint. This does not stop a public hostname that resolves to a private address (DNS rebinding); a real client needs a resolver-level check.
+
+Known gaps, left as follow-ups: bidi override characters are not neutralised, `vars` integers above 2^53 lose precision, an overwrite does not reset the file mode, and there is no hardlink fallback where `link` is unsupported.
+
 ## Tests
 
 ```

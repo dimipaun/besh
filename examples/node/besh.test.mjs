@@ -8,7 +8,8 @@ import { mkdtemp, mkdir, readFile, readdir, writeFile, symlink, rm, lstat } from
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Client, typedPaths } from './besh.mjs';
+import { execFileSync } from 'node:child_process';
+import { Client, typedPaths, main } from './besh.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(here, '../../docs/protocol/fixtures');
@@ -247,6 +248,69 @@ describe('typed @ paths', () => {
   });
 });
 
+describe('typed @ paths: faithful to the server lexer', () => {
+  const T = (s) => { const r = typedPaths(s); return { i: [...r.inputs], t: [...r.targets] }; };
+  const none = { i: [], t: [] };
+  test('backslash inside double quotes escapes the quote (F48 bypass)', () => {
+    assert.deepEqual(T('echo "say \\" @secrets.env \\" ok"'), none);
+    assert.deepEqual(T('echo "a\\" > @.bash_aliases \\""'), none);
+    assert.deepEqual(T('echo "a" @b'), { i: ['b'], t: [] });
+    assert.deepEqual(T('echo "a\\\\" @b'), { i: ['b'], t: [] }); // escaped backslash, then the quote closes
+  });
+  test('single quotes take no escapes', () => {
+    assert.deepEqual(T("echo 'a\\' @b"), { i: ['b'], t: [] });
+    assert.deepEqual(T("echo 'a @b'"), none);
+  });
+  test('backslash outside quotes, unterminated quotes, mismatched brackets: nothing typed', () => {
+    assert.deepEqual(T('echo \\@b'), none);
+    assert.deepEqual(T('echo \\"x @y'), none);
+    assert.deepEqual(T('echo "a @b'), none);
+    assert.deepEqual(T("echo 'a @b"), none);
+    assert.deepEqual(T('echo $(a] @b'), none);
+    assert.deepEqual(T('echo $(a @b'), none);
+    assert.deepEqual(T('cat @a & cat @b'), none); // background jobs are a server lex error
+  });
+  test('nothing inside $(...), ${...}, [...] or {"..."} is typed; quotes nest inside them', () => {
+    assert.deepEqual(T('echo $(cat @a)'), none);
+    assert.deepEqual(T('echo ${x@a}'), none);
+    assert.deepEqual(T('echo "$(cat @a)"'), none);
+    assert.deepEqual(T('echo [1, @a]'), none);
+    assert.deepEqual(T('echo {"a": @b}'), none);
+    assert.deepEqual(T('echo $(echo ")" ) @b'), { i: ['b'], t: [] });
+    assert.deepEqual(T("echo $(echo ' ) ') @b"), { i: ['b'], t: [] });
+    assert.deepEqual(T('echo "${x}" @b'), { i: ['b'], t: [] });
+    assert.deepEqual(T('echo "$(echo \\" @a)" @b'), none); // the \" opens a quote inside $(): unterminated, a lex error
+  });
+  test('blocks, && and ||, continuation lines and redirects', () => {
+    assert.deepEqual(T('{ cat @a }'), { i: ['a'], t: [] });
+    assert.deepEqual(T('cat @a}'), none);
+    assert.deepEqual(T('x && cat @b || cat @c'), { i: ['b', 'c'], t: [] });
+    assert.deepEqual(T('cat \\\n@a'), { i: ['a'], t: [] });
+    assert.deepEqual(T('x > @a @b'), { i: ['b'], t: ['a'] });
+    assert.deepEqual(T('x >@a'), { i: [], t: ['a'] });
+    assert.deepEqual(T('x >> @a'), none);
+    assert.deepEqual(T('x < @a'), { i: ['a'], t: [] });
+  });
+  test('comments start only at a token start', () => {
+    assert.deepEqual(T('echo a # @b'), none);
+    assert.deepEqual(T('echo a#b @c'), { i: ['c'], t: [] });
+    assert.deepEqual(T('echo a;#c @d\ncat @e'), { i: ['e'], t: [] });
+  });
+  test('@ in mid-word is not a path', () => {
+    assert.deepEqual(T('echo a@b x@y.com'), none);
+    assert.deepEqual(T('echo "x"@b'), none);
+    assert.deepEqual(T('echo $x@b'), none);
+    assert.deepEqual(T('echo [1]@b'), none);
+  });
+  test('words break only on the lexer set: NBSP, U+2028 and U+3000 stay inside the name', () => {
+    for (const ch of [' ', ' ', '　']) assert.deepEqual(T(`cat @a${ch}b`), { i: [`a${ch}b`], t: [] });
+  });
+  test('a control character is a server lex error: nothing typed', () => {
+    assert.deepEqual(T('cat @a\u0001b'), none);
+    assert.deepEqual(T('cat @a | cat @b\u0007'), none);
+  });
+});
+
 describe('F48 upload refusals', () => {
   test('a 428 file item for a path the user did not type is refused: no PUT, no repost', async (t) => {
     const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: '/etc/passwd', upload: '<upload-url>' }] }])]);
@@ -269,9 +333,10 @@ describe('F48 upload refusals', () => {
   });
   test('a symlink input is not followed', async (t) => {
     const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'l', upload: '<upload-url>' }] }])]);
-    await writeFile(join(e.dir, '..', 'besh-secret.txt'), 'secret');
-    t.after(() => rm(join(e.dir, '..', 'besh-secret.txt'), { force: true }));
-    await symlink(join(e.dir, '..', 'besh-secret.txt'), join(e.dir, 'l'));
+    const outside = await mkdtemp(join(tmpdir(), 'besh-secret-'));
+    t.after(() => rm(outside, { recursive: true, force: true }));
+    await writeFile(join(outside, 'besh-secret.txt'), 'secret');
+    await symlink(join(outside, 'besh-secret.txt'), join(e.dir, 'l'));
     await e.client.run('cat @l');
     assert.equal(e.fk.puts.length, 0);
   });
@@ -404,6 +469,103 @@ describe('F48 download refusals', () => {
     const e2 = await env(t, [fileEvent('./o')], { stage: (req, res) => { res.writeHead(200); res.write('x'.repeat(8)); setTimeout(() => res.end('x'.repeat(8)), 20); } }, { maxBytes: 10 });
     await e2.client.run('users > @./o');
     refused(e2); assert.deepEqual(await readdir(e2.dir), []);
+  });
+});
+
+describe('review pinning tests', () => {
+  const need = { kind: 'file', name: 'a', upload: '<upload-url>' };
+  test('an upload over the size cap is refused, nothing is PUT', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [need] }])], {}, { maxBytes: 10 });
+    await writeFile(join(e.dir, 'a'), 'x'.repeat(100));
+    await e.client.run('cat @a');
+    assert.equal(e.fk.puts.length, 0);
+    assert.match(e.err.join('\n'), /size cap/);
+  });
+  test('a FIFO input is refused without blocking', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [need] }])]);
+    execFileSync('mkfifo', [join(e.dir, 'a')]);
+    await e.client.run('cat @a');
+    assert.equal(e.fk.puts.length, 0);
+    assert.match(e.err.join('\n'), /not a regular file/);
+  });
+  test('a GET download does not follow redirects', async (t) => {
+    const other = await fake([]);
+    t.after(() => other.close());
+    const e = await env(t, [R(200, [{ type: 'file', name: './o', download: '<download-url>' }, END])], {
+      stage: (req, res) => { res.writeHead(307, { Location: `${other.base}/stage/x` }); res.end(); } });
+    await e.client.run('users > @./o');
+    assert.equal(other.gets.length, 0);
+    assert.match(e.err.join('\n'), /refused to write/);
+    assert.deepEqual(await readdir(e.dir), []);
+  });
+  test('a /dev/null target refuses a file event', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'file', name: './o', download: '<download-url>' }, END])]);
+    const r = await e.client.run('users > @./o', { discard: ['./o'] });
+    assert.equal(r.refused, 1);
+    assert.equal(e.fk.gets.length, 0);
+  });
+  test('a 400 naming a /dev/null path keeps the discard and stops', async (t) => {
+    const e = await env(t, [R(400, [{ error: 'invalid File: ./o', where: 'header', file: './o' }])]);
+    await e.client.run('users > @./o', { discard: ['./o'] });
+    assert.equal(e.fk.used, 1);
+  });
+  test('a 400 naming an inherited property is not a variable to drop', async (t) => {
+    const e = await env(t, [R(400, [{ error: 'invalid Var name: constructor', where: 'header' }])]);
+    await e.client.run('users');
+    assert.equal(e.fk.used, 1);
+  });
+  test('confirm is not asked before files and variables resolve', async (t) => {
+    const confirm = { kind: 'confirm', prompt: 'sure?', token: 'tok' };
+    const e = await env(t, [R(428, [{ missing: [need, confirm] }]), R(428, [{ missing: [confirm] }]), R(200, [END])]);
+    await writeFile(join(e.dir, 'a'), 'x');
+    const usedAtAsk = [];
+    e.client.ask = async () => { usedAtAsk.push(e.fk.used); return 'y'; };
+    await e.client.run('cat @a');
+    assert.deepEqual(usedAtAsk, [2]);
+  });
+  test('the resolve loop stops after 20 rounds', async (t) => {
+    const c = R(428, [{ missing: [{ kind: 'confirm', prompt: 'p', token: 't' }] }]);
+    const e = await env(t, Array.from({ length: 25 }, () => c), {}, { ask: async () => 'y' });
+    const r = await e.client.run('users');
+    assert.equal(r.failed, true);
+    assert.equal(e.fk.used, 20);
+    assert.match(e.err.join('\n'), /too many resolve rounds/);
+  });
+  test('a symlink into a sibling directory sharing the cwd name as prefix is refused', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'file', name: './d/out', download: '<download-url>' }, END])]);
+    const proj = join(e.dir, 'proj'), evil = join(e.dir, 'proj-evil');
+    await mkdir(proj); await mkdir(evil);
+    await symlink(evil, join(proj, 'd'));
+    e.client.cwd = proj;
+    await e.client.run('users > @./d/out');
+    assert.match(e.err.join('\n'), /refused to write/);
+    assert.deepEqual(await readdir(evil), []);
+  });
+  test('a second file event for the same name is refused even when overwrite is confirmed', async (t) => {
+    const f = { type: 'file', name: './o', download: '<download-url>' };
+    const e = await env(t, [R(200, [f, { ...f, download: '<download-url:2>' }, END])], { downloadBody: 'new' });
+    await writeFile(join(e.dir, 'o'), 'old');
+    e.client.ask = async () => 'y';
+    const r = await e.client.run('users > @./o');
+    assert.equal(r.refused, 1);
+    assert.equal(e.fk.gets.length, 1);
+  });
+  test('staging URLs to loopback, link-local or private hosts are refused unless same origin as the endpoint', async (t) => {
+    for (const url of ['http://169.254.169.254/x', 'http://10.0.0.1/x', 'http://127.0.0.1:1/x', 'http://localhost/x', 'http://[::1]/x', 'http://192.168.1.1/x', 'http://172.16.0.1/x', 'http://2130706433/x', 'http://[::ffff:127.0.0.1]/x']) {
+      const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: url }] }]), R(200, [{ type: 'file', name: './o', download: url }, END])]);
+      await writeFile(join(e.dir, 'a'), 'x');
+      await e.client.run('cat @a');
+      assert.match(e.err.join('\n'), /refused host|not allowed/, url);
+      assert.equal(e.fk.used, 1, url);
+      const e2 = await env(t, [R(200, [{ type: 'file', name: './o', download: url }, END])]);
+      await e2.client.run('users > @./o');
+      assert.match(e2.err.join('\n'), /refused to write.*not allowed/, url);
+    }
+  });
+  test('--help prints usage and exits 0', async (t) => {
+    const lines = []; const log = console.log; console.log = (s) => lines.push(s);
+    try { assert.equal(await main(['--help'], {}), 0); } finally { console.log = log; }
+    assert.match(lines.join('\n'), /usage/);
   });
 });
 

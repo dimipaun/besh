@@ -27,36 +27,87 @@ export function redact(s) {
   try { return `${new URL(s).origin}/...`; } catch { return '<url>'; }
 }
 
+// Mirror of the server lexer (core/.../lang/lex/Lexer.java): the same word breaks, quoting and nesting rules.
+// Anything the mirror is unsure of (a lex error, an unterminated quote) means: nothing is typed.
+const isBreak = (c) => c === ' ' || c === '\t' || c === '\r' || c === '\n' || c === '|' || c === ';' || c === '&' || c === '<' || c === '>'
+  || c < ' ' || c === '\x7f';
+const isControl = (c) => (c < ' ' && c !== '\t' && c !== '\r' && c !== '\n') || c === '\x7f';
+const isWordEnd = (c) => isBreak(c) || c === "'" || c === '"' || c === '$';
+
+/** Index after the group opened at `from` (one of ( { [ "), or -1 on a lex error. */
+function group(s, from) {
+  const open = [s[from]];
+  let k = from + 1;
+  while (open.length) {
+    if (k >= s.length) return -1;
+    const c = s[k], q = open[open.length - 1] === '"';
+    if (q && c === '\\') k += 2;
+    else if (q && c === '"') { open.pop(); k++; }
+    else if (!q && c === "'") { const e = s.indexOf("'", k + 1); if (e < 0) return -1; k = e + 1; }
+    else if (!q && c === '"') open.push(s[k++]);
+    else if ((c === '(' || c === '{' || c === '[') ? !q : q && c === '$' && (s[k + 1] === '(' || s[k + 1] === '{')) {
+      if (c === '$') k++;
+      open.push(s[k++]);
+    } else if (!q && (c === ')' || c === '}' || c === ']')) {
+      const o = open.pop();
+      if (c !== (o === '(' ? ')' : o === '{' ? '}' : ']')) return -1;
+      k++;
+    } else k++;
+  }
+  return k;
+}
+
 /**
- * The `@` words the user typed literally, outside quotes: inputs, and `> @path` targets.
- * Conservative: a word holding any quote, backslash, `$`, backtick or brace is not literal.
- * A comment starts at a `#` at a word start.
+ * The `@` words the user typed literally: inputs, and `> @path` targets. A path counts only when it starts a
+ * token (not mid-word), and holds no quote, backslash, `$`, backtick, brace or parenthesis.
  */
-export function typedPaths(script) {
+export function typedPaths(s) {
   const inputs = new Set(), targets = new Set();
+  const none = { inputs: new Set(), targets: new Set() };
   let prev = null, i = 0;
-  while (i < script.length) {
-    const c = script[i];
-    if (c === '\n' || c === ';' || c === '|' || c === '&') { prev = { op: c }; i++; continue; }
-    if (c === '>') { const dbl = script[i + 1] === '>'; i += dbl ? 2 : 1; prev = { op: dbl ? '>>' : '>' }; continue; }
-    if (c === '<') { prev = { op: '<' }; i++; continue; }
-    if (/\s/.test(c)) { i++; continue; }
-    if (c === '#') { while (i < script.length && script[i] !== '\n') i++; continue; }
-    let word = '', plain = true;
-    while (i < script.length && !/[\s|;&<>]/.test(script[i])) {
-      const d = script[i];
-      if (/['"\\$`{}()]/.test(d)) plain = false;
-      if (d === "'" || d === '"') { // skip a quoted run so its spaces stay inside the word
-        const j = script.indexOf(d, i + 1);
-        if (j < 0) { i = script.length; break; }
-        word += script.slice(i, j + 1); i = j + 1; continue;
+  const op = (o, n) => { prev = o; i += n; };
+  while (i < s.length) {
+    const c = s[i];
+    let e = -1; // end of a token the switch below skips
+    if (c === '\\' && s[i + 1] === '\n') { i += 2; continue; }
+    if (c === '\\' && s[i + 1] === '\r' && s[i + 2] === '\n') { i += 3; continue; }
+    if (isControl(c)) return none;
+    if (c === ' ' || c === '\t' || c === '\r') { i++; continue; }
+    if (c === '\n') { op('\n', 1); continue; }
+    if (c === '#' && (i === 0 || isBreak(s[i - 1]))) { while (i < s.length && s[i] !== '\n') i++; continue; }
+    if (c === '|' || c === ';' || c === '<') { op(c === '|' && s[i + 1] === '|' ? '||' : c, c === '|' && s[i + 1] === '|' ? 2 : 1); continue; }
+    if (c === '>') { op(s[i + 1] === '>' ? '>>' : '>', s[i + 1] === '>' ? 2 : 1); continue; }
+    if (c === '&') { if (s[i + 1] !== '&') return none; op('&&', 2); continue; }
+    if (c === "'") { e = s.indexOf("'", i + 1); if (e < 0) return none; e++; }
+    else if (c === '"' || c === '[') e = group(s, i);
+    else if (c === '$') {
+      const n = s[i + 1] ?? '';
+      if (n === '(' || n === '{') e = group(s, i + 1);
+      else if (n === '?') e = i + 2;
+      else if (/^[\p{L}_]$/u.test(n)) {
+        e = i + 1;
+        for (;;) {
+          while (e < s.length && /^[\p{L}\p{Nd}_]$/u.test(s[e])) e++;
+          if (!(s[e] === '.' && e + 1 < s.length && /^[\p{L}_]$/u.test(s[e + 1]))) break;
+          e++;
+        }
+      } else e = i + 1;
+    } else if (c === '{') {
+      let j = i + 1;
+      while (j < s.length && ' \t\n\r'.includes(s[j])) j++;
+      e = s[j] === '"' || s[j] === "'" ? group(s, i) : i + 1;
+    } else if (c === '}') e = i + 1;
+    else if (c === '@') {
+      e = i + 1;
+      while (e < s.length && !isBreak(s[e])) e++;
+      const word = s.slice(i, e);
+      if (word.length > 1 && !/['"\\$`{}()]/.test(word) && (i === 0 || isBreak(s[i - 1])) && prev !== '>>') {
+        (prev === '>' ? targets : inputs).add(word.slice(1)); // `>>` target: neither (ambiguous)
       }
-      word += d; i++;
-    }
-    if (plain && word.length > 1 && word[0] === '@') {
-      if (prev?.op !== '>>') (prev?.op === '>' ? targets : inputs).add(word.slice(1)); // `>>` target: neither (ambiguous)
-    }
-    prev = { word };
+    } else if (s.startsWith('...', i)) e = i + 3;
+    else { e = i + 1; while (e < s.length && !isWordEnd(s[e])) e++; }
+    if (e < 0) return none;
+    i = e; prev = 'word';
   }
   return { inputs, targets };
 }
@@ -140,8 +191,8 @@ export class Client {
       }
       if (res.status === 400 && body.where === 'header') {
         const m = /^(?:invalid|duplicate) Var(?: name)?: (\S+)/.exec(String(body.error));
-        if (typeof body.file === 'string' && handles.delete(body.file)) continue;
-        if (m && m[1] in vars) { delete vars[m[1]]; continue; }
+        if (typeof body.file === 'string' && handles.get(body.file) !== '/dev/null' && handles.delete(body.file)) continue;
+        if (m && Object.hasOwn(vars, m[1])) { delete vars[m[1]]; continue; }
       }
       const pos = body.line ? ` (${body.where ?? 'script'} ${body.line}:${body.column})` : '';
       const ra = res.headers.get('retry-after');
@@ -178,14 +229,35 @@ export class Client {
     return { confirm: String(confirms[0].token) };
   }
 
+  /** Staging URLs must be http(s) and, unless same-origin as the endpoint, not loopback, link-local or private. */
+  #stage(url) {
+    const u = safeUrl(url);
+    if (u.origin === new URL(this.endpoint).origin) return;
+    const h = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    let v4 = /^\d+\.\d+\.\d+\.\d+$/.test(h) ? h : null; // WHATWG URL already normalises 2130706433, 0x7f.1 ...
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h); // ::ffff:127.0.0.1 is normalised to hex pairs
+    if (mapped) { const a = parseInt(mapped[1], 16), b = parseInt(mapped[2], 16); v4 = `${a >> 8}.${a & 255}.${b >> 8}.${b & 255}`; }
+    const [a, b] = (v4 ?? '').split('.').map(Number);
+    const bad = h === 'localhost' || h.endsWith('.localhost') || h === '::' || h === '::1' || /^f[cd]/.test(h) && h.includes(':') || /^fe[89ab]/.test(h) && h.includes(':')
+      || (v4 && (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128)));
+    if (bad) throw new Error(`host ${h} is not allowed for a staging URL`);
+  }
+
   async #upload(name, url, signal) {
-    safeUrl(url);
+    this.#stage(url);
     const path = await safePath(this.cwd, name);
-    const fh = await open(path, C.O_RDONLY | C.O_NOFOLLOW);
+    const fh = await open(path, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK); // NONBLOCK: a FIFO must not hang the open
     let bytes;
     try {
-      if ((await fh.stat()).size > this.maxBytes) throw new Error('file exceeds the size cap');
-      bytes = await fh.readFile();
+      if (!(await fh.stat()).isFile()) throw new Error('not a regular file');
+      const parts = []; let n = 0; // read at most cap+1 bytes: a growing file cannot exceed the cap
+      for (;;) {
+        const { bytesRead, buffer } = await fh.read(Buffer.allocUnsafe(65536), 0, 65536, null);
+        if (!bytesRead) break;
+        if ((n += bytesRead) > this.maxBytes) throw new Error('file exceeds the size cap');
+        parts.push(buffer.subarray(0, bytesRead));
+      }
+      bytes = Buffer.concat(parts);
     } finally { await fh.close(); }
     // No credentials, no redirects: the URL is a bearer capability.
     const r = await fetch(url, { method: 'PUT', body: bytes, redirect: 'error', credentials: 'omit', signal });
@@ -195,7 +267,7 @@ export class Client {
   }
 
   async #download(name, url, signal) {
-    safeUrl(url);
+    this.#stage(url);
     const target = await safePath(this.cwd, name);
     const existing = await lstat(target).catch(() => null);
     if (existing && (existing.isSymbolicLink() || !existing.isFile())) throw new Error('target is a symlink or not a regular file');
@@ -225,7 +297,7 @@ export class Client {
       if (depthOf(line) > this.maxDepth) throw new Error('JSON nested too deeply');
       const ev = JSON.parse(line);
       if (!ev || typeof ev !== 'object' || Array.isArray(ev) || typeof ev.type !== 'string') throw new Error('not an event');
-      events.push(ev);
+      this.trace && events.push(ev);
       if (ev.type === 'out') this.out(ev.record && typeof ev.record === 'object' && typeof ev.record.line === 'string' && Object.keys(ev.record).length === 1
         ? clean(ev.record.line) : clean(JSON.stringify(ev.record)));
       else if (ev.type === 'err') this.err(clean(ev.message));
@@ -270,13 +342,15 @@ export class Client {
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const o = { endpoint: env.BESH_URL, render: true, set: undefined, maxBytes: undefined };
+  const usage = 'usage: besh.mjs [--raw] [--set flags] [--max-bytes N] <endpoint-url>';
+  if (argv.includes('--help') || argv.includes('-h')) { console.log(usage); return 0; }
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--raw') o.render = false;
     else if (argv[i] === '--set') o.set = argv[++i];
     else if (argv[i] === '--max-bytes') o.maxBytes = Number(argv[++i]);
     else o.endpoint = argv[i];
   }
-  if (!o.endpoint) { console.error('usage: besh.mjs [--raw] [--set flags] [--max-bytes N] <endpoint-url>'); return 2; }
+  if (!o.endpoint) { console.error(usage); return 2; }
   const rl = createInterface({ input: process.stdin });
   const lines = rl[Symbol.asyncIterator]();
   const ask = async (p) => { process.stderr.write(p); const r = await lines.next(); return r.done ? '' : r.value; };
