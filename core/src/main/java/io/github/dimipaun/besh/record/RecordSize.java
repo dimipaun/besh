@@ -6,7 +6,6 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.ToLongFunction;
 
 /**
@@ -17,8 +16,8 @@ public final class RecordSize {
     /** Physical overhead charged per record, map or list (a text record is ~250 bytes in memory), and floor per element or String. */
     public static final int CONTAINER = 64;
     public static final int ELEMENT = 16;
-    /** Test hook: how many nodes were walked. */
-    public static final AtomicLong WALKS = new AtomicLong();
+    /** Test-only: told of each node walked. Null (a plain read, no shared write) in production. */
+    public static java.util.function.LongConsumer walkHook;
 
     private RecordSize() {
     }
@@ -58,7 +57,10 @@ public final class RecordSize {
     }
 
     private static void walk(Object v, long[] n, long cap, int depth, int maxDepth, ToLongFunction<Object> special) {
-        WALKS.incrementAndGet();
+        java.util.function.LongConsumer hook = walkHook;
+        if (hook != null) {
+            hook.accept(1);
+        }
         if (n[0] > cap) {
             return;
         }

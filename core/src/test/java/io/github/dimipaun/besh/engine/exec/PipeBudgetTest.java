@@ -361,6 +361,72 @@ class PipeBudgetTest {
         assertThat(m.negative()).isFalse();
     }
 
+    @Test
+    void syncBufferDoesNotKeepAConsumedRowReachable() {
+        Meter m = new Meter(1_000_000);
+        List<java.lang.ref.WeakReference<Record>> made = new ArrayList<>();
+        ShellCommand producer = (in, out, c) -> {
+            for (int i = 0; i < 5; i++) {
+                Record r = Record.text("row" + i);
+                made.add(new java.lang.ref.WeakReference<>(r));
+                out.emit(r);
+            }
+            return 0;
+        };
+        boolean[] firstReachable = {true};
+        ShellCommand consumer = (in, out, c) -> {
+            in.read();
+            in.read(); // the buffer is still alive (the stage has not ended); the first row is long consumed
+            for (int i = 0; i < 5; i++) System.gc();
+            firstReachable[0] = made.get(0).get() != null;
+            return 0;
+        };
+        new SyncExecutor().execute(List.of(st(producer, m), st(consumer, m)), new Sink(), false);
+        assertThat(firstReachable[0]).as("the first row was released and dropped by the buffer").isFalse();
+    }
+
+    @Test
+    void thePerPipeByteCapLeavesTheConsumerRoomToCharge() throws Exception {
+        long v = 100 * COST;
+        Limits lim = DefaultLimits.builder().maxExecutionTime(Duration.ofSeconds(30)).maxVariableBytes(v).build();
+        Meter m = new Meter(v);
+        boolean[] consumerCharged = {false};
+        ShellCommand consumer = (in, out, c) -> {
+            try {
+                Thread.sleep(500); // the producer has long saturated the pipe
+            } catch (InterruptedException e) {
+                return 124;
+            }
+            long used = m.used();
+            consumerCharged[0] = c.charge(v / 4);
+            assertThat(used).as("queued bytes stop at half the budget (one pipe) plus one row").isLessThanOrEqualTo(v / 2 + COST);
+            c.release(v / 4);
+            return 0;
+        };
+        new VirtualThreadExecutor(t -> t, 100_000).execute(List.of(
+                new Stage(endlessRows(), Fakes.ctx(lim, cancelled, m)), new Stage(consumer, Fakes.ctx(lim, cancelled, m))),
+                new Sink(), false);
+        assertThat(consumerCharged[0]).as("the consumer could still charge for itself").isTrue();
+    }
+
+    @Test
+    void theContextTheStagesSeeForwardsChargeAndReleaseToTheHost() {
+        Meter m = new Meter(1000);
+        long[] seen = new long[3];
+        boolean[] ok = new boolean[2];
+        ShellCommand cmd = (in, out, c) -> {
+            ok[0] = c.charge(10);
+            seen[0] = m.used();
+            c.release(4);
+            seen[1] = m.used();
+            ok[1] = c.charge(5000); // refused by the host's budget, not swallowed
+            return 0;
+        };
+        new SyncExecutor().execute(List.of(st(cmd, m)), new Sink(), false);
+        assertThat(ok).containsExactly(true, false);
+        assertThat(seen).startsWith(10, 6);
+    }
+
     /** A one-shot gate usable from virtual threads. */
     private static final class CountDownLatchBox {
         private final java.util.concurrent.CountDownLatch l = new java.util.concurrent.CountDownLatch(1);

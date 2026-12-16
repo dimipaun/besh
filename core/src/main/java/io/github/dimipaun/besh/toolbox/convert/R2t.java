@@ -66,7 +66,11 @@ public class R2t implements ShellCommand {
                     if (!out.print(line)) return 0;
                 }
             }
-            if (json) out.print(JSON.writeValueAsString(all));
+            if (json) {
+                if (!ctx.charge(held)) throw new SizeBudgetExceeded(); // the text built below is about as big as the rows it renders
+                held *= 2;
+                out.print(JSON.writeValueAsString(all));
+            }
             return 0;
             } finally {
                 ctx.release(held);

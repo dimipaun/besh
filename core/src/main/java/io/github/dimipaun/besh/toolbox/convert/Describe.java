@@ -16,7 +16,7 @@ public class Describe implements ShellCommand {
     public int run(Input in, Output out, Context ctx) {
         Map<Set<String>, Map<String, TreeSet<String>>> types = new LinkedHashMap<>();
         Map<Set<String>, Integer> counts = new HashMap<>();
-        long held = 0;
+        long[] held = {0};
         try {
         for (Record r; (r = in.read()) != null;) {
             Set<String> key = Set.copyOf(r.fields().keySet()); // by name set: field order does not split groups
@@ -28,10 +28,21 @@ public class Describe implements ShellCommand {
                 }
                 long cost = RecordSize.cost(key, ctx.limits()) * 2; // the key set and the names in its type map
                 if (!ctx.charge(cost)) throw new SizeBudgetExceeded();
-                held += cost;
+                held[0] += cost;
                 types.put(key, t = new LinkedHashMap<>());
             }
-            for (var e : r.fields().entrySet()) t.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).add(type(e.getValue()));
+            for (var e : r.fields().entrySet()) {
+                TreeSet<String> ts = t.get(e.getKey());
+                if (ts == null) { // the TreeSet itself, then each entry: ~64 bytes of node beyond the (shared) type name
+                    keep(ctx, RecordSize.CONTAINER, held);
+                    t.put(e.getKey(), ts = new TreeSet<>());
+                }
+                String type = type(e.getValue());
+                if (!ts.contains(type)) {
+                    keep(ctx, RecordSize.CONTAINER + RecordSize.ELEMENT, held);
+                    ts.add(type);
+                }
+            }
             counts.merge(key, 1, Integer::sum);
         }
         for (var e : types.entrySet()) {
@@ -41,8 +52,13 @@ public class Describe implements ShellCommand {
         }
         return 0;
         } finally {
-            ctx.release(held);
+            ctx.release(held[0]);
         }
+    }
+
+    private static void keep(Context ctx, long cost, long[] held) {
+        if (!ctx.charge(cost)) throw new SizeBudgetExceeded();
+        held[0] += cost;
     }
 
     private static String type(Object v) {

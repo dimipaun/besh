@@ -2,7 +2,15 @@ package io.github.dimipaun.besh.engine.interp;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.dimipaun.besh.api.Accepts;
 import io.github.dimipaun.besh.api.Context;
+import io.github.dimipaun.besh.api.Emits;
+import io.github.dimipaun.besh.api.Input;
+import io.github.dimipaun.besh.api.InputKind;
+import io.github.dimipaun.besh.api.Output;
+import io.github.dimipaun.besh.api.OutputKind;
+import io.github.dimipaun.besh.api.ShellCommand;
+import picocli.CommandLine.Command;
 import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.engine.exec.VirtualThreadExecutor;
 import io.github.dimipaun.besh.engine.registry.DefaultCommandRegistry;
@@ -38,6 +46,44 @@ import org.junit.jupiter.api.Timeout.ThreadMode;
 @Timeout(value = 60, threadMode = ThreadMode.SEPARATE_THREAD)
 class KeptRowsPocTest {
     static final long VAR = 64 * 1024;
+    static final String FIXED = "command failed: size limit exceeded (memory budget)";
+    static final String TOO_BIG = "input line exceeds the size limit";
+
+    /** Holds nearly the whole budget, then drains its input: the source is the stage that gets refused. */
+    @Command(name = "hog")
+    @Accepts(InputKind.ANY) @Emits(OutputKind.ANY)
+    public static final class Hog implements ShellCommand {
+        public int run(Input in, Output out, Context ctx) {
+            while (ctx.charge(16)) { /* take whatever is free */ }
+            for (Record r; (r = in.read()) != null;) { // each row read frees some budget: take it back at once
+                while (ctx.charge(16)) { /* again */ }
+            }
+            return 0;
+        }
+    }
+
+    /** Reads one record, then fails the way sort does when refused: the stage after the source fails first. */
+    @Command(name = "kaboom")
+    @Accepts(InputKind.ANY) @Emits(OutputKind.ANY)
+    public static final class Kaboom implements ShellCommand {
+        public int run(Input in, Output out, Context ctx) {
+            in.read();
+            throw new io.github.dimipaun.besh.util.SizeBudgetExceeded();
+        }
+    }
+
+    /** Holds nearly the whole budget and emits a record the pipe behind it cannot be charged for. */
+    @Command(name = "fat")
+    @Accepts(InputKind.ANY) @Emits(OutputKind.ANY)
+    public static final class Fat implements ShellCommand {
+        public int run(Input in, Output out, Context ctx) {
+            in.read();
+            while (ctx.charge(100)) { /* take whatever is left */ }
+            out.emit(Record.of("p", "x".repeat(5000)));
+            while (in.read() != null) { /* drain */ }
+            return 0;
+        }
+    }
 
     final Kit k = new Kit();
     Budget budget;
@@ -48,7 +94,7 @@ class KeptRowsPocTest {
                 Duration.ofMinutes(5), java.time.Clock.systemUTC());
         DefaultCommandRegistry reg = new DefaultCommandRegistry();
         for (var c : List.of(Select.class, Sort.class, Tail.class, Count.class, Group.class, Uniq.class, Head.class,
-                Each.class, Echo.class)) {
+                Each.class, Echo.class, Hog.class, Kaboom.class, Fat.class)) {
             reg.register(c);
         }
         Interpreter in = new Interpreter(reg, new VirtualThreadExecutor(), k.stager, k.authorizer, k.auditor, k.limits);
@@ -70,8 +116,13 @@ class KeptRowsPocTest {
     }
 
     private void endedWithSizeError(Interpreter.Result r) {
+        endedWithSizeError(r, 1);
+    }
+
+    /** One fixed error line per refused pipeline, nothing else. */
+    private void endedWithSizeError(Interpreter.Result r, int pipelines) {
         assertThat(r.status()).as("status").isEqualTo(1);
-        assertThat(k.errs).as("the fixed size error").anyMatch(e -> e.contains("size limit"));
+        assertThat(k.errs).as("one fixed error line per refused pipeline").hasSize(pipelines).containsOnly(FIXED);
         assertThat(budget.peak()).as("peak within the limit").isLessThanOrEqualTo(VAR);
         assertThat(budget.used()).as("back to baseline").isZero();
         assertThat(budget.corrupted).as("accounting never underflowed").isFalse();
@@ -98,7 +149,7 @@ class KeptRowsPocTest {
 
     @Test
     void eachBlocksRunningTheSortPoCEndWithTheSizeError() throws Exception {
-        endedWithSizeError(run("echo a b c d e f | each { select a < @f | sort | count }", bigRows(300), VAR));
+        endedWithSizeError(run("echo a b c d e f | each { select a < @f | sort | count }", bigRows(300), VAR), 6);
     }
 
     @Test
@@ -122,7 +173,7 @@ class KeptRowsPocTest {
                     String h = kk.upload(file);
                     var r = in.run(new ScriptParser(kk.limits).parse(n % 2 == 0 ? "select a < @f | sort | count" : "select a < @f | tail -n 10000 | count"),
                             new Interpreter.Request("alice", Map.of(), Map.of("f", h), Set.of(), Instant.now().plus(Duration.ofMinutes(1)), () -> false), kk.out);
-                    boolean ok = r.status() == 1 && kk.errs.stream().anyMatch(e -> e.contains("size limit"))
+                    boolean ok = r.status() == 1 && kk.errs.equals(List.of(FIXED))
                             && b.get().peak() <= VAR && b.get().used() == 0 && !b.get().corrupted;
                     return ok ? "ok" : "session " + n + " status=" + r.status() + " errs=" + kk.errs + " peak=" + b.get().peak() + " used=" + b.get().used();
                 }));
@@ -226,5 +277,56 @@ class KeptRowsPocTest {
         assertThat(io.github.dimipaun.besh.record.RecordSize.cost(r, limits))
                 .isEqualTo(Expander.size(r, limits.maxVariableBytes(), (int) depth) + Expander.ELEMENT);
         assertThat(io.github.dimipaun.besh.record.RecordSize.cost(Record.text("abc"), limits)).isEqualTo(99);
+    }
+
+    private static final String SMALL = "{\"a\":1}\n".repeat(50);
+
+    private void fallbackRuns(String pipeline, String file) throws Exception {
+        k.errs.clear();
+        k.lines.clear();
+        var r = run(pipeline + " || echo fallback; echo after", file, VAR);
+        assertThat(k.errs).as(pipeline + ": one fixed error").containsExactly(FIXED);
+        assertThat(k.lines).as(pipeline + ": the script went on").containsExactly("fallback", "after");
+        assertThat(r.status()).isZero();
+        assertThat(budget.used()).isZero();
+        assertThat(budget.corrupted).isFalse();
+    }
+
+    @Test
+    void sortFailsFirstTheFallbackAndTheNextStatementRun() throws Exception {
+        fallbackRuns("select a < @f | sort | count", bigRows(300));
+    }
+
+    @Test
+    void sourceFailsFirstTheFallbackAndTheNextStatementRun() throws Exception {
+        for (int i = 0; i < 20; i++) {
+            fallbackRuns("select a < @f | hog | count", bigRows(300));
+        }
+    }
+
+    @Test
+    void theStageAfterTheSourceFailsFirstTheFallbackAndTheNextStatementRun() throws Exception {
+        fallbackRuns("select a < @f | kaboom | count", SMALL);
+    }
+
+    @Test
+    void thePipeFailsFirstTheFallbackAndTheNextStatementRun() throws Exception {
+        fallbackRuns("select a < @f | fat | count", SMALL);
+    }
+
+    @Test
+    void theSamePoCGivesTheSameObservableOutputTwoHundredTimes() throws Exception {
+        for (int i = 0; i < 200; i++) {
+            fallbackRuns("select a < @f | sort | count", bigRows(300));
+        }
+    }
+
+    @Test
+    void aSingleLineOverTheMaximumStillEndsTheScriptWithTooBig() throws Exception {
+        String line = "{\"a\":\"" + "y".repeat((int) VAR) + "\"}\n";
+        var r = run("select a < @f | count; echo after", line, VAR);
+        assertThat(r.status()).isEqualTo(1);
+        assertThat(k.errs).hasSize(1).allMatch(e -> e.endsWith(": " + TOO_BIG));
+        assertThat(k.lines).as("the script ended").isEmpty();
     }
 }

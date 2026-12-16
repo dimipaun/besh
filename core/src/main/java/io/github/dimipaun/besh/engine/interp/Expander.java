@@ -26,9 +26,6 @@ final class Expander {
     private static final Object MISSING = new Object();
     private static final Pattern BRACED = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
 
-    /** Test hook: how many sizes were computed by walking (a cached size does not count). */
-    static final java.util.concurrent.atomic.AtomicLong WALKS = RecordSize.WALKS;
-
     /** Physical overhead charged per record, map or list (a text record is ~250 bytes in memory), and floor per element or String. */
     static final int CONTAINER = RecordSize.CONTAINER;
     static final int ELEMENT = RecordSize.ELEMENT;

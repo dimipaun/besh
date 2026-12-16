@@ -147,4 +147,74 @@ class KeptRowsBudgetTest {
                     default -> throw new UnsupportedOperationException(mm.getName());
                 });
     }
+
+    /** Feeds fresh rows, collects only weak references to what is emitted, and says (at the third emit) which of the first two are still reachable. */
+    private static boolean[] firstTwoStillReachableAtThirdEmit(ShellCommand cmd, String... args) {
+        new picocli.CommandLine(cmd).parseArgs(args);
+        Meter m = new Meter(10_000_000);
+        int[] next = {0};
+        List<java.lang.ref.WeakReference<Record>> seen = new ArrayList<>();
+        boolean[] reachable = new boolean[2];
+        cmd.run(new io.github.dimipaun.besh.api.Input() {
+            public Record read() { return next[0] < 20 ? r("n", next[0]++, "pad", BIG) : null; }
+            public String readLine() { return null; }
+        }, new io.github.dimipaun.besh.api.Output() {
+            public boolean emit(Record r) {
+                seen.add(new java.lang.ref.WeakReference<>(r));
+                if (seen.size() == 3) {
+                    for (int i = 0; i < 5; i++) System.gc();
+                    reachable[0] = seen.get(0).get() != null;
+                    reachable[1] = seen.get(1).get() != null;
+                }
+                return true;
+            }
+            public boolean print(String l) { return emit(Record.text(l)); }
+            public void err(String s) { }
+        }, ctxOf(m));
+        return reachable;
+    }
+
+    @Test
+    void sortDoesNotKeepAnEmittedRowReachable() {
+        assertThat(firstTwoStillReachableAtThirdEmit(new Sort(), "n")).containsExactly(false, false);
+    }
+
+    @Test
+    void tailDoesNotKeepAnEmittedRowReachable() {
+        assertThat(firstTwoStillReachableAtThirdEmit(new Tail(), "-n", "20")).containsExactly(false, false);
+    }
+
+    @Test
+    void groupChargesEachKeyExactlyItsSizePlusOneContainer() {
+        Meter m = new Meter(1_000_000);
+        run(new Group(), List.of(r("k", "abc"), r("k", "abc"), r("k", "de")), 1000, Integer.MAX_VALUE, Integer.MAX_VALUE, m, "k");
+        // "abc": 16 + 3 for the string, +16 element floor in cost(), +64 container for the counter; "de" is 2 bytes less
+        assertThat(m.peak()).isEqualTo((16 + 3 + 16 + 64) + (16 + 2 + 16 + 64));
+        assertThat(m.used()).isZero();
+    }
+
+    @Test
+    void describeChargesItsPerFieldTreeSets() {
+        Meter m = new Meter(1_000_000);
+        io.github.dimipaun.besh.spi.Limits lim = ctxOf(m).limits();
+        run(new Describe(), List.of(r("a", 1, "b", "x"), r("a", "s", "b", "y")), 1000, Integer.MAX_VALUE, Integer.MAX_VALUE, m);
+        long keySets = 2 * io.github.dimipaun.besh.record.RecordSize.cost(java.util.Set.of("a", "b"), lim);
+        long sets = 2 * 64;                  // one TreeSet per field
+        long entries = 3 * (64 + 16);        // a: number, string; b: string
+        assertThat(m.peak()).isEqualTo(keySets + sets + entries);
+        assertThat(m.used()).isZero();
+    }
+
+    @Test
+    void r2tJsonChargesTheFinalStringBeforeBuildingIt() {
+        Meter m = new Meter(1_000_000);
+        List<Record> rows = Keeper.R2T_JSON.rows(5);
+        long rowsCost = rows.stream().mapToLong(x -> io.github.dimipaun.besh.record.RecordSize.cost(x, ctxOf(m).limits())).sum();
+        run(new R2t(), rows, 1000, Integer.MAX_VALUE, Integer.MAX_VALUE, m, "--json");
+        assertThat(m.peak()).as("the rows plus the text built from them").isEqualTo(2 * rowsCost);
+        Meter tight = new Meter(rowsCost + rowsCost / 2);
+        assertThatThrownBy(() -> run(new R2t(), rows, 1000, Integer.MAX_VALUE, Integer.MAX_VALUE, tight, "--json"))
+                .isInstanceOf(SizeBudgetExceeded.class);
+        assertThat(tight.used()).isZero();
+    }
 }

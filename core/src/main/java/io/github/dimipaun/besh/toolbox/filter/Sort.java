@@ -27,8 +27,10 @@ public final class Sort implements ShellCommand {
             }
             Comparator<Rows.Kept> c = Comparator.comparing(k -> Rows.key(k.row(), field), Rows.ORDER);
             rows.sort(reverse ? c.reversed() : c);
-            for (Rows.Kept k : rows) {
+            for (int i = 0; i < rows.size(); i++) {
                 if (Rows.cancelled(ctx)) return Rows.CANCELLED;
+                Rows.Kept k = rows.get(i);
+                rows.set(i, null); // the budget gets the row back, so the list must not keep it alive either
                 ctx.release(k.cost());
                 held -= k.cost();
                 if (!out.emit(k.row())) break;

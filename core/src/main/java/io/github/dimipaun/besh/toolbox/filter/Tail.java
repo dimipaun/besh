@@ -31,7 +31,7 @@ public final class Tail implements ShellCommand {
                     held -= old;
                 }
             }
-            for (Rows.Kept k : last) {
+            for (Rows.Kept k; (k = last.pollFirst()) != null;) { // polled: the deque must not keep an emitted row alive
                 if (Rows.cancelled(ctx)) return Rows.CANCELLED;
                 ctx.release(k.cost());
                 held -= k.cost();

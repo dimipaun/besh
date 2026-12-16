@@ -182,11 +182,16 @@ class RoundThreeTest {
         Arrays.fill(items, lit("v"));
         Word[] feed = new Word[2000];
         Arrays.fill(feed, lit("z"));
-        long before = Expander.WALKS.get();
-        var r = k.run(set("big", word(new ListLiteral(List.of(items), pos()))),
-                pipe(cmd("echo", feed), cmd("each", block(p("true", var("big"))))));
-        assertThat(r.status()).isZero();
-        assertThat(Expander.WALKS.get() - before).as("nodes walked").isLessThan(200_000);
+        java.util.concurrent.atomic.AtomicLong walks = new java.util.concurrent.atomic.AtomicLong();
+        io.github.dimipaun.besh.record.RecordSize.walkHook = walks::addAndGet;
+        try {
+            var r = k.run(set("big", word(new ListLiteral(List.of(items), pos()))),
+                    pipe(cmd("echo", feed), cmd("each", block(p("true", var("big"))))));
+            assertThat(r.status()).isZero();
+        } finally {
+            io.github.dimipaun.besh.record.RecordSize.walkHook = null;
+        }
+        assertThat(walks.get()).as("nodes walked").isLessThan(200_000);
     }
 
     @Test

@@ -53,6 +53,14 @@ class RoundFourTest {
         assertThat(budget.corrupted).as("accounting never underflowed").isFalse();
     }
 
+    /** The shared budget refused a source that is not itself over the maximum: the pipeline failed (fixed text from the executor; the fake one says "command failed"), the statement went on. */
+    private void refusedByBudget(Interpreter.Result r) {
+        assertThat(k.errs).as("the refused pipeline reported once").filteredOn(e -> e.endsWith("command failed")).hasSize(1);
+        assertThat(budget.peak()).as("peak held bytes within the shared budget").isLessThanOrEqualTo(var);
+        assertThat(budget.used()).as("every charge was released").isZero();
+        assertThat(budget.corrupted).as("accounting never underflowed").isFalse();
+    }
+
     private static Node catf() {
         return pipe(cmd("cat", List.of(in("f", true))));
     }
@@ -210,7 +218,7 @@ class RoundFourTest {
     void aPipelineSourceStaysChargedAcrossTheStages() throws Exception {
         limits(64 * 1024);
         WordPart src = new CommandSubstitution(new Script(List.of(catf()), pos()), pos());
-        refused(runF(2, 25_000, pipe(src, cmd("cat"), cmd("true", cap())))); // 50 KB held + 50 KB
+        refusedByBudget(runF(2, 25_000, pipe(src, cmd("cat"), cmd("true", cap())))); // 50 KB held + 50 KB
     }
 
     // ---- 6: each is fatal when the loop budget runs out ----
@@ -277,13 +285,13 @@ class RoundFourTest {
     @Test
     void anOuterCaptureAndTheInnerOneShareTheBudget() throws Exception {
         limits(64 * 1024);
-        refused(runF(1, 40_000, set("x", subst(catf(), p("echo", cap())))));
+        refusedByBudget(runF(1, 40_000, set("x", subst(catf(), p("echo", cap())))));
     }
 
     @Test
     void twoCapturesOfOneStatementShareTheBudgetAcrossStages() throws Exception {
         limits(64 * 1024);
-        refused(runF(1, 40_000, pipe(cmd("echo", cap()), cmd("grep", cap()))));
+        refusedByBudget(runF(1, 40_000, pipe(cmd("echo", cap()), cmd("grep", cap()))));
         assertThat(k.ran).noneMatch(r -> r.startsWith("grep"));
     }
 

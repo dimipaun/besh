@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -415,6 +416,11 @@ final class Run {
                     lines.release(); // whatever the current line still holds, however the loop ended
                 }
                 return 0;
+            } catch (SizeBudgetExceeded e) {
+                if (ctx.isCancelled() || Thread.currentThread().isInterrupted()) {
+                    return 1; // another stage failed first and said so: stop quietly
+                }
+                throw e; // the budget refused: this pipeline fails with the fixed text, the script goes on
             } catch (UploadLines.TooBig | StreamConstraintsException e) {
                 s.dead = true; // a limit, like the others, is fatal: the run ends with status 1
                 o.err(pos + ": " + UploadLines.TOO_BIG);

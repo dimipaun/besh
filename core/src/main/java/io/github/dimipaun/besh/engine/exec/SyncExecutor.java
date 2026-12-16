@@ -78,7 +78,9 @@ public final class SyncExecutor implements Executor {
             }
             charger.release(costs.get(next));
             held -= costs.get(next);
-            return rows.get(next++);
+            Record r = rows.get(next);
+            rows.set(next++, null); // released, so no longer held by the buffer either
+            return r;
         }
 
         void clear() {
