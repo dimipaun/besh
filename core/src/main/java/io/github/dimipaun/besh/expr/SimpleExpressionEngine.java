@@ -34,7 +34,8 @@ import java.util.function.BooleanSupplier;
  *       1-based column; also nesting deeper than {@value #MAX_DEPTH} or an expression longer than
  *       {@code Limits.maxScriptLength()}.
  *   <li>{@link ExpressionEvaluationException} from {@code Predicate.test}: deadline, cancellation, input over
- *       {@code Limits.maxRegexInputLength()}, a too-complex regex, or a bad field-valued pattern.
+ *       {@code Limits.maxRegexInputLength()}, a too-complex regex, or a bad field-valued pattern;
+ *       {@link ExpressionEvaluationException#reason()} says which.
  * </ul>
  * The deadline must be a real instant (not null); cancellation defaults to never.
  */
@@ -350,17 +351,17 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
             SafeRegex re = memo.get(p); // synchronized map: the predicate is shared across threads
             if (re == null) {
                 if (cancelled.getAsBoolean()) {
-                    throw new ExpressionEvaluationException("cancelled", null);
+                    throw new ExpressionEvaluationException(ExpressionEvaluationException.Reason.CANCELLED, "cancelled", null);
                 }
                 if (!Instant.now().isBefore(deadline)) {
-                    throw new ExpressionEvaluationException("deadline exceeded", null);
+                    throw new ExpressionEvaluationException(ExpressionEvaluationException.Reason.DEADLINE, "deadline exceeded", null);
                 }
                 re = regexCompiler.apply(p);
                 memo.put(p, re);
             }
             return matches(input, re);
         } catch (RegexSyntaxException e) {
-            throw new ExpressionEvaluationException("bad regex: " + e.getMessage(), e);
+            throw new ExpressionEvaluationException(ExpressionEvaluationException.Reason.BAD_PATTERN, "bad regex: " + e.getMessage(), e);
         }
     }
 
@@ -371,7 +372,12 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
         try {
             return RegexGuard.find(re, s, deadline, cancelled, limits.maxRegexInputLength());
         } catch (RegexBudgetExceeded e) {
-            throw new ExpressionEvaluationException(e.getMessage(), e);
+            throw new ExpressionEvaluationException(switch (e.reason()) {
+                case DEADLINE -> ExpressionEvaluationException.Reason.DEADLINE;
+                case CANCELLED -> ExpressionEvaluationException.Reason.CANCELLED;
+                case TOO_LONG -> ExpressionEvaluationException.Reason.TOO_LONG;
+                case TOO_COMPLEX -> ExpressionEvaluationException.Reason.TOO_COMPLEX;
+            }, e.getMessage(), e);
         }
     }
 }
