@@ -12,6 +12,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -31,7 +32,17 @@ import java.util.regex.Pattern;
  * must emit pings (the protocol's {@code ping} event).
  *
  * <p>Bodies are read through a bounded stream: more than {@code maxBodyBytes} is refused with 413 (at once when
- * {@code Content-Length} says so, otherwise when the handler reads past the cap) and never buffered.
+ * {@code Content-Length} says so, otherwise when the handler reads past the cap) and never buffered. The 413 is
+ * {@code application/json} {@code {"error":"request body too large"}}, as in the protocol. The early
+ * {@code Content-Length} 413 is a transport backstop: it comes before the handler's 400/403/401/429, against the
+ * protocol's precedence list. The integration must therefore keep this cap <em>above</em> the handler's own cap,
+ * so that in the normal case the handler (which reads up to its cap plus one byte) answers the 413 itself, in
+ * its place in the precedence.
+ *
+ * <p>Only the exact {@link Config#path()} is served (a query string is allowed); anything else, including
+ * sub-paths and prefixes such as {@code /besh/x} or {@code /beshfoo}, is 404. A path of {@code /} means exactly
+ * {@code /}. Every connection is closed only after its permit is released: the JDK drains up to 64 KiB of an
+ * unread request body on close, which can block until {@code maxReqTime}, and that must never hold a permit.
  *
  * <p>What this server does and does not bound, honestly. The transport bounds the number of concurrent requests
  * ({@code maxConcurrent}, excess gets 503) and the request body size. The JDK server itself bounds header
@@ -43,21 +54,29 @@ import java.util.regex.Pattern;
  * accepts connections on a single dispatcher thread and does <em>not</em> cap open connections, does not bound
  * a slow body read once the handler is running (a handler that never reads is not timed out), and applies no
  * response-time limit ({@code maxRspTime} is left off because it would cut legitimate long streams). A
- * slow-loris client can therefore hold sockets, but not unbounded handler threads: a connection costs a virtual
- * thread only once its request line and headers have arrived and a permit is free. Put a reverse proxy in front
- * for connection-level limits.
+ * slow-loris client therefore costs one virtual thread per connection (blocked reading the headers, or draining a
+ * rejected request's body) for up to {@code maxReqTime}; the only bound on those threads is the connection cap
+ * {@code jdk.httpserver.maxConnections}, which this class sets to 1024 unless already set (JVM-wide, and read
+ * once when the JDK's server classes load, so it may come too late). Permits bound concurrent <em>handlers</em>,
+ * not connections. A reverse proxy in front must enforce connection limits, header and body timeouts and
+ * per-client connection caps.
  */
 public final class JdkHttpTransport implements AutoCloseable {
 
     private static final System.Logger LOG = System.getLogger(JdkHttpTransport.class.getName());
     private static final Pattern TOKEN = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
     private static final byte[] ERROR_500 = "internal error\n".getBytes(StandardCharsets.UTF_8);
-    private static final byte[] ERROR_413 = "request body too large\n".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] ERROR_413 = "{\"error\":\"request body too large\"}".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] ERROR_404 = "not found\n".getBytes(StandardCharsets.UTF_8);
+    private static final String TEXT = "text/plain; charset=utf-8";
+    private static final Set<String> FRAMING = Set.of("content-length", "transfer-encoding", "connection",
+            "content-type");
     private static final byte[] ERROR_503 = "server busy\n".getBytes(StandardCharsets.UTF_8);
 
     static {
         System.getProperties().putIfAbsent("sun.net.httpserver.maxReqTime", "30");
         System.getProperties().putIfAbsent("sun.net.httpserver.idleInterval", "10");
+        System.getProperties().putIfAbsent("jdk.httpserver.maxConnections", "1024");
     }
 
     /**
@@ -72,6 +91,27 @@ public final class JdkHttpTransport implements AutoCloseable {
      */
     public record Config(InetAddress bindAddress, int port, String path, long maxBodyBytes, int maxConcurrent,
             int graceSeconds) {
+
+        /** Rejects what would bind the wrong thing or serve nothing; null is never "any address". */
+        public Config {
+            Objects.requireNonNull(bindAddress, "bindAddress");
+            Objects.requireNonNull(path, "path");
+            if (!path.startsWith("/")) {
+                throw new IllegalArgumentException("path must start with /");
+            }
+            if (port < 0 || port > 65535) {
+                throw new IllegalArgumentException("bad port");
+            }
+            if (maxBodyBytes < 0) {
+                throw new IllegalArgumentException("maxBodyBytes must not be negative");
+            }
+            if (maxConcurrent < 1) {
+                throw new IllegalArgumentException("maxConcurrent must be at least 1");
+            }
+            if (graceSeconds < 0) {
+                throw new IllegalArgumentException("graceSeconds must not be negative");
+            }
+        }
 
         /** Returns loopback, an ephemeral port, path {@code /}, 1 MiB bodies, 256 requests, 2 s grace. */
         public static Config defaults() {
@@ -100,6 +140,7 @@ public final class JdkHttpTransport implements AutoCloseable {
     private final Set<Thread> inFlight = ConcurrentHashMap.newKeySet();
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private HttpServer server;
+    private boolean stopped;
 
     /**
      * Creates a transport; call {@link #start}.
@@ -108,8 +149,8 @@ public final class JdkHttpTransport implements AutoCloseable {
      * @param config the settings
      */
     public JdkHttpTransport(ProtocolHandler handler, Config config) {
-        this.handler = handler;
-        this.config = config;
+        this.handler = Objects.requireNonNull(handler, "handler");
+        this.config = Objects.requireNonNull(config, "config");
         this.permits = new Semaphore(config.maxConcurrent());
     }
 
@@ -120,6 +161,9 @@ public final class JdkHttpTransport implements AutoCloseable {
      * @throws IOException when the address cannot be bound
      */
     public synchronized int start() throws IOException {
+        if (stopped) {
+            throw new IllegalStateException("stopped; create a new transport");
+        }
         if (server != null) {
             throw new IllegalStateException("already started");
         }
@@ -132,11 +176,15 @@ public final class JdkHttpTransport implements AutoCloseable {
 
     /** Returns the bound port. */
     public synchronized int port() {
+        if (server == null) {
+            throw new IllegalStateException("not running");
+        }
         return server.getAddress().getPort();
     }
 
     /** Cancels in-flight requests, waits up to the grace period for them, then releases everything. */
     public synchronized void stop() {
+        stopped = true;
         if (server == null) {
             return;
         }
@@ -158,7 +206,8 @@ public final class JdkHttpTransport implements AutoCloseable {
 
     private void serve(HttpExchange ex) throws IOException {
         if (!permits.tryAcquire()) {
-            fail(ex, 503, ERROR_503);
+            fail(ex, 503, TEXT, ERROR_503);
+            ex.close(); // no permit held here, so the body drain on close costs nobody else
             return;
         }
         Thread self = Thread.currentThread();
@@ -174,9 +223,13 @@ public final class JdkHttpTransport implements AutoCloseable {
     }
 
     private void run(HttpExchange ex) throws IOException {
+        if (!ex.getRequestURI().getRawPath().equals(config.path())) {
+            fail(ex, 404, TEXT, ERROR_404);
+            return;
+        }
         String cl = ex.getRequestHeaders().getFirst("Content-Length");
         if (cl != null && tooBig(cl)) {
-            fail(ex, 413, ERROR_413);
+            fail(ex, 413, JSON, ERROR_413);
             return;
         }
         var response = new JdkResponse(ex);
@@ -185,21 +238,21 @@ public final class JdkHttpTransport implements AutoCloseable {
                     new Bounded(ex.getRequestBody(), config.maxBodyBytes()), response);
         } catch (BodyTooLarge e) {
             if (!response.started) {
-                fail(ex, 413, ERROR_413);
+                fail(ex, 413, JSON, ERROR_413);
             }
         } catch (IOException e) {
             if (!response.started) {
-                fail(ex, 500, ERROR_500); // header validation or a failed header write; no detail to the client
+                fail(ex, 500, TEXT, ERROR_500); // header validation or a failed header write; no detail to the client
             } // else the client went away: the cancellation has been delivered through the write
         } catch (RuntimeException | Error e) {
             LOG.log(System.Logger.Level.ERROR, "handler failed: {0}", e.getClass().getName()); // no message, no request data
             if (!response.started) {
-                fail(ex, 500, ERROR_500);
+                fail(ex, 500, TEXT, ERROR_500);
             }
         } finally {
             if (response.out != null) {
                 try {
-                    response.out.close();
+                    response.out.flush(); // closing waits for the unread body; serve() closes after the release
                 } catch (IOException ignored) {
                     // the client is gone; nothing left to finish
                 }
@@ -215,12 +268,15 @@ public final class JdkHttpTransport implements AutoCloseable {
         }
     }
 
-    private static void fail(HttpExchange ex, int status, byte[] body) throws IOException {
-        ex.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+    private static final String JSON = "application/json";
+
+    /** Writes a fixed answer but does not close: closing may drain the request body, so serve() does it. */
+    private static void fail(HttpExchange ex, int status, String type, byte[] body) throws IOException {
+        ex.getResponseHeaders().set("Content-Type", type);
         ex.sendResponseHeaders(status, body.length);
-        try (OutputStream o = ex.getResponseBody()) {
-            o.write(body);
-        }
+        OutputStream o = ex.getResponseBody();
+        o.write(body);
+        o.flush();
     }
 
     private static final class BodyTooLarge extends IOException {
@@ -259,7 +315,10 @@ public final class JdkHttpTransport implements AutoCloseable {
 
         @Override
         public long skip(long n) throws IOException {
-            return read(new byte[(int) Math.min(n, 8192)]); // count what is skipped; skipping is not a way round the cap
+            if (n <= 0) {
+                return 0;
+            }
+            return Math.max(0, read(new byte[(int) Math.min(n, 8192)])); // count what is skipped; skipping is not a way round the cap
         }
     }
 
@@ -282,10 +341,20 @@ public final class JdkHttpTransport implements AutoCloseable {
             }
             // Validate everything first: the JDK's Headers accepts CR LF followed by a space (obs-fold).
             check("Content-Type", contentType);
-            headers.forEach(JdkResponse::check);
+            headers.forEach((n, v) -> {
+                check(n, v);
+                if (FRAMING.contains(n.toLowerCase(java.util.Locale.ROOT))) {
+                    throw new IllegalArgumentException("header is set by the transport");
+                }
+            });
             var h = ex.getResponseHeaders();
             h.set("Content-Type", contentType);
             headers.forEach(h::add);
+            if (status == 204 || status == 304 || "HEAD".equals(ex.getRequestMethod())) {
+                ex.sendResponseHeaders(status, -1); // no body, no chunked framing
+                started = true;
+                return out = OutputStream.nullOutputStream();
+            }
             ex.sendResponseHeaders(status, 0);
             started = true;
             out = new FilterOutputStream(ex.getResponseBody()) {
@@ -301,7 +370,7 @@ public final class JdkHttpTransport implements AutoCloseable {
             if (name == null || !TOKEN.matcher(name).matches()) {
                 throw new IllegalArgumentException("bad header name");
             }
-            if (value == null || value.chars().anyMatch(c -> c == '\r' || c == '\n' || c == 0)) {
+            if (value == null || value.chars().anyMatch(c -> c > 0xFF || c == 0x7F || c < 0x20 && c != '\t')) {
                 throw new IllegalArgumentException("bad header value");
             }
         }

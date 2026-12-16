@@ -20,7 +20,7 @@ class DisconnectTest {
         try (var t = new JdkHttpTransport(fake, JdkHttpTransport.Config.defaults())) {
             int port = t.start();
             try (var s = new Socket("127.0.0.1", port)) {
-                s.getOutputStream().write(("POST /besh HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
+                s.getOutputStream().write(("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
                         .getBytes(StandardCharsets.UTF_8));
                 s.getOutputStream().flush();
                 InputStream in = s.getInputStream();

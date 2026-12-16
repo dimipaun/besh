@@ -26,7 +26,7 @@ class JdkHttpTransportTest {
     private static final HttpClient CLIENT = HttpClient.newHttpClient();
 
     private static HttpResponse<String> post(int port, String body, String... headers) throws Exception {
-        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/besh"))
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/"))
                 .POST(BodyPublishers.ofString(body));
         if (headers.length > 0) {
             b.headers(headers);
