@@ -36,6 +36,9 @@ final class Session {
         if (cfg.budgetHook != null) {
             cfg.budgetHook.accept(budget);
         }
+        if (cfg.sessionHook != null) {
+            cfg.sessionHook.accept(this);
+        }
     }
 
     synchronized Map<String, String> downloads() {

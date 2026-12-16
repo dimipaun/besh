@@ -50,6 +50,7 @@ class RoundFourTest {
         assertThat(k.errs).as("a size error").anyMatch(e -> e.contains("size limit") || e.contains("capture limit"));
         assertThat(budget.peak()).as("peak held bytes within the shared budget").isLessThanOrEqualTo(var);
         assertThat(budget.used()).as("every charge was released").isZero();
+        assertThat(budget.corrupted).as("accounting never underflowed").isFalse();
     }
 
     private static Node catf() {
@@ -435,6 +436,7 @@ class RoundFourTest {
             in.budgetHook = b -> budget = b;
             var res = in.run(new Script(st, pos()), new Interpreter.Request("alice", Map.of("a", "init"), Map.of("f", h), Set.of(),
                     Instant.now().plus(Duration.ofMinutes(1)), () -> cancel && polls.incrementAndGet() > after), k.out);
+            assertThat(budget.corrupted).as("run " + i + ": no underflow").isFalse();
             assertThat(budget.used()).as("run " + i + ": no leaked charge (status " + res.status() + ")").isZero();
             assertThat(budget.peak()).as("run " + i + ": never above the limit").isLessThanOrEqualTo(var);
             if (res.status() == 0) {

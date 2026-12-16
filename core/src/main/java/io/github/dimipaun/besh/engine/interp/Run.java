@@ -1,5 +1,6 @@
 package io.github.dimipaun.besh.engine.interp;
 
+import com.fasterxml.jackson.core.exc.StreamConstraintsException;
 import io.github.dimipaun.besh.api.CommandInfo;
 import io.github.dimipaun.besh.api.Executor;
 import io.github.dimipaun.besh.api.InputKind;
@@ -9,7 +10,6 @@ import io.github.dimipaun.besh.api.ShellCommand;
 import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.lang.ast.Node;
 import io.github.dimipaun.besh.lang.ast.Node.*;
-import io.github.dimipaun.besh.record.RecordJson;
 import io.github.dimipaun.besh.spi.Limits;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -96,7 +96,9 @@ final class Run {
                 }
             }
         } catch (ScriptError e) {
-            out.err(e.pos + ": " + e.getMessage());
+            if (e.getMessage() != null) {
+                out.err(e.pos + ": " + e.getMessage());
+            }
             if (e.fatal) {
                 stop = fatal = true;
             }
@@ -371,12 +373,33 @@ final class Run {
         Position pos = r.position();
         return (in, o, ctx) -> {
             try (BufferedReader rd = new BufferedReader(new InputStreamReader(s.staged.open(name), StandardCharsets.UTF_8))) {
-                for (String line; !ctx.isCancelled() && (line = rd.readLine()) != null; ) {
-                    if (records ? !line.isBlank() && !o.emit(RecordJson.fromJson(line)) : !o.print(line)) {
-                        break;
+                UploadLines lines = new UploadLines(rd, s.budget, s.cfg.limits);
+                try {
+                    for (String line; !ctx.isCancelled() && (line = lines.next()) != null; lines.release()) {
+                        if (records) {
+                            if (line.isBlank()) {
+                                continue;
+                            }
+                            Record rec = lines.parse(line);
+                            line = null; // the line is dropped once parsed
+                            if (!o.emit(rec)) {
+                                break;
+                            }
+                        } else {
+                            lines.chargeText(line);
+                            if (!o.print(line)) {
+                                break;
+                            }
+                        }
                     }
+                } finally {
+                    lines.release(); // whatever the current line still holds, however the loop ended
                 }
                 return 0;
+            } catch (UploadLines.TooBig | StreamConstraintsException e) {
+                s.dead = true; // a limit, like the others, is fatal: the run ends with status 1
+                o.err(pos + ": " + UploadLines.TOO_BIG);
+                return 1;
             } catch (IOException | RuntimeException e) {
                 o.err(pos + ": cannot read the input");
                 return 1;

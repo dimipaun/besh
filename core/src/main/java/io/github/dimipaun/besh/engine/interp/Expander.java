@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
  */
 final class Expander {
     private static final Pattern NUMBER = Pattern.compile("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?");
-    private static final int MAX_NUMBER = 400;
+    static final int MAX_NUMBER = 400;
     private static final Object MISSING = new Object();
     private static final Pattern BRACED = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
 
@@ -349,7 +349,7 @@ final class Expander {
             throw new ScriptError(c.position(), "command substitution output exceeds the capture limit", true);
         }
         if (child.fatal) {
-            throw new ScriptError(c.position(), "command substitution failed", true);
+            throw new ScriptError(c.position(), null, true); // the child already said why: no second line
         }
         return cap.value();
     }

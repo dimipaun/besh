@@ -37,6 +37,8 @@ public final class Interpreter {
     final java.util.concurrent.atomic.AtomicLong peakCapture = new java.util.concurrent.atomic.AtomicLong();
     /** Test hook: receives each request's {@link Budget} when its session starts. */
     volatile java.util.function.Consumer<Budget> budgetHook;
+    /** Test hook: receives each request's {@link Session} when it starts. */
+    volatile java.util.function.Consumer<Session> sessionHook;
 
     /**
      * Creates an interpreter.
@@ -86,7 +88,9 @@ public final class Interpreter {
     }
 
     /**
-     * Runs a script. Errors go to {@code out.err} with a position; this never throws for a script error.
+     * Runs a script. Errors go to {@code out.err} with a position; this never throws for a script error. An
+     * internal accounting error (a budget release below zero) is clamped, never thrown, and ends the run with
+     * status 1 and a fixed message.
      *
      * @param script the script
      * @param request the inputs
@@ -96,11 +100,17 @@ public final class Interpreter {
     public Result run(Node.Script script, Request request, Output out) {
         Session s = new Session(this, request);
         Store store = new Store(s.budget);
+        Result res;
         try {
-            return run(script, request, out, s, store);
+            res = run(script, request, out, s, store);
         } finally {
             store.close(); // the session's budget ends at zero, whatever happened
         }
+        if (s.budget.corrupted) { // a double release was clamped: report it here, never from a finally
+            out.err(script.position() + ": internal accounting error");
+            return new Result(1, res.variables(), res.downloads());
+        }
+        return res;
     }
 
     private Result run(Node.Script script, Request request, Output out, Session s, Store store) {
