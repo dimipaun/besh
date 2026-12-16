@@ -22,9 +22,24 @@ class SinkAdapterTest {
     void tooDeepEndVarsSendOneNoticeAndNoEnd() {
         RecordingEventSink sink = new RecordingEventSink();
         SinkAdapter a = new SinkAdapter(sink);
-        a.end(0, Map.of("v", nest(3000)));
-        a.end(0, Map.of());
+        var records = new java.util.ArrayList<java.util.logging.LogRecord>();
+        var jul = java.util.logging.Logger.getLogger(SinkAdapter.class.getName());
+        var handler = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                records.add(r);
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        jul.addHandler(handler);
+        try {
+            a.end(0, Map.of("v", nest(3000)));
+            a.end(0, Map.of());
+        } finally {
+            jul.removeHandler(handler);
+        }
         assertThat(sink.events()).containsExactly(new Event.Err("end variables exceed the output limit"));
+        assertThat(records).isEmpty(); // the expected too-deep case is not a bug to log
     }
 
     @Test

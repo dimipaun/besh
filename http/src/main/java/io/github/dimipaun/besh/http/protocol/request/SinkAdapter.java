@@ -40,7 +40,7 @@ final class SinkAdapter implements ResultSink {
             try {
                 end = new Event.End(status, variables);
             } catch (RuntimeException | StackOverflowError tooDeep) { // too deep, or vars mutated during the copy
-                if (tooDeep instanceof RuntimeException) { // a too-deep StackOverflowError is expected; anything else is a bug to see
+                if (tooDeep instanceof RuntimeException && !(tooDeep instanceof IllegalArgumentException)) { // too-deep (IAE or SOE) is expected; anything else is a bug to see
                     LOG.log(System.Logger.Level.WARNING, "end variables copy failed", tooDeep);
                 }
                 // the writer's outcome for oversize vars: one notice and no end, so the client keeps its variables

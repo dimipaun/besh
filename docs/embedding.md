@@ -106,7 +106,7 @@ Then `Besh.http(shell).options(options)`. The same options carry the CORS allow-
 
 ## Files and the staging endpoint
 
-`@file` uploads and `> @file` downloads go through the shell's `FileStager`. The default is in-memory and **test-grade**, and its URLs point at `http://localhost/staging`, which is wrong for a real server. For a demo, build an `InMemoryFileStager` whose public URL is your `http://host:port` plus `Besh`'s staging path (default `/staging`; see the `Besh` Javadoc). For production implement `FileStager` over your storage, hand out URLs from it, and `Besh` mounts no staging endpoint for a stager that is not the in-memory one (`.stagingPath(null)` also disables it).
+`@file` uploads and `> @file` downloads go through the shell's `FileStager`. The default is in-memory and **test-grade**, and its URLs point at `http://localhost/staging`, which is wrong for a real server. For a demo, build an `InMemoryFileStager` whose public URL is your `http://host:port` plus `Besh`'s staging path (default `/staging`; see the `Besh` Javadoc). For production implement `FileStager` over your storage, hand out URLs from it, and `Besh` mounts no staging endpoint for a stager that is not the in-memory one (`.stagingPath(null)` also disables it). The check is `instanceof InMemoryFileStager`, so a host that wraps the in-memory stager gets a 404 on `/staging`: call `.stagingPath(null)` and hand out your own URLs.
 
 ## Proxies and buffering (U5)
 
