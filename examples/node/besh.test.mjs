@@ -8,7 +8,7 @@ import { mkdtemp, mkdir, readFile, readdir, writeFile, symlink, rm, lstat } from
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { Client, typedPaths, main } from './besh.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -644,6 +644,165 @@ describe('review pinning tests', () => {
     const lines = []; const log = console.log; console.log = (s) => lines.push(s);
     try { assert.equal(await main(['--help'], {}), 0); } finally { console.log = log; }
     assert.match(lines.join('\n'), /usage/);
+  });
+});
+
+// ---- round 3: terminal escapes, EOF, completion offset, prompt drain ----
+const ESC = '\u001b]0;PWNED\u0007\u001b[2J\u009b31m';
+const dirty = (a) => a.some((s) => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(s));
+
+describe('every server-supplied sink is cleaned', () => {
+  test('400 error, where, line, column and retry-after', async (t) => {
+    const e = await env(t, [R(400, [{ error: 'e' + ESC, where: ESC, line: ESC, column: ESC }], { 'Retry-After': '1\u009b31m' })]);
+    await e.client.run('x');
+    assert.equal(e.err.length, 1);
+    assert.ok(!dirty(e.err), JSON.stringify(e.err));
+    assert.match(e.err[0], /HTTP 400/);
+    assert.ok(!e.err[0].includes('PWNED\u0007'));
+  });
+  test('a 400 position prints only a documented where and integer line and column', async (t) => {
+    const e = await env(t, [R(400, [{ error: 'e', where: 'script', line: 2, column: 5 }]), R(400, [{ error: 'e', where: 'elsewhere', line: 1, column: 1 }])]);
+    await e.client.run('x'); await e.client.run('x');
+    assert.match(e.err[0], /\(script 2:5\)/);
+    assert.match(e.err[1], /\(\? 1:1\)/);
+  });
+  test('out line, out record, err message', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'out', record: { line: ESC } }, { type: 'out', record: { k: ESC } }, { type: 'err', message: ESC }, END])]);
+    await e.client.run('x');
+    assert.equal(e.out.length, 2);
+    assert.ok(!dirty([...e.out, ...e.err]), JSON.stringify([e.out, e.err]));
+  });
+  test('candidate text and description', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'candidate', text: ESC, description: ESC }, END])]);
+    const r = await e.client.complete('ca', 2);
+    assert.ok(!dirty([r.candidates[0].text, r.candidates[0].description]));
+  });
+  test('a malformed event line quoted in the cut-off message', async (t) => {
+    const e = await env(t, [R(200, ['{"type":"out",' + ESC])]);
+    await e.client.run('x');
+    assert.ok(!dirty(e.err), JSON.stringify(e.err));
+  });
+  test('428 bodies: variable name, file name, confirm prompt', async (t) => {
+    const asks = [];
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'variable', name: ESC }] }]),
+      R(428, [{ missing: [{ kind: 'file', name: ESC, upload: 'http://x/' }] }]),
+      R(428, [{ missing: [{ kind: 'confirm', prompt: ESC, token: 't' }] }]), R(200, [END])], undefined, { ask: async (p) => { asks.push(p); return 'y'; } });
+    await e.client.run('x'); await e.client.run('x'); await e.client.run('x');
+    assert.ok(!dirty([...e.err, ...asks]), JSON.stringify([e.err, asks]));
+  });
+  test('file events: refused, written, failed', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'file', name: ESC, download: 'http://x/' }, END])]);
+    await e.client.run('x');
+    assert.ok(e.err.length > 0 && !dirty(e.err), JSON.stringify(e.err));
+    const f = await env(t, [R(200, [{ type: 'file', name: 'o', download: 'http://169.254.169.254/' + ESC }, END])]);
+    await f.client.run('x > @o');
+    assert.ok(f.err.length > 0 && !dirty(f.err), JSON.stringify(f.err));
+  });
+  test('end fields never reach the output', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'end', status: 0, vars: { [ESC]: 1, ok: ESC }, extra: ESC }])]);
+    await e.client.run('x');
+    assert.deepEqual([e.out, e.err], [[], []]);
+    assert.deepEqual(e.client.vars, { ok: ESC });
+  });
+});
+
+describe('EOF and the prompt answer', () => {
+  const need = { kind: 'variable', name: 'dir' };
+  test('EOF at a variable prompt stops: no repost, nounset holds', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [need] }]), R(200, [END])], undefined, { ask: async () => null });
+    const r = await e.client.run('rm -r /data/$dir', { set: 'nounset' });
+    assert.equal(r.failed, true);
+    assert.equal(e.fk.used, 1);
+    assert.match(e.err.join('\n'), /input ended before the variable was provided/);
+  });
+  test('an empty line is an empty value; EOF is not', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [need] }]), { req: { headers: { 'content-type': 'application/x-besh', authorization: 'Bearer test-token-not-secret' }, body: ['Var: dir=""', '', 'x'] }, res: R(200, [END]).res }], undefined, { ask: async () => '', render: false });
+    const r = await e.client.run('x');
+    assert.equal(r.exit, 0);
+    assert.deepEqual(e.fk.failures, []);
+  });
+  test('a null answer to a confirm declines', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'confirm', prompt: 'p', token: 't' }] }]), R(200, [END])], undefined, { ask: async () => null });
+    const r = await e.client.run('x');
+    assert.equal(r.declined, true);
+    assert.equal(e.fk.used, 1);
+  });
+  test('a confirm token with a newline or control character is refused', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'confirm', prompt: 'p', token: 'a\nSet: x' }] }]), R(200, [END])], undefined, { ask: async () => 'y' });
+    const r = await e.client.run('x');
+    assert.equal(r.failed, true);
+    assert.equal(e.fk.used, 1);
+  });
+});
+
+describe('completion needs an offset', () => {
+  for (const bad of [undefined, null, '2', 1.5, -1, 99, NaN]) {
+    test(`complete(script, ${String(bad)}) throws and posts nothing`, async (t) => {
+      const e = await env(t, [R(200, [END])]);
+      await assert.rejects(() => e.client.complete('ca', bad), TypeError);
+      if (bad !== 99) await assert.rejects(() => e.client.run('ca', { complete: bad ?? null }), TypeError); // run() alone cannot bound by length
+      assert.equal(e.fk.used, 0);
+    });
+  }
+  test('offset 0 and script.length are valid', async (t) => {
+    const e = await env(t, [R(200, [END]), R(200, [END])]);
+    await e.client.complete('ca', 0); await e.client.complete('ca', 2);
+    assert.equal(e.fk.used, 2);
+  });
+});
+
+describe('typed-ahead input is drained before a prompt (child process)', () => {
+  async function drive(t, onRequest, steps, files = {}) {
+    const dir = await mkdtemp(join(tmpdir(), 'besh-'));
+    for (const [k, v] of Object.entries(files)) await writeFile(join(dir, k), v);
+    const bodies = []; let sock;
+    const server = http.createServer(async (req, res) => {
+      if (req.url.startsWith('/stage/')) { res.writeHead(200); return res.end('NEW\n'); }
+      const chunks = []; for await (const c of req) chunks.push(c);
+      bodies.push(Buffer.concat(chunks).toString());
+      onRequest(res, `http://127.0.0.1:${server.address().port}`, bodies.length);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const child = spawn(process.execPath, [join(here, 'besh.mjs'), `http://127.0.0.1:${server.address().port}/besh`], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stderr = ''; child.stderr.on('data', (d) => { stderr += d; });
+    const exited = new Promise((r) => child.on('exit', r));
+    t.after(async () => { child.kill(); server.closeAllConnections(); server.close(); await rm(dir, { recursive: true, force: true }); });
+    await steps(child, () => bodies.length);
+    await exited;
+    return { dir, bodies, get stderr() { return stderr; } };
+  }
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await wait(50); };
+
+  test('a y typed while the stream is open does not answer the overwrite prompt', async (t) => {
+    const r = await drive(t, (res, base) => {
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+      setTimeout(() => res.write(JSON.stringify({ type: 'file', name: './o', download: `${base}/stage/o` }) + '\n' + JSON.stringify({ type: 'end', status: 0, vars: {} }) + '\n'), 400);
+    }, async (child, n) => {
+      child.stdin.write('users > @./o\n');
+      await until(() => n() > 0);
+      child.stdin.write('y\n');
+      await wait(900);
+      child.stdin.end();
+    }, { o: 'OLD\n' });
+    assert.equal(await readFile(join(r.dir, 'o'), 'utf8'), 'OLD\n');
+    assert.match(r.stderr, /discarded 1 line/);
+  });
+  test('a pasted purge then y posts no Confirm header', async (t) => {
+    const r = await drive(t, (res) => {
+      res.writeHead(428, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ missing: [{ kind: 'confirm', prompt: 'purge?', token: 'tok' }] }));
+    }, async (child) => { child.stdin.write('purge\ny\n'); await wait(700); child.stdin.end(); });
+    assert.equal(r.bodies.length, 1);
+    assert.ok(!r.bodies.some((b) => b.includes('Confirm:')));
+  });
+  test('the queue is bounded and the drop is reported', async (t) => {
+    const r = await drive(t, (res) => {
+      res.writeHead(428, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ missing: [{ kind: 'confirm', prompt: 'purge?', token: 'tok' }] }));
+    }, async (child) => { child.stdin.write('purge\n' + 'y\n'.repeat(1500)); await wait(900); child.stdin.end(); });
+    assert.equal(r.bodies.length, 1);
+    assert.match(r.stderr, /discarded 1500 lines/);
   });
 });
 

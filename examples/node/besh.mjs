@@ -169,6 +169,7 @@ export class Client {
 
   /** Run one script: resolve 428s, stream the result. Returns { status, end, cutOff, ... }. */
   async run(script, { set, files = {}, discard = [], signal, maxPosts = Infinity, complete } = {}) {
+    if (complete !== undefined && (!Number.isInteger(complete) || complete < 0)) throw new TypeError('offset'); // no header injection
     // A completion never uploads or downloads (protocol.md): nothing counts as typed.
     const typed = complete === undefined ? typedPaths(script) : typedPaths('');
     const handles = new Map(Object.entries(files));
@@ -201,14 +202,19 @@ export class Client {
         if (typeof body.file === 'string' && handles.get(body.file) !== '/dev/null' && handles.delete(body.file)) continue;
         if (m && Object.hasOwn(vars, m[1])) { delete vars[m[1]]; continue; }
       }
-      const pos = body.line ? ` (${body.where ?? 'script'} ${body.line}:${body.column})` : '';
+      const pos = Number.isInteger(body.line) && Number.isInteger(body.column)
+        ? ` (${body.where === 'header' || body.where === 'script' ? body.where : '?'} ${body.line}:${body.column})` : '';
       const ra = res.headers.get('retry-after');
-      this.err(`besh: HTTP ${res.status}: ${clean(body.error ?? 'error')}${pos}${ra ? `, retry after ${clean(ra)}s` : ''}`);
+      this.err(clean(`besh: HTTP ${res.status}: ${body.error ?? 'error'}${pos}${ra ? `, retry after ${ra}s` : ''}`).replace(/\s+/g, ' '));
       return { status: res.status, body };
     }
   }
 
-  async complete(script, offset, o = {}) { return this.run(script, { ...o, complete: offset }); }
+  /** Offset: UTF-16 index into the script (docs/protocol.md). Without one this would be a plain run, so it throws. */
+  async complete(script, offset, o = {}) {
+    if (!Number.isInteger(offset) || offset < 0 || offset > String(script).length) throw new TypeError('offset');
+    return this.run(script, { ...o, complete: offset });
+  }
 
   async #resolve(missing, typed, handles, vars, signal) {
     const out = {};
@@ -221,19 +227,23 @@ export class Client {
           return { stop: { refused: true } };
         }
         try { handles.set(m.name, await this.#upload(m.name, m.upload, signal)); }
-        catch (e) { this.err(`besh: upload of ${JSON.stringify(m.name)} failed: ${clean(e.message)}`); return { stop: { failed: true } }; }
+        catch (e) { this.err(`besh: upload of ${JSON.stringify(clean(m.name))} failed: ${clean(e.message)}`); return { stop: { failed: true } }; }
       } else if (m.kind === 'variable') {
         if (!NAME.test(m.name) || !this.ask) { this.err(`besh: missing variable ${clean(m.name)}`); return { stop: { failed: true } }; }
-        const a = (await this.ask(`besh: value for $${m.name} (JSON or text): `)) ?? '';
+        // An empty line is an empty value; EOF (null) is not an answer, and must not run the script with `$name` set to ''.
+        const a = await this.ask(`besh: value for $${m.name} (JSON or text): `);
+        if (a == null) { this.err('besh: input ended before the variable was provided'); return { stop: { failed: true } }; }
         try { vars[m.name] = JSON.parse(a); } catch { vars[m.name] = a; }
       } else if (m.kind === 'confirm') confirms.push(m);
     }
     if (!confirms.length || missing.some((m) => m?.kind === 'file' || m?.kind === 'variable')) return out;
+    const token = String(confirms[0].token);
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(token)) { this.err('besh: refused a confirm token with control characters'); return { stop: { failed: true } }; }
     for (const m of confirms) { // one token covers all; ask every prompt
       const a = this.ask ? await this.ask(`${said(m.prompt)} [y/N] `) : '';
       if (!/^y(es)?$/i.test(String(a).trim())) return { stop: { declined: true } };
     }
-    return { confirm: String(confirms[0].token) };
+    return { confirm: token };
   }
 
   /** Staging URLs must be http(s) and, unless same-origin as the endpoint, not loopback, link-local or private. */
@@ -310,14 +320,14 @@ export class Client {
       if (ev.type === 'out') this.out(ev.record && typeof ev.record === 'object' && typeof ev.record.line === 'string' && Object.keys(ev.record).length === 1
         ? clean(ev.record.line) : clean(JSON.stringify(ev.record)));
       else if (ev.type === 'err') this.err(clean(ev.message));
-      else if (ev.type === 'candidate') result.candidates.push({ text: String(ev.text), description: String(ev.description ?? '') });
+      else if (ev.type === 'candidate') result.candidates.push({ text: clean(ev.text), description: clean(ev.description ?? '') });
       else if (ev.type === 'localFile') result.localFile = true;
       else if (ev.type === 'file') {
         const ok = !completing && typeof ev.name === 'string' && typed.targets.has(ev.name) && handles.get(ev.name) !== '/dev/null' && !seen.has(ev.name);
         if (!ok) { result.refused++; this.err(`besh: refused file event for ${JSON.stringify(clean(String(ev.name)))}: not a > @path target you typed`); return; }
         seen.add(ev.name);
-        try { await this.#download(ev.name, ev.download, signal); this.err(`besh: wrote ${ev.name}`); }
-        catch (e) { result.refused++; this.err(`besh: refused to write ${JSON.stringify(ev.name)}: ${clean(e.message)}`); }
+        try { await this.#download(ev.name, ev.download, signal); this.err(`besh: wrote ${clean(ev.name)}`); }
+        catch (e) { result.refused++; this.err(`besh: refused to write ${JSON.stringify(clean(ev.name))}: ${clean(e.message)}`); }
       } else if (ev.type === 'end') {
         if (!Number.isInteger(ev.status) || !ev.vars || typeof ev.vars !== 'object' || Array.isArray(ev.vars)) throw new Error('bad end event');
         end = ev;
@@ -361,12 +371,23 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
   if (!o.endpoint) { console.error(usage); return 2; }
   const rl = createInterface({ input: process.stdin });
-  const queue = [], waiters = []; let done = false;
-  rl.on('line', (l) => (waiters.length ? waiters.shift()({ value: l }) : queue.push(l)));
+  const queue = [], waiters = []; let done = false, qBytes = 0, lost = 0;
+  const MAX_LINES = 1000; // typed-ahead cap (with 1 MiB): oldest lines are dropped, and counted
+  rl.on('line', (l) => {
+    if (waiters.length) return waiters.shift()({ value: l });
+    while (queue.length && (queue.length >= MAX_LINES || qBytes + l.length > MiB)) { qBytes -= queue.shift().length; lost++; }
+    queue.push(l); qBytes += l.length;
+  });
   rl.on('close', () => { done = true; for (const w of waiters.splice(0)) w({ done: true }); });
-  const next = () => (queue.length ? Promise.resolve({ value: queue.shift() }) : done ? Promise.resolve({ done: true }) : new Promise((r) => waiters.push(r)));
+  const next = () => (queue.length ? (qBytes -= queue[0].length, Promise.resolve({ value: queue.shift() })) : done ? Promise.resolve({ done: true }) : new Promise((r) => waiters.push(r)));
   // Typed-ahead input is discarded before a prompt: a pasted block must not answer a server-triggered question.
-  const ask = async (p) => { queue.length = 0; process.stderr.write(p); const r = await next(); return r.done ? '' : r.value; };
+  const ask = async (p) => {
+    const n = queue.length + lost; queue.length = 0; qBytes = 0; lost = 0;
+    if (n) process.stderr.write(`besh: discarded ${n} line${n === 1 ? '' : 's'} of typed-ahead input\n`);
+    process.stderr.write(p);
+    const r = await next();
+    return r.done ? null : r.value; // EOF is null, never ''
+  };
   const client = new Client({ endpoint: o.endpoint, render: o.render, ask, ...(o.maxBytes ? { maxBytes: o.maxBytes } : {}),
     headers: env.BESH_TOKEN ? { Authorization: `Bearer ${env.BESH_TOKEN}` } : {} });
   for (;;) {

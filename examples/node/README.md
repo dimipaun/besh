@@ -11,9 +11,15 @@ Local paths must be relative, without `..`, and may not leave the working direct
 
 Which `@` words count as typed is decided by a port of the server lexer (quotes with backslash escapes in double quotes, `$(...)`, `${...}`, `[...]`, `{"..."}`, comments, word breaks on space, tab, CR, LF, control characters and `|;&<>` only). A path inside any of those constructs, mid-word, or in a script the port finds malformed is never typed. Uploads open the file non-blocking, refuse anything but a regular file, and read at most the cap.
 
-Upload and download URLs must be http(s). A URL whose host is `localhost` (any case, trailing dots, subdomains), loopback, link-local, private, unspecified, or an IPv6 form embedding such an IPv4 address (mapped, NAT64, IPv4-compatible) is refused without connecting, unless it has the same origin (scheme, host, port) as the script endpoint. This does not stop a public hostname that resolves to a private address (DNS rebinding); a real client needs a resolver-level check.
+Upload and download URLs must be http(s). A URL whose host is `localhost` (any case, trailing dots, subdomains), loopback, link-local, private, unspecified, or an IPv6 form embedding such an IPv4 address (mapped, NAT64, IPv4-compatible) is refused without connecting, unless it has the same origin (scheme, host, port) as the script endpoint. This does not stop ANY hostname that resolves to a private address (DNS rebinding): `.local` names, the machine's own hostname, `localtest.me` and `127.0.0.1.nip.io` all reach loopback or the LAN. 6to4, Teredo, SIIT and `64:ff9b:1::/48` forms are not refused either. A real client needs a resolver-level check.
 
-A completion request (`complete`) never uploads or downloads: a 428 or a `file` event on one is refused. Server text in a confirm prompt is flattened to one line behind a fixed `besh: server asks:` marker, and input typed ahead is discarded before any prompt.
+A completion request (`complete`) never uploads or downloads: a 428 or a `file` event on one is refused. Server text in a confirm prompt is flattened to one line behind a fixed `besh: server asks:` marker, and input typed ahead is discarded before any prompt (the client prints `discarded N lines`). The typed-ahead queue holds at most 1,000 lines or 1 MiB; the oldest lines are dropped and counted.
+
+Every piece of server text that reaches the terminal (output, errors, candidates, error bodies and their positions, prompts, file names) passes through `clean()`, which replaces C0 and C1 control characters, ESC, OSC and BEL included. A 400 position prints only `header` or `script` (else `?`) and integer line and column.
+
+Prompts: an empty line answers a variable prompt with the empty string; end of input does not answer it. On EOF the client stops with "input ended before the variable was provided" and posts nothing, so `nounset` is not defeated. EOF at a confirm or overwrite prompt declines. A confirm token holding a control character or newline is refused.
+
+`Client.complete(script, offset)` requires an integer `offset` from 0 to `script.length` (UTF-16 units) and throws a `TypeError` otherwise: without a `Complete` header the request would run the script.
 
 Known gaps, left as follow-ups: bidi override characters and candidate text are not neutralised, `vars` integers above 2^53 lose precision, an overwrite does not reset the file mode, and there is no hardlink fallback where `link` is unsupported.
 
