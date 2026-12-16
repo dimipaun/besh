@@ -146,6 +146,11 @@ class ParserFollowupTest {
     }
 
     @Test
+    void aGluedDigitRedirectToAVariableIsRefusedAsANonLiteralTarget() {
+        assertThat(fail("echo ${x}2>$y").getMessage()).contains("target");
+    }
+
+    @Test
     void aSpacedDigitAfterAnExpansionIsStillAFileDescriptor() {
         for (String src : new String[] {"echo $x 2> x", "echo \"$x\" 2> x", "echo ${x} 2>x"}) {
             assertThat(fail(src).getMessage()).contains("file descriptor redirects are not supported");

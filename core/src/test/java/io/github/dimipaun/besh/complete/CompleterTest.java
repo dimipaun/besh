@@ -154,6 +154,16 @@ class CompleterTest {
     }
 
     @Test
+    void nothingInsideAnOpenQuoteOrAfterARedirectOperatorExceptAtFiles() {
+        for (String l : new String[] {"echo 'a $o", "echo 'a @f", "echo 'a>$o", "echo hi >$o"}) {
+            assertThat(at(l).candidates()).as(l).isEmpty();
+            assertThat(at(l).localFile()).as(l).isFalse();
+        }
+        assertThat(at("echo hi >@f").localFile()).isTrue();
+        assertThat(texts("echo $o")).containsExactly("$other", "$owner");
+    }
+
+    @Test
     void angleBracketsBreakWordsAndATargetGetsNoCandidates() {
         assertThat(at("echo hi >@f").localFile()).isTrue();
         assertThat(at("cat <@f").localFile()).isTrue();
