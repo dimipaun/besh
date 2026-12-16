@@ -41,6 +41,7 @@ final class OriginGuard {
         if (origin != null) {
             h.put("Access-Control-Allow-Origin", origin);
             h.put("Vary", "Origin");
+            h.put("Access-Control-Expose-Headers", "Retry-After, WWW-Authenticate");
             if (credentials) {
                 h.put("Access-Control-Allow-Credentials", "true");
             }

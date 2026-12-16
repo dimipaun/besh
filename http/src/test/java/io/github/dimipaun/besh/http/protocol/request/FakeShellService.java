@@ -21,6 +21,7 @@ final class FakeShellService implements ShellService {
     volatile String lastCompleteUser;
     volatile String lastCompleteLine;
     volatile int lastCompleteCursor = -1;
+    volatile RuntimeException runFailure;
     int prepareCalls;
     int completeCalls;
 
@@ -36,6 +37,9 @@ final class FakeShellService implements ShellService {
     public void run(String user, String script, Map<String, Object> vars, Map<String, String> files, Set<String> flags,
             boolean confirmed, ResultSink sink) {
         lastRun = new Call(user, script, vars, files, flags, confirmed);
+        if (runFailure != null) {
+            throw runFailure;
+        }
         sink.end(0, vars);
     }
 

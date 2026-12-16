@@ -69,6 +69,11 @@ final class Harness {
     }
 
     Harness(Limits limits, RequestOptions options) {
+        this(limits, options, java.util.function.UnaryOperator.identity(), null, m -> { });
+    }
+
+    Harness(Limits limits, RequestOptions options, java.util.function.UnaryOperator<io.github.dimipaun.besh.spi.FileStager> wrap,
+            io.github.dimipaun.besh.http.protocol.request.EventSinkFactory sinks, java.util.function.Consumer<String> log) {
         stager = new InMemoryFileStager(KEY, limits, "https://host/stage", Duration.ofMinutes(10), clock);
         Authenticator auth = h -> {
             List<String> a = h.get("Authorization");
@@ -76,8 +81,8 @@ final class Harness {
                     : a != null && a.size() == 1 && a.getFirst().equals("Bearer bob-token-not-secret") ? Optional.of("bob")
                     : Optional.empty();
         };
-        handler = new DefaultProtocolHandler(service, auth, stager, limits, (out, text) -> sink,
-                options.withConfirmKey(KEY).withClock(clock));
+        handler = new DefaultProtocolHandler(service, auth, wrap.apply(stager), limits,
+                sinks != null ? sinks : (out, text) -> sink, options.withConfirmKey(KEY).withClock(clock), log);
     }
 
     /** Standard headers of a good request. */

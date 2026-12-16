@@ -20,6 +20,9 @@ public record RequestOptions(Set<String> allowedOrigins, boolean allowCredential
     /** Validates and copies the settings. */
     public RequestOptions {
         allowedOrigins = Set.copyOf(allowedOrigins);
+        if (allowedOrigins.contains("*")) {
+            throw new IllegalArgumentException("a wildcard origin is not allowed; list exact origins");
+        }
         if (wwwAuthenticate == null || wwwAuthenticate.isBlank() || wwwAuthenticate.chars().anyMatch(c -> c < 32 || c > 126)) {
             throw new IllegalArgumentException("wwwAuthenticate must be a printable ASCII header value");
         }
@@ -32,6 +35,16 @@ public record RequestOptions(Set<String> allowedOrigins, boolean allowCredential
             confirmKey = confirmKey.clone();
         }
         java.util.Objects.requireNonNull(clock, "clock");
+    }
+
+    /**
+     * Returns a copy of the confirm key.
+     *
+     * @return the key bytes
+     */
+    @Override
+    public byte[] confirmKey() {
+        return confirmKey.clone();
     }
 
     /**

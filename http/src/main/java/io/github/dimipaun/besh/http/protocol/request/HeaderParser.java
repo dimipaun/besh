@@ -154,10 +154,24 @@ final class HeaderParser {
             throw Refusal.headerAt("Var too large: " + name, line);
         }
         try {
-            vars.put(name, json.readValue(text, Object.class));
+            Object v = json.readValue(text, Object.class);
+            if (!finite(v)) { // 1e999 parses to Infinity: not a valid Var, and it cannot be echoed or token-hashed
+                throw Refusal.headerAt("invalid Var value: " + name, line);
+            }
+            vars.put(name, v);
         } catch (JsonProcessingException e) {
             throw Refusal.headerAt("invalid Var value: " + name, line);
         }
+    }
+
+    private static boolean finite(Object v) {
+        return switch (v) {
+            case Double d -> Double.isFinite(d);
+            case Float f -> Float.isFinite(f);
+            case Map<?, ?> m -> m.values().stream().allMatch(HeaderParser::finite);
+            case java.util.List<?> l -> l.stream().allMatch(HeaderParser::finite);
+            case null, default -> true;
+        };
     }
 
     private void file(Map<String, String> files, String value, int line) {

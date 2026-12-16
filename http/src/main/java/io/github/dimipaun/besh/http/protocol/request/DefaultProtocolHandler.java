@@ -44,6 +44,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
     private final ConcurrencyGate gate;
     private final ConfirmToken tokens;
     private final HeaderParser parser;
+    private final java.util.function.Consumer<String> log;
 
     /**
      * Creates the handler.
@@ -57,6 +58,24 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
      */
     public DefaultProtocolHandler(ShellService service, Authenticator authenticator, FileStager stager, Limits limits,
             EventSinkFactory sinks, RequestOptions options) {
+        this(service, authenticator, stager, limits, sinks, options,
+                m -> System.getLogger(DefaultProtocolHandler.class.getName()).log(System.Logger.Level.WARNING, m));
+    }
+
+    /**
+     * Creates the handler with a diagnostic log.
+     *
+     * @param service the engine
+     * @param authenticator identifies the caller from transport credentials only
+     * @param stager mints upload targets and validates handles
+     * @param limits the request bounds
+     * @param sinks builds the event writer of a 200 response
+     * @param options the host settings
+     * @param log receives one line per swallowed engine failure: the exception class name only, never request data
+     */
+    public DefaultProtocolHandler(ShellService service, Authenticator authenticator, FileStager stager, Limits limits,
+            EventSinkFactory sinks, RequestOptions options, java.util.function.Consumer<String> log) {
+        this.log = log;
         this.service = service;
         this.authenticator = authenticator;
         this.stager = stager;
@@ -121,7 +140,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
     /** Reads at most the body limit plus one byte, so an oversize body is refused before it is held. */
     private byte[] readBounded(InputStream in) throws IOException {
         long max = limits.maxBodyBytes();
-        byte[] b = in.readNBytes((int) Math.min(max + 1, Integer.MAX_VALUE - 8));
+        byte[] b = in.readNBytes((int) Math.min(max == Long.MAX_VALUE ? max : max + 1, Integer.MAX_VALUE - 8));
         if (b.length > max) {
             throw Refusal.of(413, "request body too large");
         }
@@ -199,7 +218,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         String token = null;
         for (Item i : items) {
             switch (i.kind()) {
-                case UPLOAD -> out.add(Missing.file(i.name(), stager.mintUpload(user).url()));
+                case UPLOAD -> out.add(Missing.file(i.name(), mintUpload(user)));
                 case VARIABLE -> out.add(Missing.variable(i.name()));
                 case CONFIRM -> {
                     if (token == null) {
@@ -212,14 +231,23 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         return out;
     }
 
+    private String mintUpload(String user) {
+        try {
+            return stager.mintUpload(user).url();
+        } catch (RuntimeException e) {
+            throw Refusal.of(500, "internal error");
+        }
+    }
+
     private void run(String user, ScriptRequest req, boolean confirmed, Map<String, String> files, Response response,
             Map<String, String> cors) throws IOException {
-        OutputStream out = response.start(200, "application/x-ndjson", headers(cors, Map.of()));
-        EventSink sink = sinks.open(out, req.renderText());
+        Lazy out = new Lazy(response, headers(cors, Map.of()));
+        EventSink sink = open(out, req.renderText());
         try {
             service.run(user, req.script(), req.vars(), files, req.flags(), confirmed, new SinkAdapter(sink));
         } catch (RuntimeException e) {
             // the stream stops without an end event: the client reports it as cut off
+            log.accept("engine run failed: " + e.getClass().getName());
         } finally {
             finish(sink, out);
         }
@@ -232,8 +260,8 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         } catch (RuntimeException e) {
             throw Refusal.of(500, "internal error");
         }
-        OutputStream out = response.start(200, "application/x-ndjson", headers(cors, Map.of()));
-        EventSink sink = sinks.open(out, req.renderText());
+        Lazy out = new Lazy(response, headers(cors, Map.of()));
+        EventSink sink = open(out, req.renderText());
         try {
             boolean live = true;
             if (c.localFile()) {
@@ -248,6 +276,50 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
             }
         } finally {
             finish(sink, out);
+        }
+    }
+
+    /** A throwing sink factory must still get a JSON 500, so the 200 starts only with the first byte or the close. */
+    private EventSink open(OutputStream out, boolean render) {
+        try {
+            return sinks.open(out, render);
+        } catch (RuntimeException e) {
+            log.accept("sink factory failed: " + e.getClass().getName());
+            throw Refusal.of(500, "internal error");
+        }
+    }
+
+    private static final class Lazy extends OutputStream {
+        private final Response response;
+        private final Map<String, String> headers;
+        private OutputStream out;
+
+        Lazy(Response response, Map<String, String> headers) {
+            this.response = response;
+            this.headers = headers;
+        }
+
+        private OutputStream out() throws IOException {
+            if (out == null) {
+                out = response.start(200, "application/x-ndjson", headers);
+            }
+            return out;
+        }
+
+        @Override public void write(int b) throws IOException {
+            out().write(b);
+        }
+
+        @Override public void write(byte[] b, int off, int len) throws IOException {
+            out().write(b, off, len);
+        }
+
+        @Override public void flush() throws IOException {
+            out().flush();
+        }
+
+        @Override public void close() throws IOException {
+            out().close();
         }
     }
 
