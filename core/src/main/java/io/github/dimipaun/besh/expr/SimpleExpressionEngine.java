@@ -46,6 +46,12 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
     /** Longest allowed nesting of parentheses and {@code not}. */
     static final int MAX_DEPTH = 64;
 
+    /** Field-valued patterns remembered per compiled {@code matches}. */
+    static final int MAX_FIELD_PATTERNS = 16;
+
+    /** Seam for tests to count compiles. */
+    Function<String, SafeRegex> regexCompiler = p -> SafeRegex.compile(p, 0);
+
     public SimpleExpressionEngine(Limits limits, Instant deadline) {
         this(limits, deadline, () -> false);
     }
@@ -58,6 +64,8 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
 
     @Override
     public Predicate<Record> compile(String expression, Map<String, Object> variables) {
+        java.util.Objects.requireNonNull(expression, "expression");
+        java.util.Objects.requireNonNull(variables, "variables");
         if (expression.length() > limits.maxScriptLength()) {
             throw new IllegalArgumentException("Expression error at position 1: expression too long");
         }
@@ -79,6 +87,11 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
             this.vars = vars;
         }
 
+        // Never echo a string literal's text: it may be data.
+        String unexpectedMsg(Tok t) {
+            return t.kind().equals("str") ? "unexpected string literal" : "unexpected '" + t.text() + "'";
+        }
+
         IllegalArgumentException err(int pos, String msg) {
             return new IllegalArgumentException("Expression error at position " + (pos + 1) + ": " + msg);
         }
@@ -87,7 +100,7 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
             lex();
             Function<Record, Object> f = or();
             if (peek() != null) {
-                throw err(peek().pos(), "unexpected '" + peek().text() + "'");
+                throw err(peek().pos(), unexpectedMsg(peek()));
             }
             return f;
         }
@@ -225,7 +238,13 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
                         return rec -> matches(l.apply(rec), re);
                     }
                 }
-                return rec -> matches(l.apply(rec), r.apply(rec));
+                var memo = java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, SafeRegex>(16, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, SafeRegex> e) {
+                        return size() > MAX_FIELD_PATTERNS;
+                    }
+                });
+                return rec -> matches(l.apply(rec), r.apply(rec), memo);
             }
             return rec -> compare(op, l.apply(rec), r.apply(rec));
         }
@@ -323,12 +342,23 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
         };
     }
 
-    private Object matches(Object input, Object pattern) {
+    private Object matches(Object input, Object pattern, Map<String, SafeRegex> memo) {
         if (!(input instanceof String) || !(pattern instanceof String p)) {
             return false;
         }
         try {
-            return matches(input, SafeRegex.compile(p, 0));
+            SafeRegex re = memo.get(p); // synchronized map: the predicate is shared across threads
+            if (re == null) {
+                if (cancelled.getAsBoolean()) {
+                    throw new ExpressionEvaluationException("cancelled", null);
+                }
+                if (!Instant.now().isBefore(deadline)) {
+                    throw new ExpressionEvaluationException("deadline exceeded", null);
+                }
+                re = regexCompiler.apply(p);
+                memo.put(p, re);
+            }
+            return matches(input, re);
         } catch (RegexSyntaxException e) {
             throw new ExpressionEvaluationException("bad regex: " + e.getMessage(), e);
         }
