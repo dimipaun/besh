@@ -98,30 +98,25 @@ public final class SafeRegex {
         }
     }
 
-    /** Deepest '(' nesting, skipping escapes, character classes and \Q..\E; may over-count, never under-counts. */
+    /**
+     * Deepest '(' nesting, skipping escapes, \Q..\E and character classes. Conservative: the class scan follows RE2's
+     * class grammar (validated against RE2/J by fuzzing), and a miss would only under-count if RE2 closed a class
+     * earlier than the scan; the StackOverflowError catch in {@link #compile} stays as the backstop.
+     */
     private static int nestingDepth(String p) {
         int depth = 0, max = 0;
-        boolean inClass = false;
         for (int i = 0; i < p.length(); i++) {
             char c = p.charAt(i);
             if (c == '\\') {
-                if (!inClass && p.startsWith("\\Q", i)) {
+                if (p.startsWith("\\Q", i)) {
                     int end = p.indexOf("\\E", i + 2);
                     if (end < 0) break;
                     i = end + 1;
                 } else {
                     i++;
                 }
-            } else if (inClass) {
-                int e;
-                if (c == ']') inClass = false;
-                // RE2 reads [:name:] as one item and a range's upper end as a plain char (so '[' there opens nothing)
-                else if (p.startsWith("[:", i) && (e = p.indexOf(":]", i + 2)) >= 0) i = e + 1;
-                else if (p.startsWith("-", i + 1) && !p.startsWith("-]", i + 1)) i += p.startsWith("\\", i + 2) ? 3 : 2;
             } else if (c == '[') {
-                inClass = true;
-                if (p.startsWith("^]", i + 1)) i += 2;
-                else if (p.startsWith("]", i + 1)) i++;
+                i = classEnd(p, i);
             } else if (c == '(') {
                 max = Math.max(max, ++depth);
             } else if (c == ')' && depth > 0) {
@@ -129,5 +124,38 @@ public final class SafeRegex {
             }
         }
         return max;
+    }
+
+    /** Index of the ']' RE2 closes the class opened at {@code i} on, or p.length() if it never closes. */
+    private static int classEnd(String p, int i) {
+        i++;
+        if (p.startsWith("^", i)) i++;
+        for (boolean first = true; i < p.length() && (first || p.charAt(i) != ']'); first = false) {
+            int e;
+            if (p.startsWith("[:", i) && (e = p.indexOf(":]", i)) >= 0) {
+                i = e + 2;
+            } else if (p.startsWith("\\p", i) || p.startsWith("\\P", i)) {
+                i = p.startsWith("{", i + 2) ? ((e = p.indexOf('}', i)) < 0 ? p.length() : e + 1) : i + 3;
+            } else if (p.startsWith("\\", i) && i + 1 < p.length() && "dDsSwW".indexOf(p.charAt(i + 1)) >= 0) {
+                i += 2;
+            } else {
+                i = classChar(p, i);
+                if (p.startsWith("-", i) && !p.startsWith("-]", i)) i = classChar(p, i + 1);
+            }
+        }
+        return i;
+    }
+
+    /** Index past one class char: a plain char, \x{..}, \xHH, up to 3 octal digits, or a backslash and one char. */
+    private static int classChar(String p, int i) {
+        if (!p.startsWith("\\", i)) return i + 1;
+        if (p.startsWith("x{", i + 1)) {
+            int e = p.indexOf('}', i);
+            return e < 0 ? p.length() : e + 1;
+        }
+        if (p.startsWith("x", i + 1)) return Math.min(p.length(), i + 4);
+        int j = i + 1;
+        while (j < p.length() && j < i + 4 && p.charAt(j) >= '0' && p.charAt(j) <= '7') j++;
+        return j > i + 1 ? j : i + 2;
     }
 }

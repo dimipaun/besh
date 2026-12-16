@@ -189,6 +189,16 @@ class RegexGuardTest {
     }
 
     @Test
+    void classGrammarEscapesAndRangesDoNotHideNestingOnDefaultStack() {
+        // RE2 reads each head as a class that closes later, so the '[:alpha:]' inside is a real POSIX class
+        for (String head : new String[] {"[\\.-[:alpha:]", "[^-[:alpha:]:[]", "[^--[:alpha:]:", "[a-\\x{5B}-[:alpha:][]"})
+            for (int n : new int[] {300, 2000})
+                assertThatThrownBy(() -> SafeRegex.compile(head + "(".repeat(n) + "a" + ")".repeat(n), 0))
+                        .as(head + " x" + n).isInstanceOf(RegexSyntaxException.class)
+                        .hasMessage("pattern too deeply nested");
+    }
+
+    @Test
     void depthIsCheckedBeforeRe2jSeesThePattern() {
         // too deep AND invalid (unclosed): must be the depth message, so RE2/J is never reached
         assertThatThrownBy(() -> SafeRegex.compile("(".repeat(300) + "a", 0))
@@ -201,9 +211,10 @@ class RegexGuardTest {
         // single chars plus the class openers/closers a class-scanner bug needs to see next to each other
         var tokens = new ArrayList<String>();
         for (char ch : "()[]\\QE?:^a-<>Pi{},1!x".toCharArray()) tokens.add(String.valueOf(ch));
-        tokens.addAll(java.util.List.of("[:", ":]", "[]", "[^", "-[", "[:alpha:]"));
+        tokens.addAll(java.util.List.of("[:", ":]", "[]", "[^", "-[", "[:alpha:]", "\\.", "\\p{L}", "\\x{5B}", "^-",
+                "\\d", "--", "\\\\"));
         int refused = 0;
-        for (int n = 0; n < 12000; n++) {
+        for (int n = 0; n < 40000; n++) {
             var sb = new StringBuilder();
             for (int k = 1 + rnd.nextInt(8); k > 0; k--) sb.append(tokens.get(rnd.nextInt(tokens.size())));
             String p = sb + "(".repeat(300) + "a" + ")".repeat(300);
