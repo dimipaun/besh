@@ -15,7 +15,9 @@ import io.github.dimipaun.besh.engine.registry.DefaultCommandRegistry;
 import io.github.dimipaun.besh.lang.parse.ScriptParser;
 import io.github.dimipaun.besh.security.DefaultLimits;
 import io.github.dimipaun.besh.toolbox.convert.Echo;
+import io.github.dimipaun.besh.toolbox.filter.Count;
 import io.github.dimipaun.besh.toolbox.filter.Head;
+import io.github.dimipaun.besh.toolbox.logic.Where;
 import io.github.dimipaun.besh.toolbox.filter.Select;
 import io.github.dimipaun.besh.toolbox.filter.Sort;
 import io.github.dimipaun.besh.toolbox.logic.Each;
@@ -90,7 +92,7 @@ class CaptureRefusalTest {
         k.real = new io.github.dimipaun.besh.staging.InMemoryFileStager(new byte[32], k.limits, "http://x",
                 Duration.ofMinutes(5), java.time.Clock.systemUTC());
         DefaultCommandRegistry reg = new DefaultCommandRegistry();
-        for (var c : List.of(Select.class, Sort.class, Head.class, Echo.class, Each.class, Probe.class, Fail3.class, Sig.class)) {
+        for (var c : List.of(Select.class, Sort.class, Head.class, Echo.class, Each.class, Probe.class, Fail3.class, Sig.class, Count.class, Where.class)) {
             reg.register(c);
         }
         Interpreter in = new Interpreter(reg, exec != null ? exec : new VirtualThreadExecutor(), k.stager, k.authorizer, k.auditor, k.limits);
@@ -214,7 +216,10 @@ class CaptureRefusalTest {
             k.errs.clear();
             var r = run("select a < @f | each { x=$(fail3); echo k } || echo fallback; echo after", BIG);
             if (k.errs.contains("execution time limit exceeded")) {
-                continue; // a run stalled past its one-minute deadline (seen once in 20,000 runs at 128 MB): the clock, not the blame
+                // a run stalled past its one-minute deadline (seen once in 20,000 runs at 128 MB, probably GC thrash): skip, but leave a trace
+                System.err.println("NOTE: run " + i + " stalled past its deadline; errors " + k.errs + "; all threads:");
+                Thread.getAllStackTraces().forEach((t, st) -> System.err.println("  " + t + "\n    " + String.join("\n    ", java.util.Arrays.stream(st).map(Object::toString).toList())));
+                continue;
             }
             assertThat(k.errs).as("run " + i + ": never blamed on the capture").noneMatch(e -> e.startsWith("1:26"));
             assertThat(k.errs).as("run " + i + ": no cancellation noise").noneMatch(e -> e.contains("cancelled"));
@@ -326,5 +331,87 @@ class CaptureRefusalTest {
             assertThat(r.status()).as("run " + i).isNotZero();
             assertThat(k.errs).as("run " + i).containsExactly("1:3: variable exceeds the size limit");
         }
+    }
+    private static final String BLOCK = "echo a | each { select a < @f | sort } | count | where \"count < 5\"";
+
+    /** A block's refusal fails the pipeline even when a later stage turns the status to 0: no sig, fatal or 1, one positioned error. */
+    private void refusedBlockNeverReachesSig(String script, boolean fatal) throws Exception {
+        for (int i = 0; i < 100; i++) {
+            SIGS.clear();
+            k.lines.clear();
+            k.errs.clear();
+            var r = run(script, BIG);
+            assertThat(r.status()).as("run " + i + " status, errors " + k.errs).isNotZero();
+            assertThat(SIGS).as("run " + i + ": sig never ran on truncated data").isEmpty();
+            assertThat(k.errs).as("run " + i + ": at most one positioned error").filteredOn(e -> e.matches("\\d+:\\d+: .*")).hasSizeLessThanOrEqualTo(1);
+            if (fatal) {
+                assertThat(k.errs).as("run " + i).anyMatch(e -> e.endsWith("variable exceeds the size limit"));
+            }
+            assertThat(budget.used()).as("run " + i + ": baseline").isZero();
+        }
+    }
+
+    @Test
+    void aBlockRefusalFailsAnIfConditionWhoseFinalStatusIsZero() throws Exception {
+        refusedBlockNeverReachesSig("if " + BLOCK + "; then sig yes; else sig no; fi", true);
+    }
+
+    @Test
+    void aBlockRefusalFailsAnIfConditionWithOrFallback() throws Exception {
+        refusedBlockNeverReachesSig("if " + BLOCK + " || echo fb; then sig yes; else sig no; fi", true);
+    }
+
+    @Test
+    void aBlockRefusalFailsAnAndListWhoseFinalStatusIsZero() throws Exception {
+        refusedBlockNeverReachesSig(BLOCK + " && sig partial", false);
+    }
+
+    @Test
+    void aBlockRefusalFailsAWhileConditionWhoseFinalStatusIsZero() throws Exception {
+        refusedBlockNeverReachesSig("while " + BLOCK + "; do sig loop; done", true);
+    }
+
+    @Test
+    void aBlockRefusalInATopLevelPipelineFallsBackToTheOrBranch() throws Exception {
+        for (int i = 0; i < 100; i++) {
+            SIGS.clear();
+            var r = run(BLOCK + " || sig fallback", BIG);
+            assertThat(SIGS).as("run " + i + ": the fallback ran once").hasSize(1);
+            assertThat(r.status()).as("run " + i).isZero();
+        }
+    }
+
+    /** The shape the reviewer's seed-33 stress found: a refused block under a final stage, in a condition or list. */
+    @Test
+    void randomConditionsAndListsNeverActOnACutBlockPipeline() throws Exception {
+        String[] src = {"echo a | each { select a < @f | sort }", "echo a | each { select a < @f | head -n 1000 | head -n 1000; echo row }",
+                "echo a | each { echo b | each { select a < @f | sort } }"};
+        String[] tail = {" | count | where \"count < 5\"", " | count", " | head -n 1000 | count | where \"count < 5\""};
+        String[] wrap = {"if %s; then sig yes; else sig no; fi", "%s && sig partial", "if %s || echo fb; then sig yes; else sig no; fi"};
+        long[] budgets = {1000, 16000, 64 * 1024};
+        java.util.Random rnd = new java.util.Random(33);
+        int cut = 0;
+        for (int i = 0; i < 200; i++) {
+            String script = wrap[rnd.nextInt(wrap.length)].formatted(src[rnd.nextInt(src.length)] + tail[rnd.nextInt(tail.length)]);
+            var = 256L * 1024 * 1024;
+            SIGS.clear();
+            k.errs.clear();
+            if (run(script, BIG).status() != 0) {
+                continue; // refused even with room: no ground truth
+            }
+            List<String> truth = List.copyOf(SIGS);
+            var = budgets[rnd.nextInt(budgets.length)];
+            SIGS.clear();
+            k.errs.clear();
+            var r = run(script, BIG);
+            if (r.status() == 0 && k.errs.isEmpty()) {
+                assertThat(SIGS).as(script + " at " + var).isEqualTo(truth);
+            } else {
+                cut++;
+                assertThat(r.status()).as(script + " at " + var + " " + k.errs).isNotZero();
+                assertThat(SIGS).as(script + " at " + var + ": no branch ran on cut data").isEmpty();
+            }
+        }
+        assertThat(cut).as("the stress really cuts").isPositive();
     }
 }

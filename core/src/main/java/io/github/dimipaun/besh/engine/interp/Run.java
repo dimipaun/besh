@@ -179,6 +179,9 @@ final class Run {
                     int c = exec(w.condition(), true);
                     failIfRefused(c, refused, w.position());
                     if (stop || c != 0) {
+                        if (stop) {
+                            st = c; // a fatal condition ends the loop with its own status, as `if` does
+                        }
                         break;
                     }
                     s.step(w.position());
@@ -216,7 +219,7 @@ final class Run {
     /** Resolves, authorizes and binds each stage in order, then executes; a denied or unknown command runs nothing. */
     /** A condition the budget cut reads as neither true nor false: the run ends (its pipeline already said why). */
     private void failIfRefused(int status, long refusalsBefore, Position pos) {
-        if (status != 0 && !fatal && refusals.get() > refusalsBefore) { // a fatal condition already said why
+        if (!fatal && refusals.get() > refusalsBefore) { // a fatal condition already said why
             throw Expander.tooBig(pos); // the fixed line, positioned: a refused condition is never a silent end
         }
     }
@@ -225,6 +228,7 @@ final class Run {
         if (els.size() > s.cfg.limits.maxPipelineDepth()) {
             throw new ScriptError(els.get(0).position(), "pipeline has too many stages", true);
         }
+        long refusedBefore = refusals.get();
         List<Executor.Stage> stages = new ArrayList<>();
         Output finalOut = out;
         FileOutput file = null;
@@ -317,6 +321,9 @@ final class Run {
                         s.dropDownload(downloadPath);
                     }
                 }
+            }
+            if (st == 0 && refusals.get() > refusedBefore) {
+                st = 1; // a refused block cut its data: a later stage must not turn that into success
             }
             return finish(st, checked);
         } finally {
@@ -430,7 +437,7 @@ final class Run {
                 }
                 return 0;
             } catch (SizeBudgetExceeded e) {
-                ctx.refused();
+                ctx.refused(); // counted first: the sync executor cancels the stage on its own refusal
                 if (ctx.isCancelled() || Thread.currentThread().isInterrupted()) {
                     return 1; // another stage failed first and said so: stop quietly
                 }
