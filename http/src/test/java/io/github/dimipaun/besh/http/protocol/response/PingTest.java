@@ -1,0 +1,76 @@
+package io.github.dimipaun.besh.http.protocol.response;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.http.wire.Event;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+class PingTest {
+
+    @Test
+    void pingAfterFiveSecondsOfSilence() {
+        Support s = new Support();
+        s.advanceSeconds(4);
+        s.writer.tick();
+        assertThat(s.lines()).isEmpty();
+        s.advanceSeconds(1);
+        s.writer.tick();
+        assertThat(s.lines()).containsExactly("{\"type\":\"ping\"}");
+        s.writer.tick(); // the ping itself restarts the silence
+        assertThat(s.lines()).hasSize(1);
+    }
+
+    @Test
+    void outputResetsTheSilence() {
+        Support s = new Support();
+        s.advanceSeconds(4);
+        s.writer.send(new Event.Out(Record.of("a", 1)));
+        s.advanceSeconds(4);
+        s.writer.tick();
+        assertThat(s.lines()).hasSize(1);
+    }
+
+    @Test
+    void noPingAfterEnd() {
+        Support s = new Support();
+        s.writer.send(new Event.End(0, Map.of()));
+        s.advanceSeconds(60);
+        s.writer.tick();
+        assertThat(s.lines()).hasSize(1);
+    }
+
+    @Test
+    void pingDoesNotCountAgainstTheOutputLimit() {
+        Support s = new Support(io.github.dimipaun.besh.security.DefaultLimits.builder().maxOutputBytes(200).build(), false);
+        for (int i = 0; i < 50; i++) {
+            s.advanceSeconds(5);
+            s.writer.tick();
+        }
+        assertThat(s.lines()).hasSize(50);
+        assertThat(s.writer.cancelled()).isFalse();
+    }
+
+    @Test
+    @Timeout(10)
+    void schedulerDrivesTicks() throws Exception {
+        Support s = new Support();
+        s.advanceSeconds(10);
+        var ses = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var f = s.writer.schedule(ses);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+            while (s.lines().isEmpty() && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+            }
+            f.cancel(false);
+            assertThat(s.lines()).contains("{\"type\":\"ping\"}");
+        } finally {
+            ses.shutdownNow();
+        }
+    }
+}
