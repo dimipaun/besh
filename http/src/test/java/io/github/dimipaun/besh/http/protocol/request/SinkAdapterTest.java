@@ -45,4 +45,30 @@ class SinkAdapterTest {
         new SinkAdapter(sink).end(0, racy);
         assertThat(sink.events()).containsExactly(new Event.Err("end variables exceed the output limit"));
     }
+
+    @Test
+    void aFailedVarsCopyIsLogged() {
+        var records = new java.util.ArrayList<java.util.logging.LogRecord>();
+        var jul = java.util.logging.Logger.getLogger(SinkAdapter.class.getName());
+        var handler = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                records.add(r);
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        jul.addHandler(handler);
+        try {
+            Map<String, Object> racy = new java.util.AbstractMap<>() {
+                @Override public java.util.Set<Entry<String, Object>> entrySet() {
+                    throw new java.util.ConcurrentModificationException();
+                }
+            };
+            new SinkAdapter(new RecordingEventSink()).end(0, racy);
+        } finally {
+            jul.removeHandler(handler);
+        }
+        assertThat(records).hasSize(1);
+        assertThat(records.get(0).getThrown()).isInstanceOf(java.util.ConcurrentModificationException.class);
+    }
 }

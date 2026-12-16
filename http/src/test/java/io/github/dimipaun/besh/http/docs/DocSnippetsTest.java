@@ -177,23 +177,25 @@ class DocSnippetsTest {
         // end snippet
         Besh besh = Besh.http(shell).options(options)
                 .authenticator(h -> Optional.of("alice"));
-        int port = besh.start();
-        // the handler thread is the request thread: the authenticator runs there, so it sets the tenant
-        probe = tenant;
-        Shell probing = Shell.builder().command(Probe.class).authorizer(AllowListAuthorizer.of("tenant"))
-                .contextPropagator(propagator).executor(new VirtualThreadExecutor(propagator, 64)).build();
-        Besh probeBesh = Besh.http(probing).authenticator(h -> {
-            tenant.set("t1");
-            return Optional.of("alice");
-        });
-        int probePort = probeBesh.start();
-        try (probeBesh) {
-            assertThat(post(probePort, "tenant")).contains("\"tenant\":\"t1\"").doesNotContain("null");
-        }
         try (besh) {
+            int port = besh.start();
+            // the handler thread is the request thread: the authenticator runs there, so it sets the tenant
+            probe = tenant;
+            Shell probing = Shell.builder().command(Probe.class).authorizer(AllowListAuthorizer.of("tenant"))
+                    .contextPropagator(propagator).executor(new VirtualThreadExecutor(propagator, 64)).build();
+            try (Besh probeBesh = Besh.http(probing).authenticator(h -> {
+                tenant.set("t1");
+                return Optional.of("alice");
+            })) {
+                int probePort = probeBesh.start();
+                assertThat(post(probePort, "tenant")).contains("\"tenant\":\"t1\"").doesNotContain("null");
+            }
             String body = post(port, "report");
             assertThat(body).contains("user alice").contains("\"ok\":true").contains("\"status\":0");
             assertThat(post(port, "report extra")).as("args predicate").doesNotContain("\"ok\":true");
+        } finally {
+            tenant.remove();
+            probe = null;
         }
     }
 
