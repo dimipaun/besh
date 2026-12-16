@@ -116,7 +116,7 @@ final class Words {
         if (p.isEmpty()) {
             throw ctx.error(abs, "expected a path after '@'");
         }
-        if (p.matches(".*[$`'\"].*")) {
+        if (p.chars().anyMatch(c -> "$`'\"".indexOf(c) >= 0)) {
             throw ctx.error(abs, "the path after '@' must be literal; expansions and quotes are not allowed");
         }
         return new PathRef(p, ctx.at(abs));

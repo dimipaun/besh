@@ -21,7 +21,9 @@ final class Statements extends TokenCursor {
     private static final Set<String> RESERVED = Set.of("then", "elif", "else", "fi", "do", "done", "in");
     private static final Set<String> UNSUPPORTED = Set.of("case", "esac", "function", "declare", "typeset");
     private static final Pattern ASSIGN = Pattern.compile("([A-Za-z_][A-Za-z0-9_]*)=");
-    private static final Pattern ARRAY_ASSIGN = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*\\[.*\\]=.*");
+    private static final Pattern ARRAY_ASSIGN = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*\\[.*\\]=.*", Pattern.DOTALL);
+    /** {@code name[} cut off by a newline or carriage return: the lexer ends the word, so ARRAY_ASSIGN cannot see the rest. */
+    private static final Pattern ARRAY_OPEN = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*\\[");
     private static final Pattern IDENT = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
     private static final Pattern JSON_SCALAR = Pattern.compile("-?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null");
 
@@ -137,7 +139,7 @@ final class Statements extends TokenCursor {
             if (w.endsWith("()")) {
                 throw err(t, "functions are not supported in v1");
             }
-            if (ARRAY_ASSIGN.matcher(w).matches()) {
+            if (ARRAY_ASSIGN.matcher(w).matches() || ARRAY_OPEN.matcher(w).matches()) {
                 throw err(t, "bash arrays are not supported in v1; use a list literal");
             }
             if (ASSIGN.matcher(w).lookingAt()) {

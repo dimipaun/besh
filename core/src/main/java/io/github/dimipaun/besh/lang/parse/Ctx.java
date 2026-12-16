@@ -74,7 +74,7 @@ final class Ctx {
             throw error(base + e.position().offset(), m.substring(0, m.lastIndexOf(" at ")));
         } catch (RuntimeException e) {
             // the parser promises ParseException only, whatever a lexer bug throws
-            throw error(base, "cannot parse literal");
+            throw error(base, "internal parser error");
         }
     }
 
