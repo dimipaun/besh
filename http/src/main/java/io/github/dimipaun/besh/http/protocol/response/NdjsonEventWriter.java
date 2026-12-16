@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /**
@@ -29,7 +30,7 @@ import java.util.function.LongSupplier;
  * not fit the output limit (the reserve included): then one {@code err} notice ("end variables exceed the output
  * limit") is written and the stream closes without an {@code end}, so a client treats it as cut off and keeps its
  * previous variables (docs/protocol.md). {@link #send} returns false for that end, the writer is ended but not
- * {@link #cancelled}, and {@link #close} stays idempotent. After the end (or after {@link #close}) (or after {@link #close}) every
+ * {@link #cancelled}, and {@link #close} stays idempotent. After the end (or after {@link #close}) every
  * {@link #send} returns false and writes nothing. A failed write marks the writer cancelled: {@link #cancelled}
  * turns true, {@link #onCancel} listeners run once, and later sends return false.
  *
@@ -61,15 +62,26 @@ import java.util.function.LongSupplier;
  * walk with a stop at the output budget bounds its logical size, so a value that shares subtrees (the same list
  * reused many times) is refused cheaply instead of being expanded in memory. The interpreter's
  * maxVariableBytes check is the primary defence; this is the writer's own backstop. (An {@code end} event deep-copies
- * its vars when it is built, before the writer sees it, so shared subtrees there are the interpreter's to bound.)
+ * its vars once, when it is built, keeping shared subtrees shared and refusing nesting past
+ * {@link io.github.dimipaun.besh.http.wire.ScriptRequest#MAX_DEPTH}; the writer does not copy them again, it only
+ * walks them, and a walk that overflows the stack takes the same notice path as oversize vars.)
  *
  * <p><b>Pings (F21).</b> {@link #tick} writes {@code {"type":"ping"}} when nothing was written for the ping
- * interval; {@link #schedule} calls it periodically. The clock is injectable, so tests never sleep.
+ * interval; {@link #schedule} calls it periodically. It is best effort: if a sender holds the lock (for instance
+ * blocked writing to a stalled client) the tick is skipped, so one slow client cannot stall a shared scheduler.
+ * The clock is injectable, so tests never sleep.
+ *
+ * <p><b>Minimum limit.</b> {@link Limits#maxOutputBytes()} must be at least {@link #MIN_OUTPUT_BYTES}: twice the
+ * size of the "output limit exceeded" notice, because half the limit (up to 64 KiB) is the reserve that holds
+ * the notice and the end line. Smaller limits are refused with {@link IllegalArgumentException}.
  */
 public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     /** Silence before a ping (F21). */
     public static final Duration PING_AFTER = Duration.ofSeconds(5);
     private static final long MAX_RESERVE = 64 * 1024;
+    private static final String LIMIT_NOTICE = "{\"type\":\"err\",\"message\":\"output limit exceeded\"}";
+    /** Smallest accepted {@link Limits#maxOutputBytes()}: the reserve (half of it) must hold the limit notice. */
+    public static final long MIN_OUTPUT_BYTES = 2 * (LIMIT_NOTICE.length() + 1);
     /** Most distinct fields a rendered table may have. */
     static final int MAX_COLUMNS = 256;
     /**
@@ -81,7 +93,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     static final long BYTES_PER_CELL = 64;
     private static final JsonRenderer JSON = new JsonRenderer(); // what TableRenderer uses for nested cells
 
-    private final Object lock = new Object();
+    private final ReentrantLock lock = new ReentrantLock();
     private final OutputStream out;
     private final long budget;
     private final long hardMax;
@@ -133,6 +145,9 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
             Duration pingAfter) {
         this.out = out;
         this.hardMax = limits.maxOutputBytes();
+        if (hardMax < MIN_OUTPUT_BYTES) {
+            throw new IllegalArgumentException("maxOutputBytes must be at least " + MIN_OUTPUT_BYTES);
+        }
         this.budget = hardMax - Math.min(hardMax / 2, MAX_RESERVE);
         this.render = renderText;
         this.maxRows = limits.maxBufferedRows();
@@ -146,33 +161,56 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     @Override
     public boolean send(Event event) {
         boolean ok;
-        List<Runnable> fire = List.of();
-        synchronized (lock) {
-            // after a failed write nothing can be written; after truncation only end still can
-            ok = !ended && !failed && (!truncated || event instanceof Event.End) && dispatch(event);
-            if (cancelled() && !listeners.isEmpty()) {
-                fire = new ArrayList<>(listeners);
-                listeners.clear();
-            }
+        List<Runnable> fire;
+        lock.lock();
+        try {
+            ok = sendLocked(event);
+            fire = takeListeners();
+        } finally {
+            lock.unlock();
         }
+        run(fire);
+        return ok;
+    }
+
+    /** After a failed write nothing can be written; after truncation only end still can. */
+    private boolean sendLocked(Event event) {
+        return !ended && !failed && (!truncated || event instanceof Event.End) && dispatch(event);
+    }
+
+    private List<Runnable> takeListeners() {
+        if (!cancelled() || listeners.isEmpty()) {
+            return List.of();
+        }
+        List<Runnable> fire = new ArrayList<>(listeners);
+        listeners.clear();
+        return fire;
+    }
+
+    private static void run(List<Runnable> fire) { // never under the lock
         for (Runnable r : fire) {
             try {
                 r.run();
             } catch (Throwable ignored) { // one failing listener must not stop the others
             }
         }
-        return ok;
     }
 
-    /** Writes a ping if nothing was written for the ping interval; a no-op once ended or cancelled. */
+    /** Writes a ping if nothing was written for the ping interval; a no-op once ended or cancelled, or if the lock is busy. */
     public void tick() {
-        boolean due;
-        synchronized (lock) {
-            due = !ended && !failed && !truncated && nanos.getAsLong() - lastWrite >= pingAfterNanos;
+        if (!lock.tryLock()) {
+            return; // a sender holds it, maybe stalled in the stream: ping is best effort
         }
-        if (due) { // outside the lock: a failed write runs cancel listeners
-            send(new Event.Ping());
+        List<Runnable> fire = List.of();
+        try {
+            if (!ended && !failed && !truncated && nanos.getAsLong() - lastWrite >= pingAfterNanos) {
+                sendLocked(new Event.Ping());
+                fire = takeListeners();
+            }
+        } finally {
+            lock.unlock();
         }
+        run(fire);
     }
 
     /**
@@ -183,7 +221,8 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
      */
     public ScheduledFuture<?> schedule(ScheduledExecutorService scheduler) {
         ScheduledFuture<?> f = scheduler.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
-        synchronized (lock) {
+        lock.lock();
+        try {
             if (ticks != null) {
                 ticks.cancel(false);
             }
@@ -191,21 +230,29 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
             if (ended || failed || truncated) {
                 f.cancel(false);
             }
+        } finally {
+            lock.unlock();
         }
         return f;
     }
 
     /** Test hook: whether held records are still headed for the table render. */
     boolean rendering() {
-        synchronized (lock) {
+        lock.lock();
+        try {
             return render && !failed && !truncated;
+        } finally {
+            lock.unlock();
         }
     }
 
     /** Test hook: the bound, in bytes, on the memory the table render of the held records would need. */
     long estimateBytes() {
-        synchronized (lock) {
+        lock.lock();
+        try {
             return tableBytes();
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -217,8 +264,11 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
 
     /** Returns true once a write failed or the output limit was hit: the pipeline must stop. */
     public boolean cancelled() {
-        synchronized (lock) {
+        lock.lock();
+        try {
             return failed || truncated;
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -229,11 +279,14 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
      * @param listener the listener
      */
     public void onCancel(Runnable listener) {
-        synchronized (lock) {
+        lock.lock();
+        try {
             if (!cancelled()) {
                 listeners.add(listener);
                 return;
             }
+        } finally {
+            lock.unlock();
         }
         listener.run();
     }
@@ -241,8 +294,11 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     /** Stops accepting events without writing {@code end}; the response is then a cut-off one. */
     @Override
     public void close() {
-        synchronized (lock) {
+        lock.lock();
+        try {
             markEnded();
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -430,13 +486,12 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
 
     private boolean finish(Event.End end) {
         boolean flushed = flushHeld();
-        int status = end.status() == 0 && (!flushed || truncated) ? 1 : end.status();
-        String l = null;
-        try {
-            l = line(new Event.End(status, end.vars()));
-        } catch (IllegalArgumentException unserializable) {
-            // no end line: see below
+        if (failed) { // a torn line is on the wire: nothing may follow it
+            markEnded();
+            return false;
         }
+        int status = end.status() == 0 && (!flushed || truncated) ? 1 : end.status();
+        String l = endLine(status, end.vars());
         markEnded();
         if (l == null || total + size(l) > hardMax) {
             // vars cannot be delivered: a notice and no end, so the client keeps its previous vars (it sees a cut-off stream)
@@ -447,6 +502,15 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
             return false;
         }
         return write(l, true);
+    }
+
+    /** The end line, or null if the vars are unserializable, too large to count, or too deep for this thread's stack. */
+    private String endLine(int status, java.util.Map<String, Object> vars) {
+        try { // vars were copied once when the End was built; copying again here could overflow the stack
+            return escapeSeparators(codec.write(checked(Record.of("type", "end", "status", status, "vars", vars))));
+        } catch (IllegalArgumentException | StackOverflowError bad) {
+            return null;
+        }
     }
 
     /** Writes one line, counted against the budget unless {@code counted} is false. */
@@ -498,7 +562,10 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
 
     /** The event as a record, refused (like the codec does) if its logical size already exceeds the output limit. */
     private Record checked(Event e) {
-        Record r = toRecord(e);
+        return checked(toRecord(e));
+    }
+
+    private Record checked(Record r) {
         if (weight(r, 0, hardMax) > hardMax) {
             throw new IllegalArgumentException("value too large");
         }

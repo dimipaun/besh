@@ -48,4 +48,48 @@ class ScriptRequestTest {
         vars.put("b", 2);
         assertThat(end.vars()).containsOnlyKeys("a");
     }
+
+    private static Object nest(int containers) {
+        Object o = "leaf";
+        for (int i = 0; i < containers; i++) {
+            o = i % 2 == 0 ? java.util.List.of(o) : Map.of("k", o);
+        }
+        return o;
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void sharedSubtreesStayShared() { // 2^30 logical leaves: expanding them ran the caller out of memory
+        Object a = java.util.List.of();
+        for (int i = 0; i < 30; i++) {
+            a = java.util.List.of(a, a);
+        }
+        Map<String, Object> vars = new HashMap<>();
+        vars.put("x", a);
+        vars.put("y", a);
+        var end = new Event.End(0, vars);
+        assertThat(end.vars().get("x")).isSameAs(end.vars().get("y"));
+        Object l = end.vars().get("x");
+        for (int i = 0; i < 30; i++) {
+            var pair = (java.util.List<?>) l;
+            assertThat(pair.get(0)).as("level " + i).isSameAs(pair.get(1));
+            l = pair.get(0);
+        }
+    }
+
+    @Test
+    void nestingAtTheCapIsCopied() {
+        assertThat(new Event.End(0, Map.of("v", nest(ScriptRequest.MAX_DEPTH))).vars()).containsKey("v");
+    }
+
+    @Test
+    void nestingOneOverTheCapIsRefused() {
+        assertThatThrownBy(() -> new Event.End(0, Map.of("v", nest(ScriptRequest.MAX_DEPTH + 1))))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void nestingThreeThousandDeepIsRefusedNotAStackOverflow() { // runs on the normal test stack
+        assertThatThrownBy(() -> new Event.End(0, Map.of("v", nest(3000)))).isInstanceOf(IllegalArgumentException.class);
+    }
 }

@@ -129,4 +129,38 @@ class PingTest {
             ses.shutdownNow();
         }
     }
+
+    @Test
+    @Timeout(20)
+    void aSenderStalledInTheStreamDoesNotStallTick() throws Exception {
+        java.util.concurrent.CountDownLatch inWrite = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Support s = new Support(new java.io.OutputStream() {
+            @Override public void write(int b) {
+                inWrite.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        s.advanceSeconds(10);
+        var sender = Executors.newSingleThreadExecutor();
+        var ticker = Executors.newSingleThreadExecutor();
+        try {
+            sender.submit(() -> s.writer.send(new Event.Out(Record.of("a", 1))));
+            assertThat(inWrite.await(5, TimeUnit.SECONDS)).isTrue();
+            var tick = ticker.submit(s.writer::tick);
+            try {
+                tick.get(2, TimeUnit.SECONDS); // best effort: a busy lock means skip this tick
+            } catch (java.util.concurrent.TimeoutException stalled) {
+                throw new AssertionError("tick waited for the lock held by a stalled sender");
+            }
+        } finally {
+            release.countDown();
+            sender.shutdown();
+            ticker.shutdown();
+        }
+    }
 }

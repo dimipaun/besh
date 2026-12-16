@@ -35,7 +35,14 @@ final class SinkAdapter implements ResultSink {
     public void end(int status, Map<String, Object> variables) {
         if (!ended) {
             ended = true;
-            send(new Event.End(status, variables));
+            Event end;
+            try {
+                end = new Event.End(status, variables);
+            } catch (IllegalArgumentException tooDeep) {
+                // the writer's outcome for oversize vars: one notice and no end, so the client keeps its variables
+                end = new Event.Err("end variables exceed the output limit");
+            }
+            send(end);
         }
     }
 

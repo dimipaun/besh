@@ -62,6 +62,8 @@ final class Harness {
     final TestClock clock = new TestClock();
     final InMemoryFileStager stager;
     final RecordingEventSink sink = new RecordingEventSink();
+    /** The status of every {@code Response.start} call, in order. */
+    final List<Integer> starts = new ArrayList<>();
     final DefaultProtocolHandler handler;
 
     Harness() {
@@ -117,6 +119,7 @@ final class Harness {
             handler.handle(method, ProtocolHandler.headers(headers), new ByteArrayInputStream(body),
                     (s, ct, h) -> {
                         status[0] = s;
+                        starts.add(s);
                         type[0] = ct;
                         extra.putAll(h);
                         return new OutputStream() {

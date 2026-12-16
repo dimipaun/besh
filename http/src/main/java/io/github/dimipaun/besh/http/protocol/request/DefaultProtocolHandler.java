@@ -139,9 +139,13 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
 
     /** Reads at most the body limit plus one byte, so an oversize body is refused before it is held. */
     private byte[] readBounded(InputStream in) throws IOException {
-        long max = limits.maxBodyBytes();
-        byte[] b = in.readNBytes((int) Math.min(max == Long.MAX_VALUE ? max : max + 1, Integer.MAX_VALUE - 8));
-        if (b.length > max) {
+        return readBounded(in, limits.maxBodyBytes(), Integer.MAX_VALUE - 8);
+    }
+
+    static byte[] readBounded(InputStream in, long max, int arrayLimit) throws IOException {
+        int cap = (int) Math.min(max == Long.MAX_VALUE ? max : max + 1, arrayLimit); // long math: max + 1 may not fit an int
+        byte[] b = in.readNBytes(cap);
+        if (b.length >= cap) { // max + 1 bytes, or no room left to tell: either way over what can be served
             throw Refusal.of(413, "request body too large");
         }
         return b;
@@ -243,6 +247,9 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
             Map<String, String> cors) throws IOException {
         Lazy out = new Lazy(response, headers(cors, Map.of()));
         EventSink sink = open(out, req.renderText());
+        if (sink == null) {
+            return;
+        }
         try {
             service.run(user, req.script(), req.vars(), files, req.flags(), confirmed, new SinkAdapter(sink));
         } catch (RuntimeException e) {
@@ -262,6 +269,10 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         }
         Lazy out = new Lazy(response, headers(cors, Map.of()));
         EventSink sink = open(out, req.renderText());
+        if (sink == null) {
+            return;
+        }
+        boolean refuse = false;
         try {
             boolean live = true;
             if (c.localFile()) {
@@ -274,17 +285,34 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
             if (live) {
                 sink.send(new Event.End(0, Map.of()));
             }
+        } catch (RuntimeException e) {
+            log.accept("sink failed: " + e.getClass().getName());
+            refuse = !out.started(); // else bytes are out: close, and the client sees a cut-off stream
         } finally {
-            finish(sink, out);
+            if (refuse) {
+                closeQuietly(sink); // not out: closing it would start the 200
+            } else {
+                finish(sink, out);
+            }
+        }
+        if (refuse) {
+            throw Refusal.of(500, "internal error");
         }
     }
 
-    /** A throwing sink factory must still get a JSON 500, so the 200 starts only with the first byte or the close. */
-    private EventSink open(OutputStream out, boolean render) {
+    /**
+     * A throwing sink factory must still get a JSON 500, so the 200 starts only with the first byte or the close.
+     * If it threw after writing, the 200 is out: the stream is closed (the client sees it cut off) and null returned.
+     */
+    private EventSink open(Lazy out, boolean render) throws IOException {
         try {
             return sinks.open(out, render);
         } catch (RuntimeException e) {
             log.accept("sink factory failed: " + e.getClass().getName());
+            if (out.started()) {
+                out.close();
+                return null;
+            }
             throw Refusal.of(500, "internal error");
         }
     }
@@ -297,6 +325,10 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         Lazy(Response response, Map<String, String> headers) {
             this.response = response;
             this.headers = headers;
+        }
+
+        boolean started() {
+            return out != null;
         }
 
         private OutputStream out() throws IOException {
@@ -320,6 +352,16 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
 
         @Override public void close() throws IOException {
             out().close();
+        }
+    }
+
+    private static void closeQuietly(EventSink sink) {
+        try {
+            if (sink instanceof AutoCloseable c) {
+                c.close();
+            }
+        } catch (Exception ignored) {
+            // a sink that cannot close has nothing left to lose
         }
     }
 

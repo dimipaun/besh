@@ -134,4 +134,20 @@ class CsrfTest {
     void otherMethodsAre405() {
         assertThat(h.send("GET", Harness.good(), "\nusers".getBytes(StandardCharsets.UTF_8)).status()).isEqualTo(405);
     }
+
+    @Test
+    void exposeHeadersIsAbsentWithoutAnOriginAndOnA403() {
+        assertThat(post(Harness.good()).headers()).doesNotContainKey("Access-Control-Expose-Headers");
+        Map<String, List<String>> noAuth = Map.of("Content-Type", List.of("application/x-besh"));
+        assertThat(post(noAuth).headers()).doesNotContainKey("Access-Control-Expose-Headers");
+        Harness.Result foreign = post(Harness.with("Origin", "https://evil.example"));
+        assertThat(foreign.status()).isEqualTo(403);
+        assertThat(foreign.headers()).doesNotContainKey("Access-Control-Expose-Headers");
+    }
+
+    @Test
+    void exposeHeadersIsPresentForAnAllowedOrigin() {
+        assertThat(post(Harness.with("Origin", OK)).headers())
+                .containsEntry("Access-Control-Expose-Headers", "Retry-After, WWW-Authenticate");
+    }
 }
