@@ -67,6 +67,8 @@ The status is sent before any output.
 
 **Transport 413.** The HTTP transport may answer the size limit before the protocol handler runs: a backstop that sends `413` with `Content-Type: application/json`, `{"error": "request body too large"}` and no CORS headers. The precedence list applies to the protocol handler. A deployment should set the transport cap above the handler's cap, so that the handler's 413 normally wins.
 
+**Malformed framing.** The transport may refuse malformed HTTP framing (invalid, signed or conflicting `Content-Length` / `Transfer-Encoding`) with a 400 JSON body `{"error":"bad request","where":"header"}`, no CORS headers and `Connection: close`, before the protocol handler runs; the JDK's own HTTP layer may answer some malformed framing first with its own non-JSON 400 or 501.
+
 **Echoed variables.** Every `end.vars` entry the server emits is a valid `Var` under the server's own limits, so a client that echoes them back never locks itself into 400s. If a 400 with `where` = `header` still names a `Var` (an `invalid Var` or `duplicate Var` error), the client drops the `Var` header at the reported body `line` and reposts, without reading the `error` text.
 
 Error and 428 bodies are one JSON object, `Content-Type: application/json`.

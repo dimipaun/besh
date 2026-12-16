@@ -69,7 +69,7 @@ public final class JdkHttpTransport implements AutoCloseable {
     private static final Pattern TOKEN = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
     private static final byte[] ERROR_500 = "internal error\n".getBytes(StandardCharsets.UTF_8);
     private static final byte[] ERROR_413 = "{\"error\":\"request body too large\"}".getBytes(StandardCharsets.UTF_8);
-    private static final byte[] ERROR_400 = "bad request\n".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] ERROR_400 = "{\"error\":\"bad request\",\"where\":\"header\"}".getBytes(StandardCharsets.UTF_8);
     private static final byte[] ERROR_404 = "not found\n".getBytes(StandardCharsets.UTF_8);
     private static final String TEXT = "text/plain; charset=utf-8";
     private static final Set<String> FRAMING = Set.of("content-length", "transfer-encoding", "connection",
@@ -265,7 +265,8 @@ public final class JdkHttpTransport implements AutoCloseable {
         var lengths = ex.getRequestHeaders().get("Content-Length");
         if (lengths != null && (lengths.size() > 1 || !lengths.getFirst().matches("[0-9]+")
                 || ex.getRequestHeaders().containsKey("Transfer-Encoding"))) { // ambiguous framing, or "+5": refuse, never guess
-            fail(ex, 400, TEXT, ERROR_400);
+            ex.getResponseHeaders().set("Connection", "close"); // RFC 9112 6.3: the framing is untrustworthy
+            fail(ex, 400, JSON, ERROR_400);
             return;
         }
         String cl = lengths == null ? null : lengths.getFirst();
