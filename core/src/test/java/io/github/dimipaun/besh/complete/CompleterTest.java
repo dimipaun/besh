@@ -1,0 +1,152 @@
+package io.github.dimipaun.besh.complete;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.dimipaun.besh.api.Candidate;
+import io.github.dimipaun.besh.api.CommandInfo;
+import io.github.dimipaun.besh.api.CommandInfo.OptionInfo;
+import io.github.dimipaun.besh.api.CommandRegistry;
+import io.github.dimipaun.besh.api.Completion;
+import io.github.dimipaun.besh.api.InputKind;
+import io.github.dimipaun.besh.api.OutputKind;
+import io.github.dimipaun.besh.api.ShellCommand;
+import io.github.dimipaun.besh.security.AllowListAuthorizer;
+import io.github.dimipaun.besh.security.DefaultLimits;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+class CompleterTest {
+    private static CommandInfo info(String name, OptionInfo... opts) {
+        return new CommandInfo(name, List.of(opts), InputKind.NONE, OutputKind.TEXT, Optional.empty());
+    }
+
+    private static final Map<String, CommandInfo> ALL = new LinkedHashMap<>();
+    static {
+        for (CommandInfo c : List.of(
+                info("list-users", new OptionInfo(List.of("--role", "-r"), "the role", List.of("admin", "user")),
+                        new OptionInfo(List.of("--limit"), "max rows", List.of())),
+                info("grep"), info("audit-log", new OptionInfo(List.of("--secret"), "hidden opt", List.of("x"))),
+                info("echo"))) {
+            ALL.put(c.name(), c);
+        }
+    }
+
+    private final CommandRegistry registry = new CommandRegistry() {
+        public Collection<CommandInfo> commands() { return ALL.values(); }
+        public Optional<CommandInfo> find(String n) { return Optional.ofNullable(ALL.get(n)); }
+        public ShellCommand instantiate(String n, List<Object> a) { throw new UnsupportedOperationException(); }
+    };
+    private final DefaultCompleter completer = new DefaultCompleter(registry,
+            AllowListAuthorizer.of("list-users", "grep", "echo"), DefaultLimits.defaults());
+    private final Map<String, Object> vars = Map.of("owner", Map.of("role", "x", "name", "y"), "ids", List.of(1),
+            "other", "s");
+
+    private Completion at(String line) {
+        return completer.complete("u", line, line.length(), vars);
+    }
+
+    private List<String> texts(String line) {
+        return at(line).candidates().stream().map(Candidate::text).toList();
+    }
+
+    @Test
+    void hidesCommandsTheCallerMayNotRun() {
+        assertThat(texts("")).containsExactly("echo", "grep", "list-users");
+        assertThat(texts("a")).isEmpty(); // audit-log is denied: no prefix hint either
+        assertThat(texts("l")).containsExactly("list-users");
+    }
+
+    @Test
+    void commandAfterPipeSemicolonAndOr() {
+        for (String s : List.of("echo hi | g", "echo hi; g", "echo hi && g", "echo hi || g", "echo hi\ng")) {
+            assertThat(texts(s)).as(s).containsExactly("grep");
+        }
+    }
+
+    @Test
+    void afterDashOffersOptionsWithDescriptions() {
+        Completion c = at("list-users --");
+        assertThat(c.candidates()).containsExactly(new Candidate("--limit", "max rows"),
+                new Candidate("--role", "the role"));
+        assertThat(texts("list-users -r")).containsExactly("-r");
+    }
+
+    @Test
+    void optionValueOffersDeclaredValues() {
+        assertThat(texts("list-users --role ")).containsExactly("admin", "user");
+        assertThat(texts("list-users --role a")).containsExactly("admin");
+        assertThat(texts("list-users --limit ")).isEmpty();
+    }
+
+    @Test
+    void noLeakOfDeniedCommandOptionsOrValues() {
+        assertThat(texts("audit-log --")).isEmpty();
+        assertThat(texts("audit-log --secret ")).isEmpty();
+        assertThat(texts("nosuch --")).isEmpty(); // unknown looks the same as denied
+        assertThat(texts("nosuch")).isEmpty();
+    }
+
+    @Test
+    void afterDollarOffersVariableNames() {
+        assertThat(texts("echo $")).containsExactly("$ids", "$other", "$owner");
+        assertThat(texts("echo $o")).containsExactly("$other", "$owner");
+    }
+
+    @Test
+    void afterDotOffersFields() {
+        assertThat(texts("echo $owner.")).containsExactly("$owner.name", "$owner.role");
+        assertThat(texts("echo $owner.r")).containsExactly("$owner.role");
+        assertThat(texts("echo $other.")).isEmpty();
+        assertThat(texts("echo $nope.")).isEmpty();
+    }
+
+    @Test
+    void afterAtSignIsLocalFileWithNoCandidates() {
+        Completion c = at("grep @da");
+        assertThat(c.localFile()).isTrue();
+        assertThat(c.candidates()).isEmpty();
+        assertThat(at("echo hi > @").localFile()).isTrue();
+        assertThat(at("echo").localFile()).isFalse();
+    }
+
+    @Test
+    void cursorAtZeroAndMidWord() {
+        assertThat(completer.complete("u", "list-users", 0, vars).candidates()).hasSize(3);
+        assertThat(completer.complete("u", "gre echo", 3, vars).candidates()).extracting(Candidate::text)
+                .containsExactly("grep");
+        assertThat(completer.complete("u", "grep", 99, vars).candidates()).hasSize(1); // clamped
+        assertThat(completer.complete("u", "grep", -5, vars).candidates()).hasSize(3);
+    }
+
+    @Test
+    void unicodeAndSurrogates() {
+        String line = "echo 😀 | g";
+        assertThat(texts(line)).containsExactly("grep");
+        String emoji = "echo 😀";
+        for (int i = 0; i <= emoji.length(); i++) { // no cursor position throws
+            completer.complete("u", emoji, i, vars);
+        }
+        assertThat(completer.complete("u", "😀x", 1, vars).candidates()).hasSize(3);
+        assertThat(texts("é")).isEmpty();
+    }
+
+    @Test
+    void partialQuoteDegradesQuietly() {
+        assertThat(texts("echo \"abc")).isEmpty();
+        assertThat(texts("echo \"a b ")).isEmpty();
+        assertThat(texts("echo 'x | g")).isEmpty();
+        assertThat(texts("echo [1, 2")).isEmpty();
+        assertThat(texts("echo \"$")).isEmpty() ;
+        assertThat(at("echo \"x\" $o").candidates()).hasSize(2);
+    }
+
+    @Test
+    void nullsNeverThrow() {
+        assertThat(completer.complete("u", null, 0, null).candidates()).isEmpty();
+        assertThat(completer.complete("u", "echo $", 6, null).candidates()).isEmpty();
+    }
+}
