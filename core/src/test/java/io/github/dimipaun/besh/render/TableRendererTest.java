@@ -81,4 +81,10 @@ class TableRendererTest {
         String out = r.render(List.of(Record.of("a", 1), Record.text("--"), Record.of("bb", 2)));
         assertThat(out).isEqualTo("a\n1\n--\nbb\n2\n");
     }
+
+    @Test
+    void onlyPaddingIsStrippedFromRowEnds() {
+        String out = r.render(List.of(Record.of("a", 1, "b", "x\u3000"), Record.of("a", 2, "b", "y\u2028")));
+        assertThat(out).isEqualTo("a  b\n1  x\u3000\n2  y\u2028\n");
+    }
 }

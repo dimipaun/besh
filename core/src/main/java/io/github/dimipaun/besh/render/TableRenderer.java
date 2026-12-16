@@ -75,7 +75,8 @@ public final class TableRenderer implements Renderer {
                 }
                 row.append(line[i]).append(" ".repeat(width[i] - width(line[i])));
             }
-            sb.append(row.toString().stripTrailing()).append('\n');
+            while (row.length() > 0 && row.charAt(row.length() - 1) == ' ') row.setLength(row.length() - 1); // padding only, not other whitespace
+            sb.append(row).append('\n');
         }
     }
 

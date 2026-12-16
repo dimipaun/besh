@@ -234,6 +234,16 @@ class RecordJsonTest {
     }
 
     @Test
+    void writeStackOverflowBackstopRefusesCleanly() throws Exception {
+        Object chain = 1;
+        for (int i = 0; i < 50_000; i++) chain = List.of(chain);
+        Object deep = chain;
+        var wide = RecordJson.bounded(1_000_000, 1 << 20, 10); // depth bound out of reach, so only the backstop can answer
+        assertThat(onTinyStack(() -> wide.write(Record.of("k", deep))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("nesting too deep");
+    }
+
+    @Test
     void sharedSubstructureIsNotACycle() {
         List<Object> shared = List.of(1);
         assertThat(RecordJson.toJson(Record.of("a", shared, "b", List.of(shared, shared)))).isEqualTo("{\"a\":[1],\"b\":[[1],[1]]}");

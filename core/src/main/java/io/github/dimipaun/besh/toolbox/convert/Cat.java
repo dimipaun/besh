@@ -10,8 +10,8 @@ import picocli.CommandLine.Command;
 import picocli.CommandLine.Parameters;
 
 /**
- * Emits the lines of staged objects. It never touches the server filesystem (D22). There is no per-line cap: memory
- * per line is bounded by the staged object size ({@code maxStagedObjectBytes}).
+ * Emits the lines of staged objects. It never touches the server filesystem (D22). A line longer than
+ * {@code maxVariableBytes} is refused (status 1) before it is read whole.
  */
 @Command(name = "cat", description = "Print the lines of staged objects")
 @Accepts(InputKind.NONE)
@@ -38,10 +38,29 @@ public class Cat implements ShellCommand {
                 return 1;
             }
             try (var r = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-                for (String line; (line = r.readLine()) != null;) {
+                long max = ctx.limits().maxVariableBytes();
+                var sb = new StringBuilder();
+                boolean skipLf = false; // a line ends at \n, \r or \r\n, as BufferedReader.readLine does
+                for (int c = r.read(); c != -1; c = r.read()) {
+                    if (skipLf && c == '\n') {
+                        skipLf = false;
+                        continue;
+                    }
+                    skipLf = false;
+                    if (c != '\n' && c != '\r') {
+                        if (sb.length() >= max) {
+                            out.err("cat: line exceeds the size limit");
+                            return 1;
+                        }
+                        sb.append((char) c);
+                        continue;
+                    }
+                    skipLf = c == '\r';
                     if (ctx.isCancelled()) return ConvertCommands.CANCELLED;
-                    if (!out.print(line)) return 0;
+                    if (!out.print(sb.toString())) return 0;
+                    sb.setLength(0);
                 }
+                if (sb.length() > 0 && !out.print(sb.toString())) return 0;
             } catch (IOException e) {
                 out.err("cat: read error");
                 return 1;

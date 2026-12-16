@@ -14,7 +14,7 @@ import picocli.CommandLine.Option;
 /**
  * Text to records: whitespace fields f1.. by default, or CSV, JSON lines, a delimiter or a pattern (RE2 syntax).
  * A line that is too long for, or too complex for, the pattern is reported and skipped and the run ends with status 1
- * (grep stops with 2 instead). An explicit name that equals a generated {@code fN}, or any duplicate name, is an error
+ * (grep stops with 2 instead). A line longer than {@code maxVariableBytes} is reported and skipped the same way. An explicit name that equals a generated {@code fN}, or any duplicate name, is an error
  * (status 2); a bad header line also stops with status 2.
  */
 @Command(name = "t2r", description = "Turn text lines into records")
@@ -70,6 +70,12 @@ public class T2r implements ShellCommand {
         for (String line; (line = in.readLine()) != null;) {
             if (ctx.isCancelled()) return ConvertCommands.CANCELLED;
             if (line.isBlank()) continue;
+            if (line.length() > ctx.limits().maxVariableBytes()) {
+                out.err("t2r: line exceeds the size limit");
+                if (headerPending) return 2;
+                status = 1;
+                continue;
+            }
             List<String> values;
             if (json) {
                 int st = emitJson(line, out);

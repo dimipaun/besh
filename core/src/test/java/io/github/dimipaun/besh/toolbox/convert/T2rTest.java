@@ -172,4 +172,14 @@ class T2rTest {
     void badPatternMessageNamesTheLimit() {
         assertThat(t2r(List.of("--pattern", "("), "x").errors.get(0)).contains("4096");
     }
+
+    @Test
+    void lineOverTheBoundIsReportedAndSkipped() {
+        for (var mode : List.of("--json", "--csv")) {
+            var r = Fakes.runBounded(new T2r(), List.of(mode), Map.of(), Fakes.text("{\"a\":\"" + "x".repeat(20) + "\"}", "{\"a\":1}"), 10);
+            assertThat(r.status).as(mode).isEqualTo(1);
+            assertThat(r.errors).as(mode).containsExactly("t2r: line exceeds the size limit");
+            assertThat(r.records).as(mode).hasSize(1);
+        }
+    }
 }
