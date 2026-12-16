@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
-/** Feeds the events of fixtures 01, 06, 09 and 17 straight into the writer; no ShellServiceStub. */
+/** Feeds the events of fixtures 01, 06, 09 and 17 straight into the writer; no stub service. */
 class ResponseFixturesTest {
 
     private static Fixture fixture(String name) {
