@@ -1,6 +1,10 @@
 package io.github.dimipaun.besh.util;
 
 import java.time.Instant;
+import com.google.re2j.Matcher;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 
@@ -36,12 +40,40 @@ public final class RegexGuard {
      */
     public static boolean find(
             SafeRegex regex, CharSequence input, Instant deadline, BooleanSupplier cancelled, int maxLen) {
+        return match(regex, input, deadline, cancelled, maxLen) != null;
+    }
+
+    /**
+     * Like {@link #find}, but returns the capture groups 1..n of the first match as an immutable list (empty if the
+     * pattern has no groups), or null if there is no match. A group that did not participate in the match (an unmatched
+     * optional group) is the empty string, so it is indistinguishable from a group that matched empty. Same guarantees
+     * as {@link #find}; the input is never echoed.
+     *
+     * @throws RegexBudgetExceeded on too-long input, deadline, cancellation or stack overflow
+     * @throws NullPointerException if any reference argument is null
+     */
+    public static List<String> groups(
+            SafeRegex regex, CharSequence input, Instant deadline, BooleanSupplier cancelled, int maxLen) {
+        var m = match(regex, input, deadline, cancelled, maxLen);
+        if (m == null) return null;
+        var out = new ArrayList<String>(m.groupCount());
+        for (int i = 1; i <= m.groupCount(); i++) {
+            var g = m.group(i);
+            out.add(g == null ? "" : g);
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    /** The matcher positioned on the first match, or null. Shared by find and groups; extracts nothing. */
+    private static Matcher match(
+            SafeRegex regex, CharSequence input, Instant deadline, BooleanSupplier cancelled, int maxLen) {
         Objects.requireNonNull(regex, "regex");
         Objects.requireNonNull(input, "input");
         var guarded = new DeadlineCharSequence(input, maxLen, deadline, cancelled);
         guarded.check();
         try {
-            return regex.pattern.matcher(guarded).find();
+            var m = regex.pattern.matcher(guarded);
+            return m.find() ? m : null;
         } catch (StackOverflowError e) {
             throw new RegexBudgetExceeded(RegexBudgetExceeded.Reason.TOO_COMPLEX);
         }
