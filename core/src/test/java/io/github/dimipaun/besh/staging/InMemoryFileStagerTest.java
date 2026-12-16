@@ -28,12 +28,15 @@ class InMemoryFileStagerTest {
     void deleteIsIdempotentAndReleasesQuota() throws IOException {
         var s = Fixtures.stager(clock, Fixtures.limits(10, 1, 300));
         put(s, "alice", "a", 1);
+        put(s, "bob", "a", 1);
         assertThrows(IOException.class, () -> put(s, "alice", "b", 1));
         s.delete("alice", "a");
         s.delete("alice", "a");      // twice is safe
         s.delete("alice", "never");  // unknown is a no-op
         s.delete("carol", "a");      // unknown user too
         assertThrows(IOException.class, () -> s.open("alice", "a"));
+        assertDoesNotThrow(() -> s.open("bob", "a").close()); // another user's same name is untouched
+        assertThrows(IOException.class, () -> put(s, "bob", "b", 1)); // and bob's quota still counts it
         put(s, "alice", "b", 1);
         assertThrows(IllegalArgumentException.class, () -> s.delete("alice", "../x"));
     }

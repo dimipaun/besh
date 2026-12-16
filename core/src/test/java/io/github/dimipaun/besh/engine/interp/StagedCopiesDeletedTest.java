@@ -119,4 +119,85 @@ class StagedCopiesDeletedTest {
                         Instant.now().plus(Duration.ofMinutes(1)), () -> false), k.out);
         assertThat(r.status()).isZero();
     }
+
+    /** A stager whose openForReading waits on a latch and ignores interrupts, so an executor must abandon the stage. */
+    private FileStager stubborn(java.util.concurrent.CountDownLatch release, java.util.concurrent.CountDownLatch deleted) {
+        return new FileStager() {
+            public Target mintUpload(String u) { return k.stager.mintUpload(u); }
+            public Target mintDownload(String u, String n) { return k.stager.mintDownload(u, n); }
+            public boolean validate(String u, Direction d, String h) { return k.stager.validate(u, d, h); }
+            public InputStream openForReading(String u, String h) throws IOException {
+                boolean interrupted = false;
+                while (release.getCount() > 0) {
+                    try { release.await(); } catch (InterruptedException e) { interrupted = true; }
+                }
+                if (interrupted) Thread.currentThread().interrupt();
+                return k.real.openForReading(u, h);
+            }
+            public OutputStream createForWriting(String u, String n) throws IOException { return k.stager.createForWriting(u, n); }
+            public InputStream open(String u, String n) throws IOException { return k.stager.open(u, n); }
+            public List<String> names(String u) { return k.stager.names(u); }
+            public void storeUpload(String h, InputStream b) throws IOException { k.stager.storeUpload(h, b); }
+            public InputStream openDownload(String h) throws IOException { return k.stager.openDownload(h); }
+            public void delete(String u, String n) { k.stager.delete(u, n); if (release.getCount() == 0) deleted.countDown(); } // only the late delete counts
+        };
+    }
+
+    @Test
+    void aCopyFinishedByAnAbandonedStageIsDeletedByThatStage() throws Exception {
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var deleted = new java.util.concurrent.CountDownLatch(1);
+        k.def("blk", (i, o, ctx, a) -> ctx.runBlock((io.github.dimipaun.besh.api.Block) a.get(0), Map.of(), o));
+        var it = new Interpreter(k.registry, new io.github.dimipaun.besh.engine.exec.VirtualThreadExecutor(), stubborn(release, deleted),
+                k.authorizer, k.auditor, k.limits);
+        try {
+            it.run(new Script(List.of(pipe(cmd("blk", block(pipe(cmd("cat", List.of(in("a", true)))))))), pos()),
+                    new Interpreter.Request("alice", Map.of(), Map.of("a", k.upload("x")), Set.of(),
+                            Instant.now().plus(Duration.ofMillis(300)), () -> false), k.out);
+        } finally {
+            release.countDown();
+        }
+        assertThat(deleted.await(10, java.util.concurrent.TimeUnit.SECONDS)).as("the late stage deleted its copy").isTrue();
+        assertThat(inCopies()).as("copy left after the abandoned stage finished").isEmpty();
+    }
+
+    @Test
+    void aCopyStartedAfterTheRequestEndedIsNeverCreated() throws Exception {
+        Session s = new Session(k.interpreter(), new Interpreter.Request("alice", Map.of(), Map.of("a", k.upload("x")), Set.of(),
+                Instant.now().plus(Duration.ofMinutes(1)), () -> false));
+        s.deleteCopies();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> s.stageInput("a", pos()))
+                .isInstanceOf(ScriptError.class).hasMessageContaining("cancelled");
+        assertThat(inCopies()).isEmpty();
+        assertThat(k.stagerCalls).as("nothing was opened or created").isEmpty();
+    }
+
+    @Test
+    void aCopyThatFailsMidTransferIsStillDeleted() throws Exception {
+        // the source dies after some bytes: the partial name was reserved, so it must be deleted (a stager may keep it)
+        var deleted = new java.util.ArrayList<String>();
+        FileStager f = new FileStager() {
+            public Target mintUpload(String u) { return k.stager.mintUpload(u); }
+            public Target mintDownload(String u, String n) { return k.stager.mintDownload(u, n); }
+            public boolean validate(String u, Direction d, String h) { return k.stager.validate(u, d, h); }
+            public InputStream openForReading(String u, String h) {
+                return new InputStream() {
+                    int n;
+                    public int read() throws IOException { if (n++ < 2) return 'x'; throw new IOException("source died"); }
+                };
+            }
+            public OutputStream createForWriting(String u, String n) throws IOException { return k.stager.createForWriting(u, n); }
+            public InputStream open(String u, String n) throws IOException { return k.stager.open(u, n); }
+            public List<String> names(String u) { return k.stager.names(u); }
+            public void storeUpload(String h, InputStream b) throws IOException { k.stager.storeUpload(h, b); }
+            public InputStream openDownload(String h) throws IOException { return k.stager.openDownload(h); }
+            public void delete(String u, String n) { deleted.add(n); k.stager.delete(u, n); }
+        };
+        new Interpreter(k.registry, k.executor, f, k.authorizer, k.auditor, k.limits).run(
+                new Script(List.of(pipe(cmd("true", List.of(in("a", true))))), pos()),
+                new Interpreter.Request("alice", Map.of(), Map.of("a", k.upload("x")), Set.of(),
+                        Instant.now().plus(Duration.ofMinutes(1)), () -> false), k.out);
+        assertThat(k.errs).anyMatch(e -> e.contains("cannot read the upload"));
+        assertThat(deleted).as("the failed copy's name was deleted").hasSize(1).allMatch(n -> n.startsWith("in-"));
+    }
 }
