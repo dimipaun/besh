@@ -148,12 +148,16 @@ class KeptRowsPocTest {
     void handoffFromTheSourceToThePipeDoesNotChargeARowTwice() throws Exception {
         // each row costs ~25 KB (and its line another 25 KB while parsed): twice at once would be over 64 KB
         String row = "{\"a\":\"" + "y".repeat(25_000) + "\"}\n";
-        var r = run("count < @f", row.repeat(8), VAR);
-        assertThat(r.status()).as("status").isZero();
-        assertThat(k.errs).isEmpty();
-        assertThat(k.records).extracting(x -> x.fields().get("count")).containsExactly(8L);
-        assertThat(budget.peak()).as("one row at a time plus the queue").isLessThanOrEqualTo(VAR);
-        assertThat(budget.used()).isZero();
+        for (String script : List.of("count < @f", "select a < @f | count")) { // the text path, then the record path
+            k.records.clear();
+            k.errs.clear();
+            var r = run(script, row.repeat(8), VAR);
+            assertThat(r.status()).as(script + ": status, errors " + k.errs).isZero();
+            assertThat(k.errs).isEmpty();
+            assertThat(k.records).extracting(x -> x.fields().get("count")).containsExactly(8L);
+            assertThat(budget.peak()).as("one row at a time plus the queue").isLessThanOrEqualTo(VAR).isGreaterThan(20000);
+            assertThat(budget.used()).isZero();
+        }
     }
 
     @Test
