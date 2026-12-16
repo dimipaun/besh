@@ -29,11 +29,16 @@ final class Stages {
         }
     }
 
-    /** Marks the run failed; only the first failure or cancellation prints its fixed text. */
+    /**
+     * Marks the run failed; only the first failure or cancellation prints its fixed text (the cause is set by one
+     * atomic compare-and-set, so two stages failing together print one line). Which stage fails first, and so whether a
+     * budget refusal or a real failure is the one reported, is timing dependent: a refusal racing a crash near the
+     * limit can legitimately give different output between runs (e.g. status 0 with no fallback, or a size error and
+     * the fallback).
+     */
     static int fail(Throwable t, Output out, RunState state) {
-        boolean already = state.cancelled();
-        state.cancel(RunState.Cause.FAILED);
-        if (!already) {
+        boolean first = !state.cancelled() && state.cancel(RunState.Cause.FAILED);
+        if (first) {
             out.err(t instanceof ExpressionEvaluationException || t instanceof RegexBudgetExceeded
                     ? "command failed: expression or pattern limit exceeded"
                     : t instanceof SizeBudgetExceeded ? OVER_BUDGET
@@ -45,9 +50,7 @@ final class Stages {
 
     /** The budget refused a buffered or queued record: the run fails (status 1) with a fixed text, printed once. */
     static void overBudget(Output out, RunState state) {
-        boolean already = state.cancelled();
-        state.cancel(RunState.Cause.FAILED);
-        if (!already) {
+        if (!state.cancelled() && state.cancel(RunState.Cause.FAILED)) {
             out.err(OVER_BUDGET);
         }
     }

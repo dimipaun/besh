@@ -110,7 +110,7 @@ final class UploadLines {
         long step = Math.min(BLOCK, max - reserved);
         while (!charge(step)) {
             if (step == 1) {
-                throw new SizeBudgetExceeded();
+                { budget.refused(); throw new SizeBudgetExceeded(); }
             }
             step = 1;
         }
@@ -166,7 +166,7 @@ final class UploadLines {
         }
         if (n > 0) {
             if (!charge(n)) {
-                throw new SizeBudgetExceeded();
+                { budget.refused(); throw new SizeBudgetExceeded(); }
             }
             held += n;
         }

@@ -155,7 +155,9 @@ final class Run {
                 return 0;
             }
             case If i -> {
+                long refused = s.budget.refusals();
                 int c = exec(i.condition(), true);
+                failIfRefused(c, refused, i.position());
                 if (stop) {
                     return c;
                 }
@@ -171,7 +173,9 @@ final class Run {
             case While w -> {
                 int st = 0;
                 while (!stop) {
+                    long refused = s.budget.refusals();
                     int c = exec(w.condition(), true);
+                    failIfRefused(c, refused, w.position());
                     if (stop || c != 0) {
                         break;
                     }
@@ -208,6 +212,13 @@ final class Run {
     }
 
     /** Resolves, authorizes and binds each stage in order, then executes; a denied or unknown command runs nothing. */
+    /** A condition the budget cut reads as neither true nor false: the run ends (its pipeline already said why). */
+    private void failIfRefused(int status, long refusalsBefore, Position pos) {
+        if (status != 0 && s.budget.refusals() > refusalsBefore) {
+            throw new ScriptError(pos, null, true);
+        }
+    }
+
     private int pipeline(List<Node> els, boolean checked) {
         if (els.size() > s.cfg.limits.maxPipelineDepth()) {
             throw new ScriptError(els.get(0).position(), "pipeline has too many stages", true);

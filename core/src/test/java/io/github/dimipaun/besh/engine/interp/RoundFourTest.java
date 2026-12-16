@@ -55,6 +55,7 @@ class RoundFourTest {
 
     /** The shared budget refused a source that is not itself over the maximum: the pipeline failed (fixed text from the executor; the fake one says "command failed"), the statement went on. */
     private void refusedByBudget(Interpreter.Result r) {
+        assertThat(r.status()).as("a capture cut by the budget ends the script").isNotZero();
         assertThat(k.errs).as("the refused pipeline reported once").filteredOn(e -> e.endsWith("command failed")).hasSize(1);
         assertThat(budget.peak()).as("peak held bytes within the shared budget").isLessThanOrEqualTo(var);
         assertThat(budget.used()).as("every charge was released").isZero();

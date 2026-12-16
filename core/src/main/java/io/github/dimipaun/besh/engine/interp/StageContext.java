@@ -40,6 +40,9 @@ final class StageContext implements Context {
     @Override
     public synchronized boolean charge(long bytes) {
         if (bytes < 0 || closed || !s.budget.tryCharge(bytes)) {
+            if (bytes > 0) {
+                s.budget.refused();
+            }
             return false;
         }
         held += bytes;
