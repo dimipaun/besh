@@ -40,7 +40,7 @@ public final class VirtualThreadExecutor implements Executor {
 
     /** Package-private so tests can shorten the abandon grace. */
     VirtualThreadExecutor(ContextPropagator propagator, int pipeCapacity, long graceMs) {
-        this(propagator, pipeCapacity, graceMs, Thread.ofVirtual()::unstarted);
+        this(propagator, pipeCapacity, graceMs, Thread.ofVirtual().factory()::newThread); // the factory is thread-safe; one shared Builder is not
     }
 
     /** Package-private so tests can make thread creation or start fail. */
@@ -114,7 +114,7 @@ public final class VirtualThreadExecutor implements Executor {
             }
         } catch (Throwable t) { // e.g. OutOfMemoryError: fail the run, stop the stages already running
             Stages.fail(t, guarded, state);
-            abort(pipes, threads, -1);
+            abort(pipes, threads, -1); // only makes the interrupt immediate; the stages also stop when the failed run closes its pipes
             for (int i = started; i < n; i++) {
                 done.countDown(); // these never ran, so nothing else counts them
             }

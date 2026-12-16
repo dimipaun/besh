@@ -195,8 +195,11 @@ final class Session {
         try {
             cfg.stager.delete(req.user(), name);
         } catch (RuntimeException e) {
-            System.getLogger("besh.staging").log(System.Logger.Level.WARNING,
-                    "cannot delete staged input copy " + name + ": " + e.getClass().getName());
+            try {
+                System.getLogger("besh.staging").log(System.Logger.Level.WARNING,
+                        "cannot delete staged input copy " + name + ": " + e.getClass().getName());
+            } catch (RuntimeException ignored) { // a broken logging setup must not skip the other deletes
+            }
         }
     }
 

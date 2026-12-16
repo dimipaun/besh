@@ -16,7 +16,8 @@ class ThreadStartFailureTest {
     void aThreadThatCannotStartFailsTheRunAndStopsTheStagesAlreadyRunning() {
         CountDownLatch interrupted = new CountDownLatch(1);
         AtomicInteger created = new AtomicInteger();
-        VirtualThreadExecutor exec = new VirtualThreadExecutor(t -> t, BoundedPipe.DEFAULT_CAPACITY, 5_000, body -> {
+        VirtualThreadExecutor exec = new VirtualThreadExecutor(t -> t, BoundedPipe.DEFAULT_CAPACITY, 600_000, // far above the @Timeout: only the latch countdown lets the run end
+                 body -> {
             Thread real = Thread.ofVirtual().unstarted(body);
             if (created.getAndIncrement() < 1) return real;
             return new Thread(() -> { }) {

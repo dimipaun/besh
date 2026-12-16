@@ -200,4 +200,39 @@ class StagedCopiesDeletedTest {
         assertThat(k.errs).anyMatch(e -> e.contains("cannot read the upload"));
         assertThat(deleted).as("the failed copy's name was deleted").hasSize(1).allMatch(n -> n.startsWith("in-"));
     }
+
+    @Test
+    void aThrowingLogHandlerNeitherSkipsTheOtherDeletesNorChangesTheResult() throws Exception {
+        var deleted = new java.util.ArrayList<String>();
+        FileStager f = new FileStager() {
+            public Target mintUpload(String u) { return k.stager.mintUpload(u); }
+            public Target mintDownload(String u, String n) { return k.stager.mintDownload(u, n); }
+            public boolean validate(String u, Direction d, String h) { return k.stager.validate(u, d, h); }
+            public InputStream openForReading(String u, String h) throws IOException { return k.stager.openForReading(u, h); }
+            public OutputStream createForWriting(String u, String n) throws IOException { return k.stager.createForWriting(u, n); }
+            public InputStream open(String u, String n) throws IOException { return k.stager.open(u, n); }
+            public List<String> names(String u) { return k.stager.names(u); }
+            public void storeUpload(String h, InputStream b) throws IOException { k.stager.storeUpload(h, b); }
+            public InputStream openDownload(String h) throws IOException { return k.stager.openDownload(h); }
+            public void delete(String u, String n) { deleted.add(n); throw new IllegalStateException("disk gone"); }
+        };
+        var log = java.util.logging.Logger.getLogger("besh.staging");
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) { throw new IllegalStateException("logging broken"); }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        log.addHandler(h);
+        try {
+            Session s = new Session(new Interpreter(k.registry, k.executor, f, k.authorizer, k.auditor, k.limits),
+                    new Interpreter.Request("alice", Map.of(), Map.of("a", k.upload("x"), "b", k.upload("y")), Set.of(),
+                            Instant.now().plus(Duration.ofMinutes(1)), () -> false));
+            s.stageInput("a", pos());
+            s.stageInput("b", pos());
+            s.deleteCopies(); // must not throw
+            assertThat(deleted).as("every copy's delete was tried").hasSize(2);
+        } finally {
+            log.removeHandler(h);
+        }
+    }
 }
