@@ -1,0 +1,63 @@
+package io.github.dimipaun.besh.http;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.github.dimipaun.besh.engine.exec.SyncExecutor;
+import io.github.dimipaun.besh.http.demo.Demo;
+import io.github.dimipaun.besh.security.DefaultLimits;
+import io.github.dimipaun.besh.spi.Limits;
+import io.github.dimipaun.besh.staging.InMemoryFileStager;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import org.junit.jupiter.api.Test;
+
+class BeshTest {
+
+    @Test
+    void startWithoutAnAuthenticatorFailsClosed() {
+        Limits limits = DefaultLimits.defaults();
+        var stager = new InMemoryFileStager(Demo.KEY, limits, "http://127.0.0.1:1/staging", Duration.ofMinutes(1), Demo.CLOCK);
+        assertThatThrownBy(() -> Besh.http(Demo.shell(limits, stager, new SyncExecutor())).start())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("an authenticator is required");
+    }
+
+    @Test
+    void transportBodyCapIsTheLimitPlusOne() throws Exception {
+        int max = 64;
+        try (Demo demo = Demo.start(DefaultLimits.builder().maxBodyBytes(max).build(), Duration.ofMillis(100))) {
+            String script = "\nusers";
+            assertThat(post(demo, script + " ".repeat(max - script.length())).statusCode()).as("exactly the limit").isEqualTo(200);
+            assertThat(post(demo, script + " ".repeat(max + 1 - script.length())).statusCode()).as("one over").isEqualTo(413);
+        }
+    }
+
+    @Test
+    void startingTwiceThrows() throws Exception {
+        Limits limits = DefaultLimits.defaults();
+        var stager = new InMemoryFileStager(Demo.KEY, limits, "http://127.0.0.1:1/staging", Duration.ofMinutes(1), Demo.CLOCK);
+        try (Besh besh = Besh.http(Demo.shell(limits, stager, new SyncExecutor())).authenticator(Demo.AUTHENTICATOR)) {
+            besh.start();
+            assertThatThrownBy(besh::start).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test
+    void stagingPathEqualToTheTransportPathFailsBeforeBinding() {
+        Limits limits = DefaultLimits.defaults();
+        var stager = new InMemoryFileStager(Demo.KEY, limits, "http://127.0.0.1:1/staging", Duration.ofMinutes(1), Demo.CLOCK);
+        assertThatThrownBy(() -> Besh.http(Demo.shell(limits, stager, new SyncExecutor()))
+                .authenticator(Demo.AUTHENTICATOR).stagingPath("/besh").start())
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    private static HttpResponse<String> post(Demo demo, String body) throws Exception {
+        return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(demo.base() + "/besh"))
+                .header("Authorization", Demo.TOKEN).header("Content-Type", "application/x-besh")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+}

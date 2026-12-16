@@ -24,6 +24,7 @@ import java.util.concurrent.ScheduledExecutorService;
  * {@code stagingPath(null)} and mounts nothing.
  */
 public final class Besh implements AutoCloseable {
+    private static final String PING_THREAD = NdjsonEventWriter.PING_THREAD;
     private final Shell shell;
     private Authenticator authenticator;
     private RequestOptions options = RequestOptions.defaults();
@@ -48,31 +49,56 @@ public final class Besh implements AutoCloseable {
         return new Besh(shell);
     }
 
-    /** Sets how callers are identified (required). */
+    /**
+     * Sets how callers are identified (required).
+     *
+     * @param a the authenticator
+     * @return this
+     */
     public Besh authenticator(Authenticator a) {
         this.authenticator = a;
         return this;
     }
 
-    /** Sets the CORS, confirm-key and clock settings. */
+    /**
+     * Sets the CORS, confirm-key and clock settings.
+     *
+     * @param o the options
+     * @return this
+     */
     public Besh options(RequestOptions o) {
         this.options = o;
         return this;
     }
 
-    /** Sets the bind address, port and path; its body cap is raised to the shell's body limit plus one if lower. */
+    /**
+     * Sets the bind address, port and path; its body cap is raised to the shell's body limit plus one if lower.
+     *
+     * @param c the transport settings
+     * @return this
+     */
     public Besh transport(JdkHttpTransport.Config c) {
         this.transport = c;
         return this;
     }
 
-    /** Sets where the staging endpoint is mounted; null mounts none. */
+    /**
+     * Sets where the staging endpoint is mounted; null mounts none.
+     *
+     * @param path the mount path, or null
+     * @return this
+     */
     public Besh stagingPath(String path) {
         this.stagingPath = path;
         return this;
     }
 
-    /** Sets the silence after which a ping is sent (default 5 s). */
+    /**
+     * Sets the silence after which a ping is sent (default 5 s).
+     *
+     * @param d the silence
+     * @return this
+     */
     public Besh pingAfter(Duration d) {
         this.pingAfter = d;
         return this;
@@ -85,6 +111,12 @@ public final class Besh implements AutoCloseable {
      * @throws IOException when the address cannot be bound
      */
     public synchronized int start() throws IOException {
+        if (running != null) {
+            throw new IllegalStateException("already started");
+        }
+        if (stagingPath != null && stagingPath.equals(transport.path())) {
+            throw new IllegalStateException("stagingPath must differ from the transport path");
+        }
         if (authenticator == null) {
             throw new IllegalStateException("an authenticator is required");
         }
@@ -93,7 +125,7 @@ public final class Besh implements AutoCloseable {
         long cap = limits.maxBodyBytes() == Long.MAX_VALUE ? Long.MAX_VALUE : limits.maxBodyBytes() + 1;
         JdkHttpTransport.Config c = transport.maxBodyBytes() >= cap ? transport : transport.withMaxBodyBytes(cap);
         scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "besh-ping");
+            Thread t = new Thread(r, PING_THREAD);
             t.setDaemon(true);
             return t;
         });
@@ -101,8 +133,14 @@ public final class Besh implements AutoCloseable {
         EventSinkFactory sinks = (body, text) -> {
             var w = new NdjsonEventWriter(body, limits, text, System::nanoTime, ping);
             w.schedule(scheduler);
-            Thread handler = Thread.currentThread(); // a failed write interrupts it: the engine's cancel signal
-            w.onCancel(handler::interrupt);
+            Thread handler = Thread.currentThread();
+            // only a ping's failed write (a silent pipeline) needs the interrupt; a cancel from a stage or handler thread
+            // (output limit, failed write) already stops that thread, and interrupting would break the chunked stream
+            w.onCancel(() -> {
+                if (Thread.currentThread().getName().equals(PING_THREAD)) {
+                    handler.interrupt();
+                }
+            });
             return w;
         };
         JdkHttpTransport t = new JdkHttpTransport(
