@@ -83,6 +83,9 @@ public interface FileStager {
     /**
      * Creates a user-scoped object for writing, for {@code > name} and {@code > @path}.
      *
+     * <p>Closing the stream makes the object visible (to {@link #open} and {@link #names}) before {@code close()}
+     * returns. A write that failed (for example over the size cap) is never made visible.
+     *
      * @param user the requesting user
      * @param name the object name, an allowlist name: {@code [A-Za-z0-9._-]{1,128}}, not starting with
      *     {@code .} or {@code -}
@@ -121,7 +124,8 @@ public interface FileStager {
      * user stays) and never an upload object. A reader opened before the delete keeps its data; an
      * {@link #open} after it fails with an {@link IOException}. The interpreter swallows and logs a
      * RuntimeException this throws (the line carries the object name, which the server generated, and the
-     * exception class, never its message), so a failure never changes a request's result.
+     * exception class, never its message), so a RuntimeException never changes a request's result; an Error
+     * (or any other throwable) is not swallowed and propagates.
      *
      * @param user the requesting user
      * @param name the staged object name, an allowlist name

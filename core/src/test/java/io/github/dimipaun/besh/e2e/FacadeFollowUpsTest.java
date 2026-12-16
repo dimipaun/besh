@@ -155,6 +155,47 @@ class FacadeFollowUpsTest {
         }
     }
 
+    @Test
+    void auditorFailureIsNotSuppressedTwiceOnARethrownSingleton() {
+        IllegalStateException auditFailure = new IllegalStateException("audit");
+        IOException original = new IOException("sink");
+        Shell shell = builder().auditor(new Failing(auditFailure)).build();
+        for (int i = 0; i < 3; i++) {
+            Throwing sink = new Throwing("end", original);
+            assertThatThrownBy(() -> shell.run(USER, "echo a", Map.of(), Map.of(), Set.of(), false, sink)).isSameAs(original);
+        }
+        assertThat(original.getSuppressed()).containsExactly(auditFailure);
+    }
+
+    @Test
+    void refusalThroughPrepareWithAThrowingAuditorSurfacesTheAuditorFailure() {
+        IllegalStateException auditFailure = new IllegalStateException("audit");
+        Shell shell = builder().auditor(new Failing(auditFailure)).build();
+        assertThatThrownBy(() -> shell.prepare(USER, "secret", Map.of(), Map.of(), Set.of(), false)).isSameAs(auditFailure);
+    }
+
+    @Test
+    void aThrowingLogHandlerDoesNotChangeADenialsAuditStatus() {
+        java.util.logging.Logger log = java.util.logging.Logger.getLogger("besh.authorizer");
+        Handler h = new Handler() {
+            @Override public void publish(LogRecord r) { throw new IllegalStateException("logging broken"); }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        log.addHandler(h);
+        try {
+            Audit audit = new Audit();
+            Shell shell = Shell.builder().auditor(audit).authorizer(new io.github.dimipaun.besh.spi.Authorizer() {
+                @Override public boolean mayRun(String u, String c) { throw new IllegalStateException("x"); }
+                @Override public boolean mayRun(String u, String c, List<Object> a) { throw new IllegalStateException("x"); }
+            }).build();
+            shell.prepare(USER, "echo a", Map.of(), Map.of(), Set.of(), false);
+            assertThat(audit.requests).singleElement().satisfies(e -> assertThat(e.status()).isEqualTo(Shell.DENIED_STATUS));
+        } finally {
+            log.removeHandler(h);
+        }
+    }
+
     /** The interpreter contains command and sink throws itself; a throwing download mint is what reaches the facade. */
     @Test
     void throwFromTheFacadeBodyBecomesInternalErrorStatusOne() {
