@@ -191,7 +191,8 @@ class RegexGuardTest {
     @Test
     void classGrammarEscapesAndRangesDoNotHideNestingOnDefaultStack() {
         // RE2 reads each head as a class that closes later, so the '[:alpha:]' inside is a real POSIX class
-        for (String head : new String[] {"[\\.-[:alpha:]", "[^-[:alpha:]:[]", "[^--[:alpha:]:", "[a-\\x{5B}-[:alpha:][]"})
+        for (String head : new String[] {"[\\.-[:alpha:]", "[^-[:alpha:]:[]", "[^--[:alpha:]:", "[a-\\x{5B}-[:alpha:][]",
+                "[\\pN-[:alpha:][]", "[\\PN-[:alpha:][]", "[\\d-[:alpha:][]", "[\\w-[:alpha:][]"})
             for (int n : new int[] {300, 2000})
                 assertThatThrownBy(() -> SafeRegex.compile(head + "(".repeat(n) + "a" + ")".repeat(n), 0))
                         .as(head + " x" + n).isInstanceOf(RegexSyntaxException.class)
