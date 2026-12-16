@@ -119,11 +119,11 @@ class PingTest {
 
     @Test
     void truncationCancelsTheTick() {
-        Support s = new Support(io.github.dimipaun.besh.security.DefaultLimits.builder().maxOutputBytes(100).build(), false);
+        Support s = new Support(io.github.dimipaun.besh.security.DefaultLimits.builder().maxOutputBytes(130).build(), false);
         var ses = Executors.newSingleThreadScheduledExecutor();
         try {
             var f = s.writer.schedule(ses);
-            s.writer.send(new Event.Out(Record.of("a", "x".repeat(200))));
+            s.writer.send(new Event.Out(Record.of("a", "x".repeat(80))));
             assertThat(f.isCancelled()).isTrue();
         } finally {
             ses.shutdownNow();

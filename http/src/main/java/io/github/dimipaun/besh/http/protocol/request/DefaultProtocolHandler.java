@@ -278,6 +278,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
             return;
         }
         boolean refuse = false;
+        Throwable failure = null;
         try {
             boolean live = true;
             if (c.localFile()) {
@@ -290,7 +291,8 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
             if (live) {
                 sink.send(new Event.End(0, Map.of()));
             }
-        } catch (RuntimeException e) {
+        } catch (Throwable e) { // an Error is rethrown after the response is finished
+            failure = e;
             log.accept("sink failed: " + e.getClass().getName());
             refuse = !out.started(); // else bytes are out: close, and the client sees a cut-off stream
         } finally {
@@ -298,11 +300,18 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
                 closeQuietly(sink); // not out: closing it would start the 200
                 if (out.started()) { // the sink's close wrote: the 200 is out, so no second response
                     out.close();
-                    return;
+                    refuse = false;
                 }
             } else {
                 finish(sink, out);
             }
+        }
+        if (failure instanceof Error err) { // the 500 is written here: the Error must propagate, not a Refusal
+            if (refuse) {
+                Refusal r = Refusal.of(500, "internal error");
+                reply(response, r.status, r.body, merge(cors, r.headers));
+            }
+            throw err;
         }
         if (refuse) {
             throw Refusal.of(500, "internal error");

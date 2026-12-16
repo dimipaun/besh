@@ -108,15 +108,38 @@ class OutputLimitTest {
     }
 
     @Test
-    void limitsBelowTheNoticePlusReserveAreRefusedAtConstruction() {
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> limited(97)).isInstanceOf(IllegalArgumentException.class);
+    void limitsBelowTwiceTheLongerNoticeAreRefusedAtConstruction() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> limited(129)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     void theMinimumLimitStillHoldsTheOutputLimitNotice() {
-        Support s = limited(98);
-        assertThat(s.writer.send(new Event.Out(Record.of("pad", "x".repeat(200))))).isFalse();
-        assertThat(s.bytes.size()).isLessThanOrEqualTo(98);
+        Support s = limited(130);
+        assertThat(s.writer.send(new Event.Out(Record.of("pad", "x".repeat(80))))).isFalse();
+        assertThat(s.bytes.size()).isLessThanOrEqualTo(130);
         assertThat(s.lines()).containsExactly("{\"type\":\"err\",\"message\":\"output limit exceeded\"}");
+    }
+
+    @Test
+    void theMinimumLimitStillHoldsTheRefusedEndNotice() { // the notice is 65 bytes: 98 could drop it
+        Support s = limited(130);
+        assertThat(s.writer.send(new Event.Out(Record.of("a", "x")))).isTrue();
+        assertThat(s.writer.endRefused()).isFalse();
+        assertThat(s.lines()).containsExactly("{\"type\":\"out\",\"record\":{\"a\":\"x\"}}", NOTICE);
+    }
+
+    /** fitsTable's memory estimate always trips first, so the cap in emitRun is reached only by calling it directly. */
+    @Test
+    void renderedRowsAreCappedByTheOutputBudget() throws Exception {
+        Support s = new Support(DefaultLimits.builder().maxOutputBytes(200).build(), true); // budget 100
+        var emitRun = NdjsonEventWriter.class.getDeclaredMethod("emitRun", java.util.List.class);
+        emitRun.setAccessible(true);
+        var run = new java.util.ArrayList<Record>();
+        for (int i = 0; i < 5; i++) {
+            run.add(Record.of("a", "x"));
+        }
+        assertThat(emitRun.invoke(s.writer, run)).isEqualTo(false);
+        assertThat(s.lines().getLast()).isEqualTo("{\"type\":\"err\",\"message\":\"output limit exceeded\"}");
+        assertThat(s.bytes.size()).isLessThanOrEqualTo(200);
     }
 }

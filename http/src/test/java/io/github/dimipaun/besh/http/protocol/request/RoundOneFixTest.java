@@ -121,6 +121,19 @@ class RoundOneFixTest {
     }
 
     @Test
+    void completionWhoseSinkThrowsAnErrorStillGets500ThenTheErrorPropagates() {
+        Harness h = new Harness(DefaultLimits.defaults(), RequestOptions.defaults(), s -> s,
+                (out, text) -> new EventSink() {
+                    @Override public boolean send(Event event) {
+                        throw new LinkageError("boom");
+                    }
+                }, m -> { });
+        h.service.completion = new Completion(List.of(new Candidate("cat", "d")), false);
+        assertThatThrownBy(() -> h.post("Complete: 2\n\nca")).isInstanceOf(LinkageError.class);
+        assertThat(h.starts).containsExactly(500);
+    }
+
+    @Test
     void shrinkingTheStackStillTakesTheNoticePath() throws Exception {
         Object deep = nest(990);
         for (long stack : new long[] {32 * 1024, 64 * 1024, 128 * 1024}) {
