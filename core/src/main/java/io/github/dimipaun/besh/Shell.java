@@ -204,8 +204,8 @@ public final class Shell implements ShellService {
             return r.status();
         } catch (RuntimeException | StackOverflowError e) { // never echo the message: it may carry a hidden command
             sink.error("internal error");
-            sink.end(1, echo);
-            return 1;
+            sink.end(refusal[0], echo); // 1 on the Ready path; the refusal status when a refusal's sink threw
+            return refusal[0];
         }
     }
 
@@ -228,7 +228,7 @@ public final class Shell implements ShellService {
             auditor.request(new Auditor.RequestEntry(start, user, script, status, Duration.between(start, Instant.now())));
         } catch (Throwable a) {
             if (failure == null) throw a;
-            failure.addSuppressed(a);
+            if (a != failure) failure.addSuppressed(a); // addSuppressed(self) would throw and mask the original
         }
     }
 

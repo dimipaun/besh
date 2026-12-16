@@ -70,6 +70,41 @@ class FacadeFollowUpsTest {
     }
 
     @Test
+    void refusalAuditsDeniedWhenSinkEndThrows() {
+        Audit audit = new Audit();
+        Shell shell = builder().auditor(audit).build();
+        Throwing sink = new Throwing("end", new IllegalStateException("x"));
+        shell.run(USER, "secret", Map.of(), Map.of(), Set.of(), false, sink);
+        assertThat(audit.requests).singleElement().satisfies(e -> assertThat(e.status()).isEqualTo(Shell.DENIED_STATUS));
+    }
+
+    @Test
+    void refusalAuditsDeniedWhenSinkErrorThrowsOnce() {
+        Audit audit = new Audit();
+        Shell shell = builder().auditor(audit).build();
+        boolean[] thrown = {false};
+        Sink sink = new Sink() {
+            @Override public void error(String m) {
+                super.error(m);
+                if (!thrown[0]) {
+                    thrown[0] = true;
+                    throw new IllegalStateException("x");
+                }
+            }
+        };
+        shell.run(USER, "secret", Map.of(), Map.of(), Set.of(), false, sink);
+        assertThat(audit.requests).singleElement().satisfies(e -> assertThat(e.status()).isEqualTo(Shell.DENIED_STATUS));
+    }
+
+    @Test
+    void sameThrowableFromSinkAndAuditorStillPropagates() {
+        IOException same = new IOException("same");
+        Shell shell = builder().auditor(new Failing(same)).build();
+        Throwing sink = new Throwing("end", same);
+        assertThatThrownBy(() -> shell.run(USER, "echo a", Map.of(), Map.of(), Set.of(), false, sink)).isSameAs(same);
+    }
+
+    @Test
     void noErrorAfterAFailedEnd() {
         Throwing sink = new Throwing("end", new IllegalStateException("x"));
         shell().run(USER, "echo a", Map.of(), Map.of(), Set.of(), false, sink);
