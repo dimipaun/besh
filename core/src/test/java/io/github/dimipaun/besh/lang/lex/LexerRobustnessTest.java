@@ -9,7 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import io.github.dimipaun.besh.lang.ParseException;
 import java.time.Duration;
+import java.util.Random;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 class LexerRobustnessTest {
     private static ParseException fail(String src) {
@@ -116,5 +118,31 @@ class LexerRobustnessTest {
     @Test
     void positionalVariableIsWordPieces() {
         assertThat(show("$1")).containsExactly("WORD:$", "WORD:1");
+    }
+
+    @Test
+    @Timeout(30)
+    void edgeInputsOnlyEverThrowParseException() {
+        for (var src : new String[] {"{\"k\"", "{\"k\": ", "{\"", "{", "[", "$", "${", "$(", "\"", "'", "\\", "", "a\ud83d",
+                "\ud83d", "\"\\"}) {
+            var t = catchThrowable(src);
+            assertThat(t).as(src).satisfiesAnyOf(x -> assertThat(x).isNull(), x -> assertThat(x).isInstanceOf(ParseException.class));
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void fuzzOnlyEverThrowsParseException() {
+        var alphabet = "a ${}[]()\"'\\,:#><|;&@\n\t".toCharArray();
+        var rnd = new Random(42);
+        for (int n = 0; n < 20_000; n++) {
+            var sb = new StringBuilder();
+            for (int len = rnd.nextInt(12); len > 0; len--) {
+                sb.append(alphabet[rnd.nextInt(alphabet.length)]);
+            }
+            var src = sb.toString();
+            var t = catchThrowable(src);
+            assertThat(t).as(src).satisfiesAnyOf(x -> assertThat(x).isNull(), x -> assertThat(x).isInstanceOf(ParseException.class));
+        }
     }
 }
