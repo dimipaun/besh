@@ -26,6 +26,10 @@ AllowListAuthorizer authorizer = AllowListAuthorizer.of("greet")
 
 `Authorizer.mayRun(user, command)` runs at plan time for every command in a script, including inside blocks and substitutions, and also filters completion. `mayRun(user, command, args)` runs just before each command with the resolved arguments. The allow-list's predicate is consulted at run time only; an authorizer that throws denies. For per-user rules, implement `Authorizer` yourself. The user comes from your `Authenticator`, never from script variables.
 
+**Keep the authorizer fast.** There is no deadline on `mayRun`. The plan-time check runs on the `besh-engine` thread (in `prepare` and again in `run`), the run-time check runs on the thread executing the command, and completion calls the plan-time check on the caller's thread. An authorizer that hangs holds that thread and one of the user's request permits (4 per user and 64 in total by default) until the request ends. Make it non-blocking: no remote call without its own timeout, ideally a local cache.
+
+**Option-like variable values.** A variable value that starts with `-` reaches the command's option parser (picocli) as an option, as in bash (`x=-rf` then `cmd $x`); besh adds no `--` boundary. A host that must forbid it refuses in the `AllowListAuthorizer` predicate, which receives the command's resolved arguments (`List<Object>`, after expansion), or validates in the command.
+
 ## Audit
 
 One request entry per request (including requests refused at prepare, which the core audits) and one command entry per executed command, with its resolved arguments. The default `LoggingAuditor` writes them through `System.Logger` named `besh.audit` at INFO, escaping and truncating untrusted text; entries vanish if that logger is set above INFO, and resolved arguments are logged verbatim, so a host that passes secrets as arguments should supply its own:
@@ -45,6 +49,10 @@ static class StdoutAuditor implements Auditor {
 ```
 
 `status` is the shell exit status, not HTTP (0 success, 1 failure or missing items, 2 invalid, 124 deadline or cancel, 126 denied). An exception thrown by your auditor does not stop the command, which has already run; it fails the run (status 1, with a generic `command failed` or `internal error` message, never the exception text), so a host that needs guaranteed audit makes its auditor fail closed.
+
+## Terminal and HTML output
+
+Besh does not escape Unicode bidirectional controls (U+202A-202E, U+2066-2069) in output data. `TableRenderer` escapes only C0/C1 control characters and DEL; JSON output (`JsonRenderer`, and the `NdjsonEventWriter` lines, which also escape U+2028, U+2029 and U+0085) is escaped by Jackson, which escapes controls below U+0020 and leaves bidi characters as they are. The `LoggingAuditor` is the exception: it also escapes format characters, which include the bidi controls. A host or client that prints output to a terminal or inserts it into HTML must sanitise it itself.
 
 ## Limits
 
