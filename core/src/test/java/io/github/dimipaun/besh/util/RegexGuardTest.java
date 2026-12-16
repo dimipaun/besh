@@ -182,6 +182,42 @@ class RegexGuardTest {
         SafeRegex.compile("[(]".repeat(300), 0);
         SafeRegex.compile("\\Q" + "(".repeat(300) + "\\E", 0);
         SafeRegex.compile("()".repeat(300), 0);
+        // RE2 reads [:name:] inside a class without closing it; the scan must not leave the class at the ':]'
+        for (String head : new String[] {"[[:alpha:][]", "[[:alpha:][^]", "[[:^digit:][]"})
+            assertThatThrownBy(() -> SafeRegex.compile(head + "(".repeat(300) + "a" + ")".repeat(300), 0))
+                    .as(head).isInstanceOf(RegexSyntaxException.class).hasMessage("pattern too deeply nested");
+    }
+
+    @Test
+    void depthIsCheckedBeforeRe2jSeesThePattern() {
+        // too deep AND invalid (unclosed): must be the depth message, so RE2/J is never reached
+        assertThatThrownBy(() -> SafeRegex.compile("(".repeat(300) + "a", 0))
+                .isInstanceOf(RegexSyntaxException.class).hasMessage("pattern too deeply nested");
+    }
+
+    @Test
+    void scanNeverUnderCountsAgainstRe2j() {
+        var rnd = new java.util.Random(20240611L);
+        // single chars plus the class openers/closers a class-scanner bug needs to see next to each other
+        var tokens = new ArrayList<String>();
+        for (char ch : "()[]\\QE?:^a-<>Pi{},1!x".toCharArray()) tokens.add(String.valueOf(ch));
+        tokens.addAll(java.util.List.of("[:", ":]", "[]", "[^", "-[", "[:alpha:]"));
+        int refused = 0;
+        for (int n = 0; n < 12000; n++) {
+            var sb = new StringBuilder();
+            for (int k = 1 + rnd.nextInt(8); k > 0; k--) sb.append(tokens.get(rnd.nextInt(tokens.size())));
+            String p = sb + "(".repeat(300) + "a" + ")".repeat(300);
+            int groups;
+            try {
+                groups = com.google.re2j.Pattern.compile(p).groupCount();
+            } catch (RuntimeException | StackOverflowError e) {
+                continue;
+            }
+            if (groups < 300) continue;
+            refused++;
+            assertThatThrownBy(() -> SafeRegex.compile(p, 0)).as(p).isInstanceOf(RegexSyntaxException.class);
+        }
+        assertThat(refused).isGreaterThan(100);
     }
 
     @Test

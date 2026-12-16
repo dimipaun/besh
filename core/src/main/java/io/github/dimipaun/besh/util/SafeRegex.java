@@ -113,7 +113,11 @@ public final class SafeRegex {
                     i++;
                 }
             } else if (inClass) {
+                int e;
                 if (c == ']') inClass = false;
+                // RE2 reads [:name:] as one item and a range's upper end as a plain char (so '[' there opens nothing)
+                else if (p.startsWith("[:", i) && (e = p.indexOf(":]", i + 2)) >= 0) i = e + 1;
+                else if (p.startsWith("-", i + 1) && !p.startsWith("-]", i + 1)) i += p.startsWith("\\", i + 2) ? 3 : 2;
             } else if (c == '[') {
                 inClass = true;
                 if (p.startsWith("^]", i + 1)) i += 2;
