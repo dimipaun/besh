@@ -269,4 +269,73 @@ class NdjsonEventWriterTest {
         s.writer.send(new Event.Err("x"));
         assertThat(ran).hasValue(1);
     }
+
+
+    /** Runs on a thread with a tiny stack and rethrows anything it threw, so an escaping StackOverflowError fails the test. */
+    private static void onSmallStack(Runnable r) throws Exception {
+        Throwable[] thrown = {null};
+        Thread t = new Thread(null, () -> {
+            try {
+                r.run();
+            } catch (Throwable e) {
+                thrown[0] = e;
+            }
+        }, "small-stack", 128 * 1024);
+        t.start();
+        t.join();
+        if (thrown[0] != null) {
+            throw new AssertionError("send threw " + thrown[0], thrown[0]);
+        }
+    }
+
+    @Test
+    void deepVarsThatOverflowTheSendersStackTakeTheNoticePathWithoutCopyingAgain() throws Exception {
+        Object[] deep = {null};
+        Thread builder = new Thread(null, () -> {
+            Object o = "leaf";
+            for (int i = 0; i < 990; i++) {
+                o = List.of(o);
+            }
+            deep[0] = o;
+        }, "big-stack", 512L * 1024 * 1024);
+        builder.start();
+        builder.join();
+        var end = new Event.End(0, Map.of("v", deep[0])); // the one copy, on the test thread
+        Support s = new Support(DefaultLimits.builder().maxVarNestingDepth(2000).build(), false);
+        boolean[] sent = {true};
+        onSmallStack(() -> sent[0] = s.writer.send(end));
+        assertThat(sent[0]).as("end with vars the codec cannot walk on this stack").isFalse();
+        assertThat(s.lines()).containsExactly(VARS_NOTICE);
+        assertThat(s.writer.send(new Event.End(0, Map.of()))).as("a later end must not wipe the client's vars").isFalse();
+        assertThat(s.lines()).containsExactly(VARS_NOTICE);
+    }
+
+    /** Accepts {@code okBytes} bytes, then throws once mid-line; later writes succeed, as on a flaky stream. */
+    private static final class Dropping extends OutputStream {
+        final StringBuilder got = new StringBuilder();
+        private final int okBytes;
+        private boolean tripped;
+
+        Dropping(int okBytes) {
+            this.okBytes = okBytes;
+        }
+
+        @Override public void write(int b) throws IOException {
+            if (got.length() == okBytes && !tripped) {
+                tripped = true;
+                throw new IOException("gone");
+            }
+            got.append((char) b);
+        }
+    }
+
+    @Test
+    void endIsNotWrittenAfterTheHeldRunFailedHalfWay() {
+        Dropping out = new Dropping(10);
+        var w = new NdjsonEventWriter(out, DefaultLimits.builder().build(), true);
+        assertThat(w.send(new Event.Out(Record.of("a", 1)))).isTrue(); // held for the table render
+        assertThat(w.send(new Event.End(0, Map.of("v", 1)))).isFalse();
+        assertThat(out.got.toString()).as("nothing may follow the torn line").doesNotContain("\"end\"").doesNotContain("err");
+        assertThat(w.cancelled()).isTrue();
+    }
 }

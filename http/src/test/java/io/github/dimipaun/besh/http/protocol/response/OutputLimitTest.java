@@ -106,4 +106,17 @@ class OutputLimitTest {
         }
         assertThat(s.json().stream().filter(n -> n.get("type").asText().equals("err"))).hasSize(1);
     }
+
+    @Test
+    void limitsBelowTheNoticePlusReserveAreRefusedAtConstruction() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> limited(97)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void theMinimumLimitStillHoldsTheOutputLimitNotice() {
+        Support s = limited(98);
+        assertThat(s.writer.send(new Event.Out(Record.of("pad", "x".repeat(200))))).isFalse();
+        assertThat(s.bytes.size()).isLessThanOrEqualTo(98);
+        assertThat(s.lines()).containsExactly("{\"type\":\"err\",\"message\":\"output limit exceeded\"}");
+    }
 }

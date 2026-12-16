@@ -1,7 +1,10 @@
 package io.github.dimipaun.besh.http.wire;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -19,6 +22,9 @@ import java.util.Set;
 public record ScriptRequest(String script, Map<String, Object> vars, Map<String, String> files, Set<String> flags,
         String confirmToken, boolean renderText, Integer completeOffset) {
 
+    /** Deepest nesting {@link #copy} accepts; the depth limit of the JSON codec ({@code RecordJson.DEFAULT}). */
+    public static final int MAX_DEPTH = 1000;
+
     /** Copies the collections so the record is immutable. */
     public ScriptRequest {
         vars = copy(vars);
@@ -26,22 +32,56 @@ public record ScriptRequest(String script, Map<String, Object> vars, Map<String,
         flags = Set.copyOf(flags);
     }
 
-    /** Deep, unmodifiable copy of a JSON-like map; keeps nulls (Map.copyOf would reject {@code Var: x=null}) and order. */
+    /**
+     * Deep, unmodifiable copy of a JSON-like map; keeps nulls (Map.copyOf would reject {@code Var: x=null}) and order.
+     * A subtree reachable twice is copied once and stays shared, so a DAG costs its node count, not its logical size.
+     *
+     * @throws IllegalArgumentException if it nests deeper than {@link #MAX_DEPTH}
+     */
     @SuppressWarnings("unchecked")
     static Map<String, Object> copy(Map<String, Object> m) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        m.forEach((k, v) -> out.put(k, deep(v)));
-        return Collections.unmodifiableMap(out);
+        return (Map<String, Object>) deep(m, 0, new IdentityHashMap<>()).copy;
     }
 
-    @SuppressWarnings("unchecked")
-    private static Object deep(Object v) {
+    /** A copied node and its height: the most container levels below it (0 for a container with none). */
+    private record Copied(Object copy, int height) {
+    }
+
+    private static Copied deep(Object v, int depth, Map<Object, Copied> done) {
+        if (!(v instanceof Map<?, ?> || v instanceof List<?>)) {
+            return new Copied(v, -1);
+        }
+        if (depth > MAX_DEPTH) {
+            throw new IllegalArgumentException("value nested deeper than " + MAX_DEPTH);
+        }
+        Copied seen = done.get(v);
+        if (seen != null) { // a shared node reused deeper must still fit under the cap
+            if (depth + seen.height > MAX_DEPTH) {
+                throw new IllegalArgumentException("value nested deeper than " + MAX_DEPTH);
+            }
+            return seen;
+        }
+        int[] height = {0};
+        Object out;
         if (v instanceof Map<?, ?> m) {
-            return copy((Map<String, Object>) m);
+            Map<Object, Object> c = new LinkedHashMap<>();
+            m.forEach((k, x) -> c.put(k, child(x, depth, done, height)));
+            out = Collections.unmodifiableMap(c);
+        } else {
+            List<Object> c = new ArrayList<>();
+            for (Object x : (List<?>) v) {
+                c.add(child(x, depth, done, height));
+            }
+            out = Collections.unmodifiableList(c);
         }
-        if (v instanceof java.util.List<?> l) {
-            return Collections.unmodifiableList(l.stream().map(ScriptRequest::deep).collect(java.util.stream.Collectors.toList()));
-        }
-        return v;
+        Copied r = new Copied(out, height[0]);
+        done.put(v, r); // after the fill, so a cycle recurses into the depth cap instead of looping
+        return r;
+    }
+
+    private static Object child(Object x, int depth, Map<Object, Copied> done, int[] height) {
+        Copied c = deep(x, depth + 1, done);
+        height[0] = Math.max(height[0], c.height + 1);
+        return c.copy;
     }
 }
