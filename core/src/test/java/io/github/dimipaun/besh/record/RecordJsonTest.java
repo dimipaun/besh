@@ -198,4 +198,44 @@ class RecordJsonTest {
         m.put("r", Record.of("x", m));
         assertThatThrownBy(() -> RecordJson.toJson(Record.of("a", m))).isInstanceOf(IllegalArgumentException.class);
     }
+
+    /** Runs on a 64 KiB stack so a recursive walk overflows on any JDK; the refusal must not depend on stack size. */
+    private static Throwable onTinyStack(Runnable r) throws InterruptedException {
+        Throwable[] out = new Throwable[1];
+        Thread t = new Thread(null, () -> {
+            try {
+                r.run();
+            } catch (Throwable e) {
+                out[0] = e;
+            }
+        }, "tiny", 64 * 1024);
+        t.start();
+        t.join();
+        return out[0];
+    }
+
+    @Test
+    void cycleIsRefusedWithoutRecursionOnATinyStack() throws Exception {
+        Map<String, Object> a = new java.util.HashMap<>();
+        Map<String, Object> b = new java.util.HashMap<>();
+        a.put("b", b);
+        b.put("r", Record.of("a", a));
+        assertThat(onTinyStack(() -> RecordJson.toJson(Record.of("k", a))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("cycle");
+    }
+
+    @Test
+    void deepChainIsRefusedWithoutRecursionOnATinyStack() throws Exception {
+        Object chain = 1;
+        for (int i = 0; i < 5000; i++) chain = List.of(chain);
+        Object deep = chain;
+        assertThat(onTinyStack(() -> RecordJson.toJson(Record.of("k", deep))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("nesting");
+    }
+
+    @Test
+    void sharedSubstructureIsNotACycle() {
+        List<Object> shared = List.of(1);
+        assertThat(RecordJson.toJson(Record.of("a", shared, "b", List.of(shared, shared)))).isEqualTo("{\"a\":[1],\"b\":[[1],[1]]}");
+    }
 }
