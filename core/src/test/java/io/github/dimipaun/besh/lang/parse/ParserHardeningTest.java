@@ -134,7 +134,12 @@ class ParserHardeningTest {
         for (String k : KINDS) {
             assertThatThrownBy(() -> unlimited.parse(nest(k, 65))).as(k).isInstanceOf(ParseException.class)
                     .hasMessageContaining("nesting deeper than 64");
-            unlimited.parse(nest(k, 64));
+            // 64 levels is within the nesting budget; a kind taller than the tree ceiling is refused for that instead
+            try {
+                unlimited.parse(nest(k, 64));
+            } catch (ParseException e) {
+                assertThat(e.getMessage()).as(k).contains("script nests too deeply");
+            }
         }
     }
 

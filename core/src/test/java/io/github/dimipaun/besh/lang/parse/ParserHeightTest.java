@@ -6,6 +6,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.dimipaun.besh.api.CommandInfo;
 import io.github.dimipaun.besh.api.CommandRegistry;
+import io.github.dimipaun.besh.api.Executor;
+import io.github.dimipaun.besh.api.Output;
+import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.engine.interp.Interpreter;
+import io.github.dimipaun.besh.security.DefaultLimits;
+import io.github.dimipaun.besh.spi.Auditor;
+import io.github.dimipaun.besh.spi.FileStager;
 import io.github.dimipaun.besh.api.InputKind;
 import io.github.dimipaun.besh.api.OutputKind;
 import io.github.dimipaun.besh.api.ShellCommand;
@@ -100,32 +107,104 @@ class ParserHeightTest {
         return s;
     }
 
-    private static Node.Script ofHeight(int height) {
-        for (int levels = 1; levels <= 64; levels++) {
-            for (int chain = 0; chain < Ctx.MAX_CHAIN; chain++) {
-                try {
-                    Node.Script s = MAX.parse(nest(levels, chain));
-                    if (ScriptParser.height(s) == height) {
-                        return s;
-                    }
-                } catch (io.github.dimipaun.besh.lang.ParseException e) {
-                    // over the ceiling: not this shape
-                }
-            }
-        }
-        return null;
-    }
-
     @Test
-    void aScriptExactlyAtTheCeilingParsesAndPlansOnASmallStack() throws Exception {
-        Node.Script at = ofHeight(ScriptParser.MAX_TREE_HEIGHT);
-        assertThat(at).as("a script of height " + ScriptParser.MAX_TREE_HEIGHT).isNotNull();
-        assertThat(planOnSmallStack(at)).isNull();
+    void theCeilingIs256() {
+        assertThat(ScriptParser.MAX_TREE_HEIGHT).isEqualTo(256);
     }
 
     @Test
     void oneAboveTheCeilingIsRejected() {
         // 31 levels with a 63-long chain each: inside every per-construct cap, far above the ceiling
         assertThat(fail(nest(31, 63)).getMessage()).contains("script nests too deeply");
+        // the worst shape at exactly 257: the one at 256 plus one more && link
+        int[] at = worstShapeAtCeiling();
+        String src = worst(at[0], at[1] + 1);
+        var e = org.junit.jupiter.api.Assertions.assertThrows(io.github.dimipaun.besh.lang.ParseException.class, () -> MAX.parse(src));
+        assertThat(e.getMessage()).contains("script nests too deeply");
+    }
+
+    /** The costliest shape found for the stack: a double-quoted word with a substitution, nested {@code levels} deep. */
+    private static String worst(int levels, int links) {
+        String s = "a" + " && a".repeat(links);
+        for (int i = 0; i < levels; i++) {
+            s = "echo a\"b$(" + s + ")c\"d";
+        }
+        return s;
+    }
+
+    /** {levels, links} of a worst-shape script whose height is exactly the ceiling (most levels first). */
+    private static int[] worstShapeAtCeiling() {
+        for (int levels = 64; levels >= 1; levels--) {
+            for (int links = 0; links < Ctx.MAX_CHAIN; links++) {
+                try {
+                    if (ScriptParser.height(MAX.parse(worst(levels, links))) == ScriptParser.MAX_TREE_HEIGHT) {
+                        return new int[] {levels, links};
+                    }
+                } catch (io.github.dimipaun.besh.lang.ParseException e) {
+                    // over the ceiling or a cap
+                }
+            }
+        }
+        throw new AssertionError("no worst-shape script of height " + ScriptParser.MAX_TREE_HEIGHT);
+    }
+
+    @Test
+    void aScriptExactlyAtTheCeilingParsesAndPlansOnASmallStack() throws Exception {
+        int[] at = worstShapeAtCeiling();
+        assertThat(at[0]).as("mostly nesting, not chain").isGreaterThan(30);
+        assertThat(planOnSmallStack(MAX.parse(worst(at[0], at[1])))).isNull();
+    }
+
+    @Test
+    void theWorstShapeAtTheCeilingRunsThroughTheInterpreterOnASmallStack() throws Exception {
+        int[] at = worstShapeAtCeiling();
+        Node.Script s = MAX.parse(worst(at[0], at[1]));
+        AtomicReference<Object> out = new AtomicReference<>();
+        Thread t = new Thread(null, () -> {
+            try {
+                out.set(interpreter().run(s, new Interpreter.Request("u", java.util.Map.of(), java.util.Map.of(),
+                        java.util.Set.of(), java.time.Instant.now().plus(java.time.Duration.ofMinutes(1)), () -> false),
+                        new Output() {
+                            public boolean emit(Record r) { return true; }
+                            public boolean print(String l) { return true; }
+                            public void err(String m) { }
+                        }));
+            } catch (Throwable e) {
+                out.set(e);
+            }
+        }, "small-stack-interp", SMALL_STACK);
+        t.start();
+        t.join();
+        assertThat(out.get()).isInstanceOf(Interpreter.Result.class);
+        assertThat(((Interpreter.Result) out.get()).status()).isZero();
+    }
+
+    /** Every command exists and succeeds silently; the point is the recursion, not the work. */
+    private static Interpreter interpreter() {
+        CommandRegistry registry = new CommandRegistry() {
+            public Collection<CommandInfo> commands() { return List.of(); }
+            public Optional<CommandInfo> find(String n) {
+                return Optional.of(new CommandInfo(n, List.of(), InputKind.ANY, OutputKind.ANY, Optional.empty()));
+            }
+            public ShellCommand instantiate(String n, List<Object> a) { return (in, o, ctx) -> 0; }
+        };
+        Executor exec = (stages, o, pipefail) -> {
+            int st = 0;
+            for (Executor.Stage g : stages) {
+                st = g.command().run(null, o, g.context());
+            }
+            return st;
+        };
+        Authorizer all = new Authorizer() {
+            public boolean mayRun(String u, String c) { return true; }
+            public boolean mayRun(String u, String c, List<Object> a) { return true; }
+        };
+        Auditor auditor = new Auditor() {
+            public void request(RequestEntry e) { }
+            public void command(CommandEntry e) { }
+        };
+        FileStager stager = (FileStager) Proxy.newProxyInstance(FileStager.class.getClassLoader(),
+                new Class<?>[] {FileStager.class}, (p, m, a) -> null);
+        return new Interpreter(registry, exec, stager, all, auditor, DefaultLimits.defaults());
     }
 }
