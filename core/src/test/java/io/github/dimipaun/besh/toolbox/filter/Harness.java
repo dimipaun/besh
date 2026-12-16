@@ -1,5 +1,6 @@
 package io.github.dimipaun.besh.toolbox.filter;
 
+import io.github.dimipaun.besh.Meter;
 import io.github.dimipaun.besh.api.Context;
 import io.github.dimipaun.besh.api.Input;
 import io.github.dimipaun.besh.api.Output;
@@ -19,6 +20,7 @@ final class Harness {
     final List<String> errors = new ArrayList<>();
     int status;
     int pulled;
+    Meter meter = Meter.unlimited();
 
     static Harness run(ShellCommand cmd, List<Record> in, int maxRows, int stopAfter, String... args) {
         return run(cmd, in, maxRows, stopAfter, Integer.MAX_VALUE, args);
@@ -26,8 +28,18 @@ final class Harness {
 
     /** Context.isCancelled turns true once {@code cancelAfter} records have been read. */
     static Harness run(ShellCommand cmd, List<Record> in, int maxRows, int stopAfter, int cancelAfter, String... args) {
+        return run(cmd, in, maxRows, stopAfter, cancelAfter, Meter.unlimited(), args);
+    }
+
+    /** Runs with a memory budget of {@code budget} bytes behind Context.charge/release. */
+    static Harness runWithBudget(ShellCommand cmd, List<Record> in, long budget, String... args) {
+        return run(cmd, in, 1000, Integer.MAX_VALUE, Integer.MAX_VALUE, new Meter(budget), args);
+    }
+
+    static Harness run(ShellCommand cmd, List<Record> in, int maxRows, int stopAfter, int cancelAfter, Meter meter, String... args) {
         new CommandLine(cmd).parseArgs(args);
         Harness h = new Harness();
+        h.meter = meter;
         Iterator<Record> it = in.iterator();
         Input input = new Input() {
             public Record read() {
@@ -53,11 +65,18 @@ final class Harness {
             }
         };
         Limits limits = (Limits) Proxy.newProxyInstance(Limits.class.getClassLoader(), new Class<?>[] {Limits.class},
-                (p, m, a) -> m.getName().equals("maxBufferedRows") ? maxRows : fail(m.getName()));
+                (p, m, a) -> switch (m.getName()) {
+                    case "maxBufferedRows" -> maxRows;
+                    case "maxVariableBytes" -> meter.limit;
+                    case "maxVarNestingDepth", "maxLiteralNestingDepth" -> 32;
+                    default -> fail(m.getName());
+                });
         Context ctx = (Context) Proxy.newProxyInstance(Context.class.getClassLoader(), new Class<?>[] {Context.class},
                 (p, m, a) -> switch (m.getName()) {
                     case "limits" -> limits;
                     case "isCancelled" -> h.pulled >= cancelAfter;
+                    case "charge" -> meter.charge((Long) a[0]);
+                    case "release" -> { meter.release((Long) a[0]); yield null; }
                     default -> fail(m.getName());
                 });
         h.status = cmd.run(input, output, ctx);

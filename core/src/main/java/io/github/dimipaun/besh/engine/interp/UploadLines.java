@@ -41,9 +41,17 @@ final class UploadLines {
     long held;
     private long reserved;
 
+    /** True while a refused charge is worth waiting for: records this source queued are still draining. */
+    private final java.util.function.BooleanSupplier mayWait;
+
     UploadLines(Reader rd, Budget budget, Limits lim) {
+        this(rd, budget, lim, () -> false);
+    }
+
+    UploadLines(Reader rd, Budget budget, Limits lim, java.util.function.BooleanSupplier mayWait) {
         this.rd = rd;
         this.budget = budget;
+        this.mayWait = mayWait;
         this.max = lim.maxVariableBytes();
         this.depth = Math.max(lim.maxVarNestingDepth(), lim.maxLiteralNestingDepth());
         int cap = (int) Math.min(max, Integer.MAX_VALUE);
@@ -79,7 +87,7 @@ final class UploadLines {
 
     private void reserve() throws TooBig {
         long step = BLOCK;
-        while (!budget.tryCharge(step)) {
+        while (!charge(step)) {
             if (step == 1) {
                 throw new TooBig();
             }
@@ -87,6 +95,22 @@ final class UploadLines {
         }
         reserved += step;
         held += step;
+    }
+
+    /** Charges, waiting for the consumers to drain what this source queued; false once nothing more can drain. */
+    private boolean charge(long n) {
+        while (!budget.tryCharge(n)) {
+            if (!mayWait.getAsBoolean()) {
+                return false;
+            }
+            try {
+                Thread.sleep(1);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
     }
 
     private void give(long n) {
@@ -120,7 +144,7 @@ final class UploadLines {
             throw new TooBig();
         }
         if (n > 0) {
-            if (!budget.tryCharge(n)) {
+            if (!charge(n)) {
                 throw new TooBig();
             }
             held += n;

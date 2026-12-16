@@ -15,18 +15,27 @@ public final class Sort implements ShellCommand {
 
     @Override
     public int run(Input in, Output out, Context ctx) {
-        List<Record> rows = new ArrayList<>();
-        for (Record r; (r = in.read()) != null;) {
-            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
-            rows.add(r);
-            if (Rows.overCap("sort", rows.size(), ctx, out)) return 1;
+        List<Rows.Kept> rows = new ArrayList<>();
+        long held = 0; // what the budget still gives this command; rows are given back as they are emitted
+        try {
+            for (Record r; (r = in.read()) != null;) {
+                if (Rows.cancelled(ctx)) return Rows.CANCELLED;
+                long cost = Rows.keep(r, ctx);
+                held += cost;
+                rows.add(new Rows.Kept(r, cost));
+                if (Rows.overCap("sort", rows.size(), ctx, out)) return 1;
+            }
+            Comparator<Rows.Kept> c = Comparator.comparing(k -> Rows.key(k.row(), field), Rows.ORDER);
+            rows.sort(reverse ? c.reversed() : c);
+            for (Rows.Kept k : rows) {
+                if (Rows.cancelled(ctx)) return Rows.CANCELLED;
+                ctx.release(k.cost());
+                held -= k.cost();
+                if (!out.emit(k.row())) break;
+            }
+            return 0;
+        } finally {
+            ctx.release(held);
         }
-        Comparator<Record> c = Comparator.comparing(r -> Rows.key(r, field), Rows.ORDER);
-        rows.sort(reverse ? c.reversed() : c);
-        for (Record r : rows) {
-            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
-            if (!out.emit(r)) break;
-        }
-        return 0;
     }
 }

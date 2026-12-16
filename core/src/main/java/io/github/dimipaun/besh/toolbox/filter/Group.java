@@ -2,6 +2,7 @@ package io.github.dimipaun.besh.toolbox.filter;
 
 import io.github.dimipaun.besh.api.*;
 import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.record.RecordSize;
 import java.util.*;
 import picocli.CommandLine.*;
 
@@ -16,21 +17,31 @@ public final class Group implements ShellCommand {
     @Override
     public int run(Input in, Output out, Context ctx) {
         Map<Object, Acc> groups = new LinkedHashMap<>();
-        for (Record r; (r = in.read()) != null;) {
-            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
-            Object k = r.fields().get(field);
-            Acc g = groups.computeIfAbsent(Rows.norm(k), x -> new Acc(k));
-            g.count++;
-            if (sum != null && r.fields().get(sum) instanceof Number x) g.sum += x.doubleValue();
-            if (Rows.overCap("group", groups.size(), ctx, out)) return 1;
+        long held = 0; // one entry per distinct key stays in memory until the end
+        try {
+            for (Record r; (r = in.read()) != null;) {
+                if (Rows.cancelled(ctx)) return Rows.CANCELLED;
+                Object k = r.fields().get(field);
+                Acc g = groups.get(Rows.norm(k));
+                if (g == null) {
+                    long cost = Rows.keep(k, RecordSize.CONTAINER, ctx); // the key plus its counter
+                    held += cost;
+                    groups.put(Rows.norm(k), g = new Acc(k));
+                }
+                g.count++;
+                if (sum != null && r.fields().get(sum) instanceof Number x) g.sum += x.doubleValue();
+                if (Rows.overCap("group", groups.size(), ctx, out)) return 1;
+            }
+            for (Acc g : groups.values()) {
+                if (Rows.cancelled(ctx)) return Rows.CANCELLED;
+                Record rec = sum == null ? Record.of(field, g.key, "count", g.count)
+                        : Record.of(field, g.key, "count", g.count, "sum", g.sum);
+                if (!out.emit(rec)) break;
+            }
+            return 0;
+        } finally {
+            ctx.release(held);
         }
-        for (Acc g : groups.values()) {
-            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
-            Record rec = sum == null ? Record.of(field, g.key, "count", g.count)
-                    : Record.of(field, g.key, "count", g.count, "sum", g.sum);
-            if (!out.emit(rec)) break;
-        }
-        return 0;
     }
 
     private static final class Acc {

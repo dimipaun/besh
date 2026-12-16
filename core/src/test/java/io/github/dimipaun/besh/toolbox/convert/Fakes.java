@@ -27,9 +27,11 @@ final class Fakes {
     static Limits limits(int maxRegexLen, long maxOut) {
         return (Limits) Proxy.newProxyInstance(Fakes.class.getClassLoader(), new Class<?>[] {Limits.class},
                 (p, m, a) -> switch (m.getName()) {
-                    case "maxRegexInputLength" -> maxRegexLen;
-                    case "maxBufferedRows" -> 100;
-                    case "maxOutputBytes" -> maxOut;
+                    case "maxRegexInputLength" -> (Object) maxRegexLen;
+                    case "maxBufferedRows" -> (Object) 100;
+                    case "maxOutputBytes" -> (Object) maxOut;
+                    case "maxVariableBytes" -> (Object) (1L << 20);
+                    case "maxVarNestingDepth", "maxLiteralNestingDepth" -> (Object) 32;
                     default -> m.getReturnType() == int.class ? 0 : m.getReturnType() == long.class ? 0L : null;
                 });
     }

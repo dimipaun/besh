@@ -261,7 +261,8 @@ final class Run {
                         if (!first) {
                             throw new ScriptError(r.position(), "input redirect is only allowed on the first command", false);
                         }
-                        stages.add(stage(inputSource(r, info.get().accepts() == InputKind.RECORDS), List.of(), r.position()));
+                        boolean recs = info.get().accepts() == InputKind.RECORDS;
+                        stages.add(source(sc -> inputSource(r, recs, sc), r.position()));
                     } else {
                         if (!lastStage) {
                             throw new ScriptError(r.position(), "output redirect is only allowed on the last command", false);
@@ -281,6 +282,12 @@ final class Run {
                 out.err(els.get(0).position() + ": command failed");
                 st = 1;
                 crashed = true;
+            } finally {
+                for (Executor.Stage sg : stages) { // settle what the stages kept; an abandoned stage can no longer charge
+                    if (sg.context() instanceof StageContext sc) {
+                        sc.close();
+                    }
+                }
             }
             if (s.dead) { // a block died of a fatal error: the run ends with status 1
                 stop = fatal = true;
@@ -320,6 +327,16 @@ final class Run {
             stop = true;
         }
         return status;
+    }
+
+    /** A stage whose command needs its own context (an input redirect's source waits on what its pipe holds). */
+    private Executor.Stage source(java.util.function.Function<StageContext, ShellCommand> make, Position pos) {
+        Map<String, Object> snap = store.snapshot();
+        if (snap == null) {
+            throw Expander.tooBig(pos);
+        }
+        StageContext sc = new StageContext(s, snap, List.of(), depth);
+        return new Executor.Stage(make.apply(sc), sc);
     }
 
     private Executor.Stage stage(ShellCommand c, List<Object> args, Position pos) {
@@ -362,7 +379,7 @@ final class Run {
         throw new ScriptError(r.position(), "a local redirect needs a literal @path", false);
     }
 
-    private ShellCommand inputSource(Redirect r, boolean records) {
+    private ShellCommand inputSource(Redirect r, boolean records, StageContext sc) {
         String name = r.local() ? s.stageInput(localPath(r), r.position())
                 : ex.text(ex.single(r.target(), "a redirect source"), r.position());
         try {
@@ -373,7 +390,7 @@ final class Run {
         Position pos = r.position();
         return (in, o, ctx) -> {
             try (BufferedReader rd = new BufferedReader(new InputStreamReader(s.staged.open(name), StandardCharsets.UTF_8))) {
-                UploadLines lines = new UploadLines(rd, s.budget, s.cfg.limits);
+                UploadLines lines = new UploadLines(rd, s.budget, s.cfg.limits, () -> !ctx.isCancelled() && sc.held() > 0);
                 try {
                     for (String line; !ctx.isCancelled() && (line = lines.next()) != null; lines.release()) {
                         if (records) {
@@ -382,11 +399,13 @@ final class Run {
                             }
                             Record rec = lines.parse(line);
                             line = null; // the line is dropped once parsed
+                            lines.release(); // hand over: whoever queues or keeps the record charges it from here, no double count
                             if (!o.emit(rec)) {
                                 break;
                             }
                         } else {
                             lines.chargeText(line);
+                            lines.release(); // hand over, as above
                             if (!o.print(line)) {
                                 break;
                             }

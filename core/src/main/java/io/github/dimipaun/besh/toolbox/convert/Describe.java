@@ -2,6 +2,8 @@ package io.github.dimipaun.besh.toolbox.convert;
 
 import io.github.dimipaun.besh.api.*;
 import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.record.RecordSize;
+import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.util.*;
 import picocli.CommandLine.Command;
 
@@ -14,6 +16,8 @@ public class Describe implements ShellCommand {
     public int run(Input in, Output out, Context ctx) {
         Map<Set<String>, Map<String, TreeSet<String>>> types = new LinkedHashMap<>();
         Map<Set<String>, Integer> counts = new HashMap<>();
+        long held = 0;
+        try {
         for (Record r; (r = in.read()) != null;) {
             Set<String> key = Set.copyOf(r.fields().keySet()); // by name set: field order does not split groups
             var t = types.get(key);
@@ -22,6 +26,9 @@ public class Describe implements ShellCommand {
                     out.err("describe: more than " + ctx.limits().maxBufferedRows() + " distinct field sets");
                     return 1;
                 }
+                long cost = RecordSize.cost(key, ctx.limits()) * 2; // the key set and the names in its type map
+                if (!ctx.charge(cost)) throw new SizeBudgetExceeded();
+                held += cost;
                 types.put(key, t = new LinkedHashMap<>());
             }
             for (var e : r.fields().entrySet()) t.computeIfAbsent(e.getKey(), k -> new TreeSet<>()).add(type(e.getValue()));
@@ -33,6 +40,9 @@ public class Describe implements ShellCommand {
             if (!out.emit(Record.of("fields", fields, "count", counts.get(e.getKey())))) break;
         }
         return 0;
+        } finally {
+            ctx.release(held);
+        }
     }
 
     private static String type(Object v) {

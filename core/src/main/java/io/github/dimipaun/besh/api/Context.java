@@ -80,4 +80,25 @@ public interface Context {
      * @return the block's exit status
      */
     int runBlock(Block block, Map<String, Object> bindings, Output output);
+
+    /**
+     * Reserves {@code bytes} of the request's memory budget before the caller keeps rows beyond the current
+     * one (sort, tail, group and the like) or queues them. A caller that gets false must stop and fail with its
+     * fixed size-limit error; every successful charge is given back with {@link #release}. The default
+     * always allows, so contexts that have no budget need not implement it.
+     *
+     * @param bytes the logical size to reserve
+     * @return false when the budget would be exceeded (nothing was reserved)
+     */
+    default boolean charge(long bytes) {
+        return true;
+    }
+
+    /**
+     * Gives back what {@link #charge} reserved. Never throws; the engine ignores more than was charged.
+     *
+     * @param bytes the amount to give back
+     */
+    default void release(long bytes) {
+    }
 }

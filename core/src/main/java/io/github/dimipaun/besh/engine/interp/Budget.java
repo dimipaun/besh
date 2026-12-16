@@ -20,8 +20,14 @@ final class Budget {
         this.limit = limit;
     }
 
-    /** Adds {@code n} (negative: gives back) if the total stays within the limit; false and no change otherwise. */
+    /**
+     * Adds {@code n} (negative: gives back) if the total stays within the limit; false and no change otherwise.
+     * Once {@link #corrupted} is set every positive charge fails, so the rest of the run fails closed.
+     */
     boolean tryCharge(long n) {
+        if (n > 0 && corrupted) {
+            return false;
+        }
         while (true) {
             long u = used.get(), v = u + n;
             if (v < 0) { // a bug: never thrown (this runs in finally blocks); clamp, flag, and the run ends with status 1

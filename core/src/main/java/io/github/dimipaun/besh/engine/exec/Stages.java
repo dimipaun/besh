@@ -7,10 +7,13 @@ import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.expr.ExpressionEvaluationException;
 import io.github.dimipaun.besh.record.RecordJson;
 import io.github.dimipaun.besh.util.RegexBudgetExceeded;
+import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.util.function.Supplier;
 
 /** Pieces both executors share: the stage call with its failure mapping, the input view and the final output guard. */
 final class Stages {
+    static final String OVER_BUDGET = "command failed: size limit exceeded (memory budget)";
+
     private Stages() {
     }
 
@@ -33,10 +36,20 @@ final class Stages {
         if (!already) {
             out.err(t instanceof ExpressionEvaluationException || t instanceof RegexBudgetExceeded
                     ? "command failed: expression or pattern limit exceeded"
+                    : t instanceof SizeBudgetExceeded ? OVER_BUDGET
                     : t instanceof StackOverflowError || t instanceof OutOfMemoryError
                             ? "command failed: out of resources" : "command failed: internal error");
         }
         return RunState.FAILED_STATUS;
+    }
+
+    /** The budget refused a buffered or queued record: the run fails (status 1) with a fixed text, printed once. */
+    static void overBudget(Output out, RunState state) {
+        boolean already = state.cancelled();
+        state.cancel(RunState.Cause.FAILED);
+        if (!already) {
+            out.err(OVER_BUDGET);
+        }
     }
 
     /** The two views of a stage's input over one record supplier; null from the supplier is the end. */

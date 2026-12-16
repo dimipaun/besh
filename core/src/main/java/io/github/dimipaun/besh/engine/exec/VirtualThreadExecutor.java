@@ -56,9 +56,14 @@ public final class VirtualThreadExecutor implements Executor {
         Stages.Guarded guarded = new Stages.Guarded(out, state);
         BoundedPipe[] pipes = new BoundedPipe[n - 1];
         PipeOutput[] outputs = new PipeOutput[n - 1];
+        // together the pipes may queue half the budget; the other half is for what the stages keep and parse
+        long byteCap = Math.max(1, stages.get(0).context().limits().maxVariableBytes() / (2L * Math.max(1, n - 1)));
         for (int i = 0; i < n - 1; i++) {
-            pipes[i] = new BoundedPipe(capacity);
-            outputs[i] = new PipeOutput(pipes[i], guarded);
+            pipes[i] = new BoundedPipe(capacity, stages.get(0).context(), byteCap); // charged to the first stage's context
+            if (i > 0) {
+                pipes[i - 1].downstream(pipes[i]);
+            }
+            outputs[i] = new PipeOutput(pipes[i], guarded, state);
         }
         int[] status = new int[n];
         boolean[] cut = new boolean[n];
@@ -162,18 +167,24 @@ public final class VirtualThreadExecutor implements Executor {
     private static final class PipeOutput implements Output {
         private final BoundedPipe pipe;
         private final Output errors;
+        private final RunState state;
         volatile boolean cutShort;
 
-        PipeOutput(BoundedPipe pipe, Output errors) {
+        PipeOutput(BoundedPipe pipe, Output errors, RunState state) {
             this.pipe = pipe;
             this.errors = errors;
+            this.state = state;
         }
 
         @Override
         public boolean emit(Record r) {
-            boolean ok = pipe.put(r);
-            cutShort |= !ok;
-            return ok;
+            int put = pipe.put(r);
+            if (put == BoundedPipe.OVER_BUDGET) { // fail the run, with the text once
+                Stages.overBudget(errors, state);
+                return false;
+            }
+            cutShort |= put != 0;
+            return put == 0;
         }
 
         @Override

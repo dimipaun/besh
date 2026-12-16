@@ -17,12 +17,21 @@ public final class Uniq implements ShellCommand {
     @Override
     public int run(Input in, Output out, Context ctx) {
         Set<Object> seen = new HashSet<>();
-        for (Record r; (r = in.read()) != null;) {
-            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
-            if (!seen.add(Rows.norm(Rows.key(r, field)))) continue;
-            if (Rows.overCap("uniq", seen.size(), ctx, out)) return 1;
-            if (!out.emit(r)) break;
+        long held = 0; // the distinct keys stay in memory until the end
+        try {
+            for (Record r; (r = in.read()) != null;) {
+                if (Rows.cancelled(ctx)) return Rows.CANCELLED;
+                Object key = Rows.key(r, field);
+                if (seen.contains(Rows.norm(key))) continue;
+                long cost = Rows.keep(key, ctx);
+                held += cost;
+                seen.add(Rows.norm(key));
+                if (Rows.overCap("uniq", seen.size(), ctx, out)) return 1;
+                if (!out.emit(r)) break;
+            }
+            return 0;
+        } finally {
+            ctx.release(held);
         }
-        return 0;
     }
 }

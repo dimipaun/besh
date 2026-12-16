@@ -17,16 +17,29 @@ public final class Tail implements ShellCommand {
         if (Rows.negative("tail", n, out)) return 1;
         if (Rows.overCap("tail", n, ctx, out)) return 1;
         if (n == 0) return 0;
-        Deque<Record> last = new ArrayDeque<>();
-        for (Record r; (r = in.read()) != null;) {
-            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
-            if (last.size() == n) last.removeFirst();
-            last.addLast(r);
+        Deque<Rows.Kept> last = new ArrayDeque<>();
+        long held = 0;
+        try {
+            for (Record r; (r = in.read()) != null;) {
+                if (Rows.cancelled(ctx)) return Rows.CANCELLED;
+                long cost = Rows.keep(r, ctx);
+                held += cost;
+                last.addLast(new Rows.Kept(r, cost));
+                if (last.size() > n) {
+                    long old = last.removeFirst().cost();
+                    ctx.release(old);
+                    held -= old;
+                }
+            }
+            for (Rows.Kept k : last) {
+                if (Rows.cancelled(ctx)) return Rows.CANCELLED;
+                ctx.release(k.cost());
+                held -= k.cost();
+                if (!out.emit(k.row())) break;
+            }
+            return 0;
+        } finally {
+            ctx.release(held);
         }
-        for (Record r : last) {
-            if (Rows.cancelled(ctx)) return Rows.CANCELLED;
-            if (!out.emit(r)) break;
-        }
-        return 0;
     }
 }

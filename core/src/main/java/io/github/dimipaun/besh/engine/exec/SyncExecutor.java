@@ -1,10 +1,11 @@
 package io.github.dimipaun.besh.engine.exec;
 
+import io.github.dimipaun.besh.api.Context;
 import io.github.dimipaun.besh.api.Executor;
 import io.github.dimipaun.besh.api.Output;
 import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.record.RecordSize;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 
 /**
@@ -29,13 +30,23 @@ public final class SyncExecutor implements Executor {
         Stages.Guarded guarded = new Stages.Guarded(out, state);
         int max = stages.get(0).context().limits().maxBufferedRows();
         int[] status = new int[n];
-        List<Record> prev = List.of();
-        for (int i = 0; i < n && !state.cancelled(); i++) {
-            Iterator<Record> it = prev.iterator();
-            List<Record> buffer = new ArrayList<>();
-            Output o = i == n - 1 ? guarded : new Buffer(buffer, max, state, guarded);
-            status[i] = Stages.invoke(stages.get(i), new Stages.StreamInput(() -> it.hasNext() ? it.next() : null), o, state);
-            prev = buffer;
+        Context charger = stages.get(0).context();
+        Buffer prev = null;
+        try {
+            for (int i = 0; i < n && !state.cancelled(); i++) {
+                Buffer in = prev;
+                Buffer buffer = new Buffer(max, state, guarded, charger);
+                prev = buffer;
+                Output o = i == n - 1 ? guarded : buffer;
+                status[i] = Stages.invoke(stages.get(i), new Stages.StreamInput(in == null ? () -> null : in::next), o, state);
+                if (in != null) {
+                    in.clear(); // the consumer is done with it: give back what it still holds
+                }
+            }
+        } finally {
+            if (prev != null) {
+                prev.clear();
+            }
         }
         guarded.close();
         boolean[] cut = new boolean[n];
@@ -43,18 +54,59 @@ public final class SyncExecutor implements Executor {
         return state.finish(out, status, cut, pipefail);
     }
 
-    private record Buffer(List<Record> into, int max, RunState state, Output errors) implements Output {
+    /** An intermediate result: each record is charged while it is held and given back as the next stage reads it. */
+    private static final class Buffer implements Output {
+        private final List<Record> rows = new ArrayList<>();
+        private final List<Long> costs = new ArrayList<>();
+        private final int max;
+        private final RunState state;
+        private final Output errors;
+        private final Context charger;
+        private int next;
+        private long held;
+
+        Buffer(int max, RunState state, Output errors, Context charger) {
+            this.max = max;
+            this.state = state;
+            this.errors = errors;
+            this.charger = charger;
+        }
+
+        Record next() {
+            if (next >= rows.size()) {
+                return null;
+            }
+            charger.release(costs.get(next));
+            held -= costs.get(next);
+            return rows.get(next++);
+        }
+
+        void clear() {
+            charger.release(held);
+            held = 0;
+            rows.clear();
+            costs.clear();
+            next = 0;
+        }
+
         @Override
         public boolean emit(Record r) {
             if (state.cancelled()) {
                 return false;
             }
-            if (into.size() >= max) {
+            if (rows.size() >= max) {
                 errors.err("intermediate result exceeds the buffered row limit");
                 state.cancel(RunState.Cause.FAILED);
                 return false;
             }
-            return into.add(r);
+            long cost = RecordSize.cost(r, charger.limits());
+            if (!charger.charge(cost)) {
+                Stages.overBudget(errors, state);
+                return false;
+            }
+            held += cost;
+            costs.add(cost);
+            return rows.add(r);
         }
 
         @Override
