@@ -388,7 +388,7 @@ Set: errexit nounset
 File: ./users.csv=https://storage.example.com/staged/abc123
 File: ./out.log=/dev/null
 
-cat @./users.csv | t2r --csv | grep --where 'role == $owner.role' | head -n $limit
+cat @./users.csv | t2r --csv --header | grep --where 'role == $owner.role' | head -n $limit
 ```
 
 ### Headers
