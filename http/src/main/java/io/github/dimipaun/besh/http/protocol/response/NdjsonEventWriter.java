@@ -68,7 +68,8 @@ import java.util.function.LongSupplier;
  *
  * <p><b>Pings (F21).</b> {@link #tick} writes {@code {"type":"ping"}} when nothing was written for the ping
  * interval; {@link #schedule} calls it periodically. It is best effort: if a sender holds the lock (for instance
- * blocked writing to a stalled client) the tick is skipped, so one slow client cannot stall a shared scheduler.
+ * blocked writing to a stalled client) the tick is skipped; {@link #schedule} runs each tick on its own virtual
+ * thread, so a client whose write blocks cannot stall the shared scheduler and the pings of other responses.
  * The clock is injectable, so tests never sleep.
  *
  * <p><b>Minimum limit.</b> {@link Limits#maxOutputBytes()} must be at least {@link #MIN_OUTPUT_BYTES}: twice the
@@ -77,6 +78,9 @@ import java.util.function.LongSupplier;
  * stream then ends with the limit notice and no end, which a client treats as cut off. Smaller limits are refused with {@link IllegalArgumentException}.
  */
 public final class NdjsonEventWriter implements EventSink, AutoCloseable {
+    /** The name of the threads that run ticks. */
+    public static final String PING_THREAD = "besh-ping";
+
     /** Silence before a ping (F21). */
     public static final Duration PING_AFTER = Duration.ofSeconds(5);
     private static final long MAX_RESERVE = 64 * 1024;
@@ -245,7 +249,8 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
      * @return the task; cancel it when the response is over
      */
     public ScheduledFuture<?> schedule(ScheduledExecutorService scheduler) {
-        ScheduledFuture<?> f = scheduler.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
+        ScheduledFuture<?> f = scheduler.scheduleWithFixedDelay(
+                () -> Thread.ofVirtual().name(PING_THREAD).start(this::tick), 1, 1, TimeUnit.SECONDS);
         lock.lock();
         try {
             if (ticks != null) {

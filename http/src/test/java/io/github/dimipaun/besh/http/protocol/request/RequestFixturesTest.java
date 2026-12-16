@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.dimipaun.besh.api.Completion;
+import io.github.dimipaun.besh.api.ResultSink;
 import io.github.dimipaun.besh.api.ShellService;
 import io.github.dimipaun.besh.http.stub.Fixture;
-import io.github.dimipaun.besh.http.stub.ShellServiceStub;
+import io.github.dimipaun.besh.http.demo.Demo;
 import io.github.dimipaun.besh.http.wire.Event;
 import io.github.dimipaun.besh.http.wire.EventSink;
 import io.github.dimipaun.besh.http.wire.ProtocolHandler;
@@ -21,14 +23,12 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -38,17 +38,22 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
-/** Replays the request-side fixtures (02-05, 07, 10-16) against {@link ShellServiceStub}. */
+/** Replays the request-side fixtures (02-05, 07, 10-16) against the demo host's shell, in process, with a fixed clock and confirm key. */
 class RequestFixturesTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Pattern PLACEHOLDER = Pattern.compile("<(upload-url|download-url|token)(:\\d+)?>");
     private static final Set<String> NAMES = Set.of("02-missing-file", "03-missing-var", "04-confirm", "05-syntax-error",
             "07-complete", "10-unauthenticated", "11-denied", "12-bad-var", "13-cross-origin", "14-invalid-handle");
 
-    /** The stub, but a request for {@code hold} blocks in prepare until released (to fill the concurrency slot). */
-    private static final class HoldingStub extends ShellServiceStub {
+    /** The demo shell, but a request for {@code hold} blocks in prepare until released (to fill the concurrency slot). */
+    private static final class HoldingService implements ShellService {
+        final ShellService inner;
         volatile CountDownLatch inside;
         volatile CountDownLatch release;
+
+        HoldingService(ShellService inner) {
+            this.inner = inner;
+        }
 
         @Override
         public Prepared prepare(String user, String script, Map<String, Object> vars, Map<String, String> files,
@@ -61,22 +66,32 @@ class RequestFixturesTest {
                     Thread.currentThread().interrupt();
                 }
             }
-            return super.prepare(user, script, vars, files, flags, confirmed);
+            return inner.prepare(user, script, vars, files, flags, confirmed);
+        }
+
+        @Override
+        public void run(String user, String script, Map<String, Object> vars, Map<String, String> files,
+                Set<String> flags, boolean confirmed, ResultSink sink) {
+            inner.run(user, script, vars, files, flags, confirmed, sink);
+        }
+
+        @Override
+        public Completion complete(String user, String line, int cursor, Map<String, Object> vars) {
+            return inner.complete(user, line, cursor, vars);
         }
     }
 
     private static final class Replay {
-        final HoldingStub service = new HoldingStub();
+        final HoldingService service;
         final InMemoryFileStager stager;
         final DefaultProtocolHandler handler;
         final Map<String, String> bound = new HashMap<>();
 
         Replay(Limits limits) {
-            stager = new InMemoryFileStager(Harness.KEY, limits, "https://host/stage", Duration.ofMinutes(10), Clock.systemUTC());
-            handler = new DefaultProtocolHandler(service,
-                    h -> "Bearer test-token-not-secret".equals(h.getOrDefault("Authorization", List.of()).stream().findFirst().orElse(null))
-                            ? Optional.of("alice") : Optional.empty(),
-                    stager, limits, (out, text) -> lines(out), RequestOptions.defaults().withConfirmKey(Harness.KEY));
+            stager = new InMemoryFileStager(Demo.KEY, limits, "https://host/stage", Duration.ofMinutes(10), Demo.CLOCK);
+            service = new HoldingService(Demo.shell(limits, stager, Demo.errorsLast()));
+            handler = new DefaultProtocolHandler(service, Demo.AUTHENTICATOR, stager, limits, (out, text) -> lines(out),
+                    RequestOptions.defaults().withConfirmKey(Demo.KEY).withClock(Demo.CLOCK));
         }
 
         void play(Fixture.Exchange x) throws IOException {
@@ -87,7 +102,7 @@ class RequestFixturesTest {
             for (Fixture.Header h : rq.bodyHeaders()) {
                 body.append(h.name()).append(": ").append(substitute(h.value())).append('\n');
             }
-            body.append('\n').append(rq.script());
+            body.append('\n').append(Demo.script(rq.script()));
             int[] status = {0};
             Map<String, String> resHeaders = new LinkedHashMap<>();
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -102,7 +117,7 @@ class RequestFixturesTest {
             assertThat(status[0]).isEqualTo(want.status());
             want.headers().forEach((k, v) -> assertThat(resHeaders).containsEntry(k, v));
             List<String> got = out.toString(StandardCharsets.UTF_8).lines().filter(l -> !l.isBlank()).toList();
-            List<String> expected = want.lines().stream().filter(l -> !l.contains("\"type\":\"ping\"")).toList();
+            List<String> expected = want.lines().stream().filter(l -> !l.contains("\"type\":\"ping\"")).map(Demo::expected).toList();
             assertThat(got).hasSameSizeAs(expected);
             for (int i = 0; i < got.size(); i++) {
                 match(MAPPER.readTree(expected.get(i)), MAPPER.readTree(got.get(i)));
@@ -131,7 +146,7 @@ class RequestFixturesTest {
                     if (name.startsWith("<upload-url")) { // the client's PUT
                         String handle = got.asText().substring(got.asText().lastIndexOf('/') + 1);
                         try {
-                            stager.storeUpload(handle, new ByteArrayInputStream("data".getBytes(StandardCharsets.UTF_8)));
+                            stager.storeUpload(handle, new ByteArrayInputStream(Demo.CSV.getBytes(StandardCharsets.UTF_8)));
                         } catch (IOException e) {
                             throw new UncheckedIOException(e);
                         }

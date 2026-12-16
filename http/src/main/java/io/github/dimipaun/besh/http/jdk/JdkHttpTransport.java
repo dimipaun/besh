@@ -1,6 +1,7 @@
 package io.github.dimipaun.besh.http.jdk;
 
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import io.github.dimipaun.besh.http.wire.ProtocolHandler;
 import java.io.FilterInputStream;
@@ -11,6 +12,7 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -139,6 +141,7 @@ public final class JdkHttpTransport implements AutoCloseable {
     private final Semaphore permits;
     private final Set<Thread> inFlight = ConcurrentHashMap.newKeySet();
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final Map<String, HttpHandler> mounts = new LinkedHashMap<>();
     private HttpServer server;
     private boolean stopped;
 
@@ -152,6 +155,22 @@ public final class JdkHttpTransport implements AutoCloseable {
         this.handler = Objects.requireNonNull(handler, "handler");
         this.config = Objects.requireNonNull(config, "config");
         this.permits = new Semaphore(config.maxConcurrent());
+    }
+
+    /**
+     * Mounts another handler (such as the staging endpoint) on the same server, outside the protocol's request
+     * permits and body cap; call before {@link #start}.
+     *
+     * @param path the context path
+     * @param h the handler
+     * @return this transport
+     */
+    public synchronized JdkHttpTransport mount(String path, HttpHandler h) {
+        if (server != null) {
+            throw new IllegalStateException("already started");
+        }
+        mounts.put(Objects.requireNonNull(path, "path"), Objects.requireNonNull(h, "handler"));
+        return this;
     }
 
     /**
@@ -170,6 +189,7 @@ public final class JdkHttpTransport implements AutoCloseable {
         server = HttpServer.create(new InetSocketAddress(config.bindAddress(), config.port()), 128);
         server.setExecutor(executor);
         server.createContext(config.path(), this::serve);
+        mounts.forEach(server::createContext);
         server.start();
         return server.getAddress().getPort();
     }
