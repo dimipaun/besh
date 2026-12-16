@@ -2,6 +2,9 @@ package io.github.dimipaun.besh.util;
 
 import com.google.re2j.Pattern;
 import com.google.re2j.PatternSyntaxException;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -45,9 +48,23 @@ public final class SafeRegex {
     private static final int KNOWN_FLAGS = CASE_INSENSITIVE | MULTILINE | DOTALL;
 
     final Pattern pattern;
+    private final List<String> groupNames;
 
     private SafeRegex(Pattern pattern) {
         this.pattern = pattern;
+        var names = new String[pattern.groupCount()];
+        pattern.namedGroups().forEach((name, index) -> names[index - 1] = name);
+        this.groupNames = Collections.unmodifiableList(Arrays.asList(names));
+    }
+
+    /** Number of capture groups (named or not), not counting the whole match. */
+    public int groupCount() {
+        return groupNames.size();
+    }
+
+    /** Immutable list indexed by group number minus one (groups 1..n): the group's name, or null if unnamed. */
+    public List<String> groupNames() {
+        return groupNames;
     }
 
     /**
