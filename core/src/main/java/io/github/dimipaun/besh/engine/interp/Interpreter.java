@@ -86,7 +86,17 @@ public final class Interpreter {
      */
     public Result run(Node.Script script, Request request, Output out) {
         Session s = new Session(this, request);
-        Run r = new Run(s, new LinkedHashMap<>(request.variables()), out, 0, 0);
+        Store store = new Store();
+        long max = limits.maxVariableBytes();
+        for (Map.Entry<String, Object> e : request.variables().entrySet()) { // the request's variables are the first charge
+            long size = Expander.size(e.getValue(), max, Math.max(limits.maxVarNestingDepth(), limits.maxLiteralNestingDepth()));
+            if (size > max || !store.fits(e.getKey(), size, max)) {
+                out.err(script.position() + ": variable exceeds the size limit");
+                return new Result(1, Map.of(), Map.of());
+            }
+            store.put(e.getKey(), e.getValue(), size);
+        }
+        Run r = new Run(s, store, out, 0, 0);
         int status;
         try {
             status = r.exec(script, false);

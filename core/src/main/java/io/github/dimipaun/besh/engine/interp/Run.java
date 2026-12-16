@@ -30,6 +30,7 @@ final class Run {
     static final int EXIT_NOT_AVAILABLE = 127;
 
     final Session s;
+    final Store store;
     final Map<String, Object> vars;
     final Output out;
     final Expander ex = new Expander(this);
@@ -38,9 +39,10 @@ final class Run {
     boolean stop;
     boolean fatal;
 
-    Run(Session s, Map<String, Object> vars, Output out, int depth, int last) {
+    Run(Session s, Store store, Output out, int depth, int last) {
         this.s = s;
-        this.vars = vars;
+        this.store = store;
+        this.vars = store.vars;
         this.out = out;
         this.depth = depth;
         this.last = last;
@@ -66,13 +68,18 @@ final class Run {
     }
 
     int exec(Node n, boolean checked) {
+        return exec(n, checked, false);
+    }
+
+    /** {@code elif}: an If in an else branch runs one level below nothing, as the parser counts a chain, not its depth. */
+    private int exec(Node n, boolean checked, boolean elif) {
         try {
             if (s.cancelled()) {
                 stop = fatal = true;
                 out.err(n.position() + ": cancelled");
                 return last = 124; // as T8 and the toolbox: a cancel and a timeout both end with 124
             }
-            boolean nests = n instanceof If || n instanceof While || n instanceof For;
+            boolean nests = !elif && (n instanceof If || n instanceof While || n instanceof For);
             if (nests) {
                 down(n.position());
             }
@@ -132,9 +139,7 @@ final class Run {
                 return pipeline(List.of(c), checked);
             }
             case Assignment a -> {
-                Object v = ex.single(a.value(), "an assigned value");
-                ex.check(v, a.position());
-                vars.put(a.name(), v);
+                assign(a.name(), ex.single(a.value(), "an assigned value"), a.position());
                 return 0;
             }
             case If i -> {
@@ -142,7 +147,14 @@ final class Run {
                 if (stop) {
                     return c;
                 }
-                return c == 0 ? exec(i.then(), checked) : i.orElse() != null ? exec(i.orElse(), checked) : 0;
+                if (c == 0) {
+                    return exec(i.then(), checked);
+                }
+                Script e = i.orElse();
+                if (e != null && e.statements().size() == 1 && e.statements().get(0) instanceof If elif) {
+                    return exec(elif, checked, true);
+                }
+                return e != null ? exec(e, checked) : 0;
             }
             case While w -> {
                 int st = 0;
@@ -177,7 +189,7 @@ final class Run {
                     if (stop) {
                         break;
                     }
-                    vars.put(f.variable(), item);
+                    assign(f.variable(), item, f.position());
                     st = exec(f.body(), checked);
                 }
                 return st;
@@ -205,13 +217,6 @@ final class Run {
                     continue;
                 }
                 List<Object> args = ex.words(c.args());
-                long total = 0, max = s.cfg.limits.maxVariableBytes();
-                for (Object a : args) { // all the arguments of one command are bounded together, before anyone sees them
-                    total += Expander.size(a, max);
-                    if (total > max) {
-                        throw Expander.tooBig(c.position());
-                    }
-                }
                 // authorize first, whether or not the command exists, so unknown and denied look the same (F50)
                 Optional<CommandInfo> info = Optional.empty();
                 boolean ok;
@@ -239,6 +244,10 @@ final class Run {
                 if (second != null) { // before anything is opened
                     throw new ScriptError(second.position(), "only one output redirect is allowed", false);
                 }
+                Redirect secondIn = c.redirects().stream().filter(r -> r.kind() == RedirectKind.IN).skip(1).findFirst().orElse(null);
+                if (secondIn != null) { // an earlier source would be dropped silently
+                    throw new ScriptError(secondIn.position(), "only one input redirect is allowed", false);
+                }
                 for (Redirect r : c.redirects()) {
                     if (r.kind() == RedirectKind.IN) {
                         if (!first) {
@@ -256,10 +265,19 @@ final class Run {
                 }
                 stages.add(stage(new AuditedCommand(bound, s.cfg.auditor, s.req.user(), c.name(), args, c.position()), args));
             }
-            int st = s.cfg.executor.execute(stages, finalOut, s.flag("pipefail"));
+            int st;
+            boolean crashed = false;
+            try {
+                st = s.cfg.executor.execute(stages, finalOut, s.flag("pipefail"));
+            } catch (RuntimeException e) { // fixed text: the message may echo data
+                out.err(els.get(0).position() + ": command failed");
+                st = 1;
+                crashed = true;
+            }
             if (file != null) {
                 file.close(); // the quota is enforced on close, so the outcome is only known now
-                if (file.failed) {
+                // the stager has no abort: a crashed pipeline's partial staged object stays but is no download
+                if (file.failed || crashed) {
                     out.err(els.get(els.size() - 1).position() + ": cannot write the redirect target");
                     st = 1;
                     if (downloadPath != null) {
@@ -273,6 +291,16 @@ final class Run {
                 file.close();
             }
         }
+    }
+
+    /** Stores a value if the whole store stays within the budget; otherwise nothing changes. */
+    void assign(String name, Object v, Position pos) {
+        long max = s.cfg.limits.maxVariableBytes();
+        long size = ex.measure(v, pos);
+        if (!store.fits(name, size, max)) {
+            throw Expander.tooBig(pos);
+        }
+        store.put(name, v, size);
     }
 
     private int finish(int status, boolean checked) {

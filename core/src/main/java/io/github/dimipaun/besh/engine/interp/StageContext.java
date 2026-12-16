@@ -45,9 +45,17 @@ final class StageContext implements Context {
         if (!(block instanceof BlockHandle h) || h.session() != s) {
             throw new IllegalArgumentException("not a block of this run");
         }
-        Map<String, Object> v = new LinkedHashMap<>(h.vars());
-        v.putAll(bindings);
+        Store v = h.store().copy();
+        long max = s.cfg.limits.maxVariableBytes();
         try {
+            for (Map.Entry<String, Object> b : bindings.entrySet()) { // host bindings are variables too
+                long size = Expander.size(b.getValue(), max, Math.max(s.cfg.limits.maxVarNestingDepth(), s.cfg.limits.maxLiteralNestingDepth()));
+                if (size > max || !v.fits(b.getKey(), size, max)) {
+                    output.err(h.node().position() + ": variable exceeds the size limit");
+                    return 1;
+                }
+                v.put(b.getKey(), b.getValue(), size);
+            }
             // the depth carries through: a block a host command runs from inside a stage nests below that stage
             return new Run(s, v, output, Math.max(h.depth(), depth), 0).execBlock(h.node());
         } catch (StackOverflowError | LinkageError e) {

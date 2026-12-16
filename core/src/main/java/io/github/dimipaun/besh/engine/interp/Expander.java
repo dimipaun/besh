@@ -6,6 +6,7 @@ import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.lang.ast.Node;
 import io.github.dimipaun.besh.lang.ast.Node.*;
 import io.github.dimipaun.besh.record.RecordJson;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -18,6 +19,8 @@ import java.util.regex.Pattern;
  * A word that is a single expansion keeps its type; several parts concatenate as text.
  */
 final class Expander {
+    private static final Pattern NUMBER = Pattern.compile("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?");
+    private static final int MAX_NUMBER = 400;
     private static final Object MISSING = new Object();
     private static final Pattern BRACED = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
 
@@ -28,18 +31,41 @@ final class Expander {
     }
 
     List<Object> words(List<Word> ws) {
+        return words(ws, false);
+    }
+
+    /**
+     * The values of several words, bounded as they are built: a running total (1 byte per element, so empty
+     * strings count) stops a hostile fan-out before it is allocated, never after.
+     */
+    private List<Object> words(List<Word> ws, boolean json) {
         List<Object> out = new ArrayList<>();
+        long total = 0, max = run.s.cfg.limits.maxVariableBytes();
         for (Word w : ws) {
-            out.addAll(word(w));
+            for (Object v : word(w, json)) {
+                total += 1 + measure(v, w.position());
+                if (total > max) {
+                    throw tooBig(w.position());
+                }
+                out.add(v);
+            }
         }
         return out;
     }
 
     /** The values of one word: one, or the elements of a spread. */
     List<Object> word(Word w) {
+        return word(w, false);
+    }
+
+    /** {@code json}: inside a record or list literal, where a lone unquoted literal is a JSON scalar. */
+    private List<Object> word(Word w, boolean json) {
         List<WordPart> parts = w.parts();
         if (parts.isEmpty()) {
             return List.of("");
+        }
+        if (json && parts.size() == 1 && parts.get(0) instanceof Literal l) {
+            return java.util.Collections.singletonList(scalar(l));
         }
         if (parts.size() == 1 && parts.get(0) instanceof Spread sp) {
             Object v = part(sp.operand());
@@ -84,32 +110,96 @@ final class Expander {
 
     /** Fails if the value's logical size (shared parts counted every time) exceeds the variable limit; the walk stops early. */
     void check(Object v, Position pos) {
-        if (size(v, run.s.cfg.limits.maxVariableBytes()) > run.s.cfg.limits.maxVariableBytes()) {
-            throw tooBig(pos);
-        }
+        measure(v, pos);
     }
 
-    /** Logical byte size of a value; stops counting once it passes {@code cap}, so a hostile value is never fully walked. */
-    static long size(Object v, long cap) {
+    /** The value's logical size, or a fatal positioned error if it is over the limit or nested too deeply. */
+    long measure(Object v, Position pos) {
+        long max = run.s.cfg.limits.maxVariableBytes();
+        long n = size(v, max, depthLimit());
+        if (n == Long.MAX_VALUE) {
+            throw new ScriptError(pos, "value is nested too deeply", true);
+        }
+        if (n > max) {
+            throw tooBig(pos);
+        }
+        return n;
+    }
+
+    /** Logical size of a value, counting past {@code cap} no further; Long.MAX_VALUE if it nests deeper than {@code maxDepth}. */
+    static long size(Object v, long cap, int maxDepth) {
         long[] n = {0};
-        walk(v, n, cap);
+        try {
+            walk(v, n, cap, 0, maxDepth);
+        } catch (TooDeep e) {
+            return Long.MAX_VALUE;
+        }
         return n[0];
     }
 
-    private static void walk(Object v, long[] n, long cap) {
+    /** Values nest as deep as a literal may be written (the parser's bound), so the walk's recursion is bounded too. */
+    private int depthLimit() {
+        return Math.max(run.s.cfg.limits.maxVarNestingDepth(), run.s.cfg.limits.maxLiteralNestingDepth());
+    }
+
+    private static final class TooDeep extends RuntimeException {
+        TooDeep() {
+            super(null, null, false, false);
+        }
+    }
+
+    /** A lone unquoted literal in a record or list literal is a JSON scalar; anything else stays text. */
+    private Object scalar(Literal l) {
+        String t = l.text();
+        switch (t) {
+            case "true": return true;
+            case "false": return false;
+            case "null": return null;
+            default:
+        }
+        if (!NUMBER.matcher(t).matches()) {
+            return t;
+        }
+        if (t.length() > MAX_NUMBER) {
+            throw new ScriptError(l.position(), "number is too long", true);
+        }
+        try {
+            if (t.indexOf('.') < 0 && t.indexOf('e') < 0 && t.indexOf('E') < 0) {
+                BigInteger b = new BigInteger(t);
+                return b.bitLength() < 32 ? (Object) b.intValue() : b.bitLength() < 64 ? (Object) b.longValue() : b;
+            }
+            double d = Double.parseDouble(t);
+            if (Double.isFinite(d)) {
+                return d;
+            }
+        } catch (NumberFormatException e) {
+            // falls through to the same refusal
+        }
+        throw new ScriptError(l.position(), "number is not finite", true);
+    }
+
+    /** Logical byte size of a value; stops counting once it passes {@code cap} and refuses nesting past {@code maxDepth}. */
+    private static void walk(Object v, long[] n, long cap, int depth, int maxDepth) {
         if (n[0] > cap) {
             return;
+        }
+        if (v instanceof BlockHandle h) { // a block keeps its variables alive: it costs what its snapshot holds
+            n[0] += h.store().used;
+            return;
+        }
+        if ((v instanceof Map || v instanceof Iterable || v instanceof Record) && depth >= maxDepth) {
+            throw new TooDeep();
         }
         if (v instanceof String s) {
             n[0] += s.length() > cap ? cap + 1 : s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
         } else if (v instanceof Record r) {
-            walk(r.isText() ? r.line() : r.fields(), n, cap);
+            walk(r.isText() ? r.line() : r.fields(), n, cap, depth, maxDepth);
         } else if (v instanceof Map<?, ?> m) {
             n[0] += 2;
             for (Map.Entry<?, ?> e : m.entrySet()) {
                 n[0] += 2;
-                walk(e.getKey(), n, cap);
-                walk(e.getValue(), n, cap);
+                walk(e.getKey(), n, cap, depth + 1, maxDepth);
+                walk(e.getValue(), n, cap, depth + 1, maxDepth);
                 if (n[0] > cap) {
                     return;
                 }
@@ -118,7 +208,7 @@ final class Expander {
             n[0] += 2;
             for (Object o : it) {
                 n[0] += 1;
-                walk(o, n, cap);
+                walk(o, n, cap, depth + 1, maxDepth);
                 if (n[0] > cap) {
                     return;
                 }
@@ -144,7 +234,7 @@ final class Expander {
                 case PathRef r -> run.s.stageInput(r.path(), r.position());
                 case RecordLiteral r -> bounded(record(r), r.position());
                 case ListLiteral l -> bounded(list(l), l.position());
-                case Node.Block b -> new BlockHandle(b, run.s, new LinkedHashMap<>(run.vars), run.depth);
+                case Node.Block b -> new BlockHandle(b, run.s, run.store.copy(), run.depth);
                 case Spread sp -> throw new ScriptError(sp.position(), "a spread must be a whole word", false);
             };
         } finally {
@@ -195,7 +285,7 @@ final class Expander {
 
     private Object substitute(CommandSubstitution c) {
         CaptureOutput cap = new CaptureOutput(run.out, run.s.cfg.limits.maxCaptureBytes());
-        Run child = new Run(run.s, new LinkedHashMap<>(run.vars), cap, run.depth, run.last);
+        Run child = new Run(run.s, run.store.copy(), cap, run.depth, run.last);
         child.exec(c.body(), false);
         if (cap.overflow) {
             throw new ScriptError(c.position(), "command substitution output exceeds the capture limit", true);
@@ -208,9 +298,18 @@ final class Expander {
 
     private Record record(RecordLiteral r) {
         Map<String, Object> m = new LinkedHashMap<>();
+        long total = 0, max = run.s.cfg.limits.maxVariableBytes();
         for (Entry e : r.entries()) {
             String k = text(single(e.key(), "a record key"), e.position());
-            if (m.put(k, single(e.value(), "a record value")) != null) {
+            List<Object> vs = word(e.value(), true);
+            if (vs.size() != 1) {
+                throw new ScriptError(e.value().position(), "a record value must be a single value", false);
+            }
+            total += 1 + k.length() + measure(vs.get(0), e.position()); // running, like words()
+            if (total > max) {
+                throw tooBig(e.position());
+            }
+            if (m.put(k, vs.get(0)) != null) {
                 throw new ScriptError(e.position(), "duplicate record key", false);
             }
         }
@@ -218,7 +317,7 @@ final class Expander {
     }
 
     private List<Object> list(ListLiteral l) {
-        return words(l.items());
+        return java.util.Collections.unmodifiableList(words(l.items(), true));
     }
 
     /** Text of a value: strings as-is, anything else as compact JSON. */

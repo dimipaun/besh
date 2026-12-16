@@ -9,6 +9,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 
 /** State shared by every run of one request: staged inputs and downloads, cancellation. */
 final class Session {
@@ -18,7 +20,7 @@ final class Session {
     final Interpreter.Request req;
     final Staged staged;
     private final Map<String, String> downloads = new LinkedHashMap<>();
-    private final Map<String, String> inputs = new HashMap<>();
+    private final Map<String, FutureTask<String>> inputs = new HashMap<>();
 
     Session(Interpreter cfg, Interpreter.Request req) {
         this.cfg = cfg;
@@ -46,36 +48,60 @@ final class Session {
         return req.flags().contains(name);
     }
 
-    /** Copies the upload behind {@code @path} to a fresh staged object and returns that name (commands never see the path). */
-    synchronized String stageInput(String path, Position pos) {
-        String known = inputs.get(path);
-        if (known != null) {
-            return known;
+    /**
+     * Copies the upload behind {@code @path} to a fresh staged object and returns that name (commands never see the
+     * path). The name is reserved under the lock and the copy runs outside it, so a slow stager blocks only the
+     * callers of the same path, which wait for the one copy.
+     */
+    String stageInput(String path, Position pos) {
+        FutureTask<String> task;
+        boolean mine;
+        synchronized (this) {
+            task = inputs.get(path);
+            mine = task == null;
+            if (mine) {
+                String handle = req.files().get(path);
+                if (handle == null) {
+                    throw new ScriptError(pos, "no file supplied for @" + path, false);
+                }
+                if (DEV_NULL.equals(handle)) {
+                    throw new ScriptError(pos, "@" + path + " is an unreadable object", false);
+                }
+                String name = "in-" + id();
+                task = new FutureTask<>(() -> {
+                    try (InputStream in = cfg.stager.openForReading(req.user(), handle); OutputStream o = staged.create(name)) {
+                        in.transferTo(o);
+                    }
+                    return name;
+                });
+                inputs.put(path, task);
+            }
         }
-        String handle = req.files().get(path);
-        if (handle == null) {
-            throw new ScriptError(pos, "no file supplied for @" + path, false);
+        if (mine) {
+            task.run();
         }
-        if (DEV_NULL.equals(handle)) {
-            throw new ScriptError(pos, "@" + path + " is an unreadable object", false);
-        }
-        String name = "in-" + id();
-        try (InputStream in = cfg.stager.openForReading(req.user(), handle); OutputStream o = staged.create(name)) {
-            in.transferTo(o);
-        } catch (IOException | RuntimeException e) {
+        try {
+            return task.get();
+        } catch (ExecutionException e) {
+            synchronized (this) {
+                inputs.remove(path, task); // a failed copy may be retried
+            }
             throw new ScriptError(pos, "cannot read the upload for @" + path, false);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ScriptError(pos, "cancelled", true);
         }
-        inputs.put(path, name);
-        return name;
     }
 
-    /** Opens the target of {@code > @path}: null discards (the {@code /dev/null} File value), else a fresh staged object. */
+    /** Opens the target of {@code > @path}: null discards (the {@code /dev/null} File value), else a staged object listed as a download once created. */
     synchronized OutputStream outputTarget(String path, Position pos) {
         if (DEV_NULL.equals(req.files().get(path))) {
             return null;
         }
-        String name = downloads.computeIfAbsent(path, p -> "out-" + id());
-        return create(name, pos);
+        String name = downloads.getOrDefault(path, "out-" + id());
+        OutputStream o = create(name, pos);
+        downloads.put(path, name);
+        return o;
     }
 
     OutputStream create(String name, Position pos) {
