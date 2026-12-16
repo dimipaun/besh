@@ -1,0 +1,287 @@
+package io.github.dimipaun.besh.http.protocol.request;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.dimipaun.besh.api.Candidate;
+import io.github.dimipaun.besh.api.Completion;
+import io.github.dimipaun.besh.api.ShellService;
+import io.github.dimipaun.besh.api.ShellService.Item;
+import io.github.dimipaun.besh.api.ShellService.Prepared;
+import io.github.dimipaun.besh.http.wire.Event;
+import io.github.dimipaun.besh.http.wire.EventSink;
+import io.github.dimipaun.besh.http.wire.Missing;
+import io.github.dimipaun.besh.http.wire.ProtocolHandler;
+import io.github.dimipaun.besh.http.wire.ScriptRequest;
+import io.github.dimipaun.besh.spi.Authenticator;
+import io.github.dimipaun.besh.spi.FileStager;
+import io.github.dimipaun.besh.spi.FileStager.Direction;
+import io.github.dimipaun.besh.spi.Limits;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * The request side of the Besh protocol (docs/protocol.md). It is the authentication, SSRF and CSRF boundary:
+ * Origin and Content-Type first, then 401, 429, 413, header and parse errors, denial (403), then 428.
+ * It never dereferences a {@code File} value and never trusts a {@code Confirm} token it did not mint.
+ */
+public final class DefaultProtocolHandler implements ProtocolHandler {
+    private static final String CONTENT_TYPE = "application/x-besh";
+    private static final ObjectMapper JSON = new ObjectMapper().setSerializationInclusion(JsonInclude.Include.NON_NULL);
+
+    private final ShellService service;
+    private final Authenticator authenticator;
+    private final FileStager stager;
+    private final Limits limits;
+    private final EventSinkFactory sinks;
+    private final RequestOptions options;
+    private final OriginGuard origins;
+    private final ConcurrencyGate gate;
+    private final ConfirmToken tokens;
+    private final HeaderParser parser;
+
+    /**
+     * Creates the handler.
+     *
+     * @param service the engine
+     * @param authenticator identifies the caller from transport credentials only
+     * @param stager mints upload targets and validates handles
+     * @param limits the request bounds
+     * @param sinks builds the event writer of a 200 response
+     * @param options the host settings
+     */
+    public DefaultProtocolHandler(ShellService service, Authenticator authenticator, FileStager stager, Limits limits,
+            EventSinkFactory sinks, RequestOptions options) {
+        this.service = service;
+        this.authenticator = authenticator;
+        this.stager = stager;
+        this.limits = limits;
+        this.sinks = sinks;
+        this.options = options;
+        this.origins = new OriginGuard(options);
+        this.gate = new ConcurrencyGate(limits.maxConcurrentRequestsPerUser(), limits.maxConcurrentRequests());
+        this.tokens = new ConfirmToken(options.confirmKey(), options.clock());
+        this.parser = new HeaderParser(limits);
+    }
+
+    @Override
+    public void handle(String method, Map<String, List<String>> headers, InputStream body, Response response)
+            throws IOException {
+        Map<String, String> cors = Map.of();
+        try {
+            String origin = origins.check(headers);
+            cors = origins.cors(origin);
+            if ("OPTIONS".equals(method)) {
+                if (origin == null) {
+                    throw Refusal.of(403, "origin not allowed");
+                }
+                response.start(204, "application/json", origins.preflight(origin)).close();
+                return;
+            }
+            if (!"POST".equals(method)) {
+                throw Refusal.of(405, "method not allowed").with("Allow", "POST");
+            }
+            List<String> types = headers.get("Content-Type");
+            if (types != null && types.size() > 1) {
+                throw Refusal.header("duplicate Content-Type");
+            }
+            if (types == null || !CONTENT_TYPE.equals(types.getFirst())) {
+                throw Refusal.header("Content-Type must be application/x-besh");
+            }
+            String user = authenticate(headers);
+            if (!gate.tryAcquire(user)) {
+                throw Refusal.of(429, "too many concurrent requests").with("Retry-After", "1");
+            }
+            try {
+                serve(user, readBounded(body), response, cors);
+            } finally {
+                gate.release(user);
+            }
+        } catch (Refusal r) {
+            reply(response, r.status, r.body, merge(cors, r.headers));
+        }
+    }
+
+    private String authenticate(Map<String, List<String>> headers) {
+        Optional<String> user;
+        try {
+            user = authenticator.authenticate(headers);
+        } catch (RuntimeException e) {
+            user = Optional.empty(); // fail closed
+        }
+        return user.filter(u -> !u.isEmpty()).orElseThrow(
+                () -> Refusal.of(401, "authentication required").with("WWW-Authenticate", options.wwwAuthenticate()));
+    }
+
+    /** Reads at most the body limit plus one byte, so an oversize body is refused before it is held. */
+    private byte[] readBounded(InputStream in) throws IOException {
+        long max = limits.maxBodyBytes();
+        byte[] b = in.readNBytes((int) Math.min(max + 1, Integer.MAX_VALUE - 8));
+        if (b.length > max) {
+            throw Refusal.of(413, "request body too large");
+        }
+        return b;
+    }
+
+    private void serve(String user, byte[] bytes, Response response, Map<String, String> cors) throws IOException {
+        ScriptRequest req = parser.parse(bytes);
+        if (req.completeOffset() != null) {
+            complete(user, req, response, cors);
+            return;
+        }
+        Map<String, String> handles = handles(user, req.files());
+        Map<String, String> landed = new LinkedHashMap<>();
+        handles.forEach((path, h) -> {
+            if (h.equals(Handles.DEV_NULL) || uploaded(user, h)) {
+                landed.put(path, h);
+            }
+        });
+        boolean confirmed = tokens.verify(req.confirmToken(), user, req.script(), req.vars(), handles, req.flags());
+        Prepared p;
+        try {
+            p = service.prepare(user, req.script(), req.vars(), landed, req.flags(), confirmed);
+        } catch (RuntimeException e) {
+            throw Refusal.of(500, "internal error");
+        }
+        switch (p) {
+            case Prepared.Invalid i -> throw Refusal.script(i.message(), i.line(), i.column());
+            case Prepared.Denied d -> {
+                throw Refusal.denied(d.commands());
+            }
+            case Prepared.Missing m -> reply(response, 428, Map.of("missing", missing(user, req, handles, m.items())), headers(cors, Map.of()));
+            case Prepared.Ready r -> run(user, req, confirmed, landed, response, cors);
+        }
+    }
+
+    /**
+     * Validates every {@code File} value and returns path to handle. A value the stager did not mint for this user
+     * (or that is no http(s) URL) is a 400, and the URL is never fetched (F9).
+     */
+    private Map<String, String> handles(String user, Map<String, String> files) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : files.entrySet()) {
+            if (e.getValue().equals(Handles.DEV_NULL)) {
+                out.put(e.getKey(), Handles.DEV_NULL); // reserved discard, never reaches the stager
+                continue;
+            }
+            String handle = Handles.of(e.getValue()).orElseThrow(() -> Refusal.invalidHandle(e.getKey()));
+            if (!valid(user, handle)) {
+                throw Refusal.invalidHandle(e.getKey());
+            }
+            out.put(e.getKey(), handle);
+        }
+        return out;
+    }
+
+    private boolean valid(String user, String handle) {
+        try {
+            return stager.validate(user, Direction.UPLOAD, handle);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private boolean uploaded(String user, String handle) {
+        try (InputStream in = stager.openForReading(user, handle)) {
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private List<Missing> missing(String user, ScriptRequest req, Map<String, String> handles, List<Item> items) {
+        List<Missing> out = new ArrayList<>();
+        String token = null;
+        for (Item i : items) {
+            switch (i.kind()) {
+                case UPLOAD -> out.add(Missing.file(i.name(), stager.mintUpload(user).url()));
+                case VARIABLE -> out.add(Missing.variable(i.name()));
+                case CONFIRM -> {
+                    if (token == null) {
+                        token = tokens.mint(user, req.script(), req.vars(), handles, req.flags());
+                    }
+                    out.add(Missing.confirm(i.name(), i.prompt(), token));
+                }
+            }
+        }
+        return out;
+    }
+
+    private void run(String user, ScriptRequest req, boolean confirmed, Map<String, String> files, Response response,
+            Map<String, String> cors) throws IOException {
+        OutputStream out = response.start(200, "application/x-ndjson", headers(cors, Map.of()));
+        EventSink sink = sinks.open(out, req.renderText());
+        try {
+            service.run(user, req.script(), req.vars(), files, req.flags(), confirmed, new SinkAdapter(sink));
+        } catch (RuntimeException e) {
+            // the stream stops without an end event: the client reports it as cut off
+        } finally {
+            finish(sink, out);
+        }
+    }
+
+    private void complete(String user, ScriptRequest req, Response response, Map<String, String> cors) throws IOException {
+        Completion c;
+        try {
+            c = service.complete(user, req.script(), req.completeOffset(), req.vars());
+        } catch (RuntimeException e) {
+            throw Refusal.of(500, "internal error");
+        }
+        OutputStream out = response.start(200, "application/x-ndjson", headers(cors, Map.of()));
+        EventSink sink = sinks.open(out, req.renderText());
+        try {
+            boolean live = true;
+            if (c.localFile()) {
+                live = sink.send(new Event.LocalFile());
+            } else {
+                for (Candidate k : c.candidates()) {
+                    live = live && sink.send(new Event.Candidate(k.text(), k.description()));
+                }
+            }
+            if (live) {
+                sink.send(new Event.End(0, Map.of()));
+            }
+        } finally {
+            finish(sink, out);
+        }
+    }
+
+    private static void finish(EventSink sink, OutputStream out) throws IOException {
+        try {
+            if (sink instanceof AutoCloseable c) {
+                c.close();
+            }
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            // closing a sink after a dropped client is not an error
+        } finally {
+            out.close();
+        }
+    }
+
+    private static Map<String, String> merge(Map<String, String> a, Map<String, String> b) {
+        Map<String, String> m = new LinkedHashMap<>(a);
+        m.putAll(b);
+        return m;
+    }
+
+    /** Headers of every response: the CORS ones plus the no-store and no-referrer pair, since a body may carry a capability URL. */
+    private static Map<String, String> headers(Map<String, String> cors, Map<String, String> extra) {
+        Map<String, String> m = merge(cors, extra);
+        m.put("Cache-Control", "no-store");
+        m.put("Referrer-Policy", "no-referrer");
+        return m;
+    }
+
+    private void reply(Response response, int status, Map<String, ?> body, Map<String, String> extra) throws IOException {
+        try (OutputStream out = response.start(status, "application/json", headers(Map.of(), extra))) {
+            out.write(JSON.writeValueAsBytes(body));
+        }
+    }
+}
