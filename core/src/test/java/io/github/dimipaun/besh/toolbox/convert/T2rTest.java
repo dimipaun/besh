@@ -136,4 +136,40 @@ class T2rTest {
     void conflictingFormatsRefused() {
         assertThat(t2r(List.of("--csv", "--json"), "x").status).isEqualTo(2);
     }
+
+    @Test
+    void explicitNameCollidingWithGeneratedNameIsAnError() {
+        assertThat(t2r(List.of("--pattern", "(?P<f2>a)(b)"), "ab").status).isEqualTo(2);
+        assertThat(t2r(List.of("--fields", "f3"), "1 2 3").status).isEqualTo(2);
+        var h = t2r(List.of("--header"), "f2", "1 2");
+        assertThat(h.status).isEqualTo(2);
+        assertThat(h.records).isEmpty();
+    }
+
+    @Test
+    void badHeaderLineStopsInsteadOfPromotingData() {
+        var p = t2r(List.of("--pattern", "(\\d+)", "--header"), "nope", "12");
+        assertThat(p.status).isEqualTo(2);
+        assertThat(p.records).isEmpty();
+        var c = t2r(List.of("--csv", "--header"), "\"a,b", "1,2");
+        assertThat(c.status).isEqualTo(2);
+        assertThat(c.records).isEmpty();
+    }
+
+    @Test
+    void headerWithFieldsRefused() {
+        assertThat(t2r(List.of("--header", "--fields", "a"), "x").status).isEqualTo(2);
+    }
+
+    @Test
+    void trailingJsonIsAnError() {
+        var r = t2r(List.of("--json"), "{\"a\":1} {\"b\":2}");
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.records).isEmpty();
+    }
+
+    @Test
+    void badPatternMessageNamesTheLimit() {
+        assertThat(t2r(List.of("--pattern", "("), "x").errors.get(0)).contains("4096");
+    }
 }

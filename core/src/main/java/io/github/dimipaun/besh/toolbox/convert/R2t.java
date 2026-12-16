@@ -50,23 +50,34 @@ public class R2t implements ShellCommand {
                     List<Object> row = new ArrayList<>();
                     for (String h : header) row.add(r.fields().get(h));
                     if (!out.print(csvLine(row))) return 0;
-                } else if (!out.print(render(r))) {
-                    return 0;
+                } else {
+                    String line = render(r, ctx.limits().maxOutputBytes());
+                    if (line == null) {
+                        out.err("r2t: rendered line longer than the output limit (maxOutputBytes)");
+                        return 1;
+                    }
+                    if (!out.print(line)) return 0;
                 }
             }
             if (json) out.print(JSON.writeValueAsString(all));
             return 0;
         } catch (JsonProcessingException e) {
-            out.err("r2t: " + e.getOriginalMessage());
+            out.err("r2t: a value cannot be written as JSON");
             return 1;
         }
     }
 
-    private String render(Record r) {
-        return PLACEHOLDER.matcher(template).replaceAll(m -> {
+    /** Null once the line would pass {@code max} chars: k placeholders over a big value must not build k*v. */
+    private String render(Record r, long max) {
+        var m = PLACEHOLDER.matcher(template);
+        var sb = new StringBuilder();
+        while (m.find()) {
             Object v = r.fields().get(m.group(1));
-            return java.util.regex.Matcher.quoteReplacement(v == null ? "" : text(v));
-        });
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(v == null ? "" : text(v)));
+            if (sb.length() > max) return null;
+        }
+        m.appendTail(sb);
+        return sb.length() > max ? null : sb.toString();
     }
 
     private static String text(Object v) {

@@ -30,13 +30,20 @@ public class Cat implements ShellCommand {
                 out.err("cat: argument is not a staged object name");
                 return 1;
             }
-            try (var r = new BufferedReader(new InputStreamReader(ctx.staged().open(name), StandardCharsets.UTF_8))) {
+            java.io.InputStream is;
+            try {
+                is = ctx.staged().open(name);
+            } catch (IOException e) {
+                out.err("cat: " + name + ": no such staged object");
+                return 1;
+            }
+            try (var r = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
                 for (String line; (line = r.readLine()) != null;) {
                     if (ctx.isCancelled()) return ConvertCommands.CANCELLED;
                     if (!out.print(line)) return 0;
                 }
             } catch (IOException e) {
-                out.err("cat: " + name + ": no such staged object");
+                out.err("cat: read error");
                 return 1;
             }
         }

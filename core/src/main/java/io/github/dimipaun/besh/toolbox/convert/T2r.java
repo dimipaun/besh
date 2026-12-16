@@ -11,11 +11,19 @@ import java.util.regex.Pattern;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
-/** Text to records: whitespace fields f1.. by default, or CSV, JSON lines, a delimiter or a pattern. */
+/**
+ * Text to records: whitespace fields f1.. by default, or CSV, JSON lines, a delimiter or a pattern (RE2 syntax).
+ * A line that is too long for, or too complex for, the pattern is reported and skipped and the run ends with status 1
+ * (grep stops with 2 instead). An explicit name that equals a generated {@code fN}, or any duplicate name, is an error
+ * (status 2); a bad header line also stops with status 2.
+ */
 @Command(name = "t2r", description = "Turn text lines into records")
 @Accepts(InputKind.TEXT)
 @Emits(OutputKind.RECORDS)
 public class T2r implements ShellCommand {
+    private static final com.fasterxml.jackson.databind.ObjectReader JSON_LINE = R2t.JSON.readerFor(Object.class)
+            .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
     @Option(names = "--csv", description = "Split each line as CSV (no quoted line breaks)") boolean csv;
     @Option(names = "--json", description = "Each line is a JSON object, or an array of objects") boolean json;
     @Option(names = {"-d", "--delimiter"}, description = "Split on this literal delimiter") String delimiter;
@@ -27,6 +35,10 @@ public class T2r implements ShellCommand {
     public int run(Input in, Output out, Context ctx) {
         if ((csv ? 1 : 0) + (json ? 1 : 0) + (delimiter != null ? 1 : 0) + (pattern != null ? 1 : 0) > 1) {
             out.err("t2r: use at most one of --csv, --json, --delimiter and --pattern");
+            return 2;
+        }
+        if (header && fields != null) {
+            out.err("t2r: use either --header or --fields");
             return 2;
         }
         if (json && (header || fields != null)) {
@@ -47,7 +59,7 @@ public class T2r implements ShellCommand {
             try {
                 re = SafeRegex.compile(pattern, 0);
             } catch (RegexSyntaxException e) {
-                out.err("t2r: bad pattern (RE2 syntax: no backreferences, lookaround or possessive quantifiers)");
+                out.err("t2r: bad pattern (RE2 syntax, at most 4096 characters: no backreferences, lookaround or possessive quantifiers)");
                 return 2;
             }
             groupNames = re.groupNames();
@@ -73,11 +85,13 @@ public class T2r implements ShellCommand {
                         return ConvertCommands.CANCELLED;
                     }
                     out.err(e.tooLong() ? "t2r: line too long for the pattern" : "t2r: pattern too complex for this line");
+                    if (headerPending) return 2;
                     status = 1;
                     continue;
                 }
                 if (values == null) {
                     out.err("t2r: line does not match the pattern");
+                    if (headerPending) return 2;
                     status = 1;
                     continue;
                 }
@@ -85,6 +99,7 @@ public class T2r implements ShellCommand {
                 values = split(line);
                 if (values == null) {
                     out.err("t2r: unterminated quote in CSV line");
+                    if (headerPending) return 2;
                     status = 1;
                     continue;
                 }
@@ -102,7 +117,10 @@ public class T2r implements ShellCommand {
             for (int i = 0; i < values.size(); i++) {
                 String n = names != null && i < names.size() ? names.get(i)
                         : groupNames != null && groupNames.get(i) != null ? groupNames.get(i) : "f" + (i + 1);
-                rec.put(n, values.get(i));
+                if (rec.putIfAbsent(n, values.get(i)) != null) {
+                    out.err("t2r: two fields get the same name");
+                    return 2;
+                }
             }
             if (!out.emit(new OrderedRecord(rec, false))) return 0;
         }
@@ -123,7 +141,7 @@ public class T2r implements ShellCommand {
     @SuppressWarnings("unchecked")
     private static int emitJson(String line, Output out) {
         try {
-            Object v = R2t.JSON.readValue(line, Object.class);
+            Object v = JSON_LINE.readValue(line);
             for (Object e : v instanceof List<?> l ? l : List.of(v)) {
                 if (!(e instanceof Map)) throw new IllegalArgumentException("not an object");
                 if (!out.emit(new OrderedRecord((Map<String, Object>) e, false))) return -1;

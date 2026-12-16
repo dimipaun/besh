@@ -10,6 +10,10 @@ import picocli.CommandLine.Command;
 @Accepts(InputKind.NONE)
 @Emits(OutputKind.ANY)
 public class Echo implements ShellCommand {
+    // picocli only sees the arguments as strings (and must accept any of them, "-x" and "@path" included); the typed
+    // values come from ctx.rawArgs(), like the other commands' raw arguments.
+    @picocli.CommandLine.Unmatched List<String> values;
+
     @Override
     @SuppressWarnings("unchecked")
     public int run(Input in, Output out, Context ctx) {

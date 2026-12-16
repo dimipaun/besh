@@ -53,4 +53,11 @@ class CatTest {
                 java.time.Instant.MAX, () -> true, 1000);
         assertThat(r.status).isEqualTo(124);
     }
+
+    @Test
+    void midReadFailureIsNotReportedAsMissing() {
+        var r = Fakes.run(new Cat(), List.of("bad"), List.of(), Map.of("bad", Fakes.FAIL_MID_READ), List.of());
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.errors).containsExactly("cat: read error");
+    }
 }

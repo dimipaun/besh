@@ -42,4 +42,14 @@ class R2tTest {
             assertThat(r.status).as(argv.toString()).isEqualTo(124);
         }
     }
+
+    @Test
+    void templateOutputIsBounded() {
+        var recs = List.of(Record.of("v", "x".repeat(100)));
+        var r = Fakes.run(new R2t(), List.of("--template", "{v}{v}{v}{v}{v}{v}{v}{v}"), List.of(), Map.of(), recs,
+                java.time.Instant.MAX, () -> false, 1000, 300L);
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.records).isEmpty();
+        assertThat(r.errors).hasSize(1);
+    }
 }
