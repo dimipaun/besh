@@ -1,0 +1,93 @@
+package io.github.dimipaun.besh.engine.exec;
+
+import io.github.dimipaun.besh.api.Executor.Stage;
+import io.github.dimipaun.besh.api.Input;
+import io.github.dimipaun.besh.api.Output;
+import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.expr.ExpressionEvaluationException;
+import io.github.dimipaun.besh.record.RecordJson;
+import io.github.dimipaun.besh.util.RegexBudgetExceeded;
+import java.util.function.Supplier;
+
+/** Pieces both executors share: the stage call with its failure mapping, the input view and the final output guard. */
+final class Stages {
+    private Stages() {
+    }
+
+    /**
+     * Runs one stage. Any Throwable (including StackOverflowError and OutOfMemoryError) fails the stage and
+     * cancels the run; the error text is fixed and never echoes the exception.
+     */
+    static int invoke(Stage stage, Input in, Output out, RunState state) {
+        try {
+            return stage.command().run(in, out, state.wrap(stage.context()));
+        } catch (Throwable t) {
+            boolean already = state.cancelled();
+            state.cancel(RunState.Cause.FAILED);
+            if (!already) {
+                out.err(t instanceof ExpressionEvaluationException || t instanceof RegexBudgetExceeded
+                        ? "command failed: expression or pattern limit exceeded"
+                        : t instanceof StackOverflowError || t instanceof OutOfMemoryError
+                                ? "command failed: out of resources" : "command failed: internal error");
+            }
+            return RunState.FAILED_STATUS;
+        }
+    }
+
+    /** The two views of a stage's input over one record supplier; null from the supplier is the end. */
+    static final class StreamInput implements Input {
+        static final Input EMPTY = new StreamInput(() -> null);
+        private final Supplier<Record> next;
+
+        StreamInput(Supplier<Record> next) {
+            this.next = next;
+        }
+
+        @Override
+        public Record read() {
+            return next.get();
+        }
+
+        @Override
+        public String readLine() {
+            Record r = next.get();
+            if (r == null) {
+                return null;
+            }
+            return r.isText() ? r.line() : RecordJson.toJson(r);
+        }
+    }
+
+    /** The run's final output: one thread at a time (errors stay in order with records), closed after the run. */
+    static final class Guarded implements Output {
+        private final Output target;
+        private final RunState state;
+        private boolean closed;
+
+        Guarded(Output target, RunState state) {
+            this.target = target;
+            this.state = state;
+        }
+
+        @Override
+        public synchronized boolean emit(Record record) {
+            return !closed && !state.cancelled() && target.emit(record);
+        }
+
+        @Override
+        public synchronized boolean print(String line) {
+            return !closed && !state.cancelled() && target.print(line);
+        }
+
+        @Override
+        public synchronized void err(String message) {
+            if (!closed) {
+                target.err(message);
+            }
+        }
+
+        synchronized void close() {
+            closed = true;
+        }
+    }
+}
