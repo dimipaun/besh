@@ -50,8 +50,10 @@ final class StageContext implements Context {
     }
 
     @Override
-    public void refused() {
-        refusals.incrementAndGet();
+    public synchronized void refused() {
+        if (!closed) { // an abandoned stage's late refusal must not fail a run that already settled
+            refusals.incrementAndGet();
+        }
     }
 
     /** Gives back at most what this stage still holds, so a stray or late release cannot corrupt the budget. */

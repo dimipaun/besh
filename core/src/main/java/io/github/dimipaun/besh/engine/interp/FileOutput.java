@@ -7,7 +7,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
-/** A redirect target: NDJSON through the T5 codec. A null stream discards (the {@code /dev/null} File value). */
+/** A redirect target: a text record is its plain line, any other record one JSON line through the T5 codec. A null stream discards (the {@code /dev/null} File value). */
 final class FileOutput implements Output {
     private final Output errTo;
     private final OutputStream os;
@@ -24,7 +24,7 @@ final class FileOutput implements Output {
             return true;
         }
         try {
-            os.write((RecordJson.toJson(r) + "\n").getBytes(StandardCharsets.UTF_8));
+            os.write(((r.isText() ? r.line() : RecordJson.toJson(r)) + "\n").getBytes(StandardCharsets.UTF_8));
             return true;
         } catch (IOException | RuntimeException e) {
             failed = true;
