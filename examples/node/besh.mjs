@@ -190,7 +190,7 @@ export class Client {
       let res;
       const hl = this.#headerLines({ vars, set, files: handles, confirm, complete });
       try { res = await this.#post(script, hl, signal); }
-      catch (e) { if (signal?.aborted) return { aborted: true }; this.err(`besh: request failed: ${e.cause?.code ?? e.message}`); return { failed: true }; }
+      catch (e) { if (signal?.aborted) return { aborted: true }; this.err(`besh: request failed: ${clean(String(e.cause?.code ?? e.message))}`); return { failed: true }; }
       if (res.status === 200) return this.#stream(res, typed, handles, signal, complete !== undefined);
       let body;
       try { body = JSON.parse(await readBounded(res, this.maxLine)); } catch { body = {}; }
