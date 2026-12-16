@@ -46,8 +46,16 @@ final class Run {
         this.last = last;
     }
 
+    /**
+     * Depth counts only what the parser counts as nesting (compound statements, blocks, literals, substitutions).
+     * A list chain or an elif chain is as long as the parser allows, so the cap has slack on top of the parser's.
+     */
+    private int cap() {
+        return 4 * s.cfg.limits.maxLiteralNestingDepth() + 64;
+    }
+
     void down(Position p) {
-        if (++depth > s.cfg.limits.maxLiteralNestingDepth()) {
+        if (++depth > cap()) {
             depth--;
             throw new ScriptError(p, "script is nested too deeply", true);
         }
@@ -62,13 +70,18 @@ final class Run {
             if (s.cancelled()) {
                 stop = fatal = true;
                 out.err(n.position() + ": cancelled");
-                return last = s.timedOut() ? 124 : 130;
+                return last = 124; // as T8 and the toolbox: a cancel and a timeout both end with 124
             }
-            down(n.position());
+            boolean nests = n instanceof If || n instanceof While || n instanceof For;
+            if (nests) {
+                down(n.position());
+            }
             try {
                 return last = eval(n, checked);
             } finally {
-                up();
+                if (nests) {
+                    up();
+                }
             }
         } catch (ScriptError e) {
             out.err(e.pos + ": " + e.getMessage());
@@ -77,6 +90,17 @@ final class Run {
             }
             return last = 1;
         }
+    }
+
+    /** Runs a block body one level below this run's depth; too deep is an error status, never an exception. */
+    int execBlock(Node.Block b) {
+        try {
+            down(b.position());
+        } catch (ScriptError e) {
+            out.err(e.pos + ": " + e.getMessage());
+            return 1;
+        }
+        return exec(b.body(), false);
     }
 
     private int eval(Node n, boolean checked) {
@@ -109,9 +133,7 @@ final class Run {
             }
             case Assignment a -> {
                 Object v = ex.single(a.value(), "an assigned value");
-                if (size(v, a.position()) > lim.maxVariableBytes()) {
-                    throw new ScriptError(a.position(), "variable exceeds the size limit", true);
-                }
+                ex.check(v, a.position());
                 vars.put(a.name(), v);
                 return 0;
             }
@@ -164,10 +186,6 @@ final class Run {
         }
     }
 
-    private long size(Object v, Position pos) {
-        return ex.text(v, pos).getBytes(StandardCharsets.UTF_8).length;
-    }
-
     /** Resolves, authorizes and binds each stage in order, then executes; a denied or unknown command runs nothing. */
     private int pipeline(List<Node> els, boolean checked) {
         if (els.size() > s.cfg.limits.maxPipelineDepth()) {
@@ -176,6 +194,7 @@ final class Run {
         List<Executor.Stage> stages = new ArrayList<>();
         Output finalOut = out;
         FileOutput file = null;
+        String downloadPath = null;
         try {
             for (int i = 0; i < els.size(); i++) {
                 Node el = els.get(i);
@@ -186,13 +205,39 @@ final class Run {
                     continue;
                 }
                 List<Object> args = ex.words(c.args());
+                long total = 0, max = s.cfg.limits.maxVariableBytes();
+                for (Object a : args) { // all the arguments of one command are bounded together, before anyone sees them
+                    total += Expander.size(a, max);
+                    if (total > max) {
+                        throw Expander.tooBig(c.position());
+                    }
+                }
                 // authorize first, whether or not the command exists, so unknown and denied look the same (F50)
                 Optional<CommandInfo> info = Optional.empty();
-                boolean ok = s.cfg.authorizer.mayRun(s.req.user(), c.name(), args)
-                        && (info = s.cfg.registry.find(c.name())).isPresent();
+                boolean ok;
+                try {
+                    ok = s.cfg.authorizer.mayRun(s.req.user(), c.name(), args);
+                    if (ok) {
+                        info = s.cfg.registry.find(c.name());
+                        ok = info.isPresent();
+                    }
+                } catch (RuntimeException e) { // a throwing check is a deny, whatever it says
+                    ok = false;
+                }
                 if (!ok) {
                     out.err(c.position() + ": not available: " + c.name());
                     return finish(EXIT_NOT_AVAILABLE, checked);
+                }
+                ShellCommand bound;
+                try {
+                    bound = s.cfg.registry.instantiate(c.name(), args);
+                } catch (RuntimeException e) { // fixed text: a binder's message may echo argument values
+                    throw new ScriptError(c.position(), c.name() + ": invalid arguments", false);
+                }
+                // redirects open only after the command bound, so a bad command leaves its target untouched
+                Redirect second = c.redirects().stream().filter(r -> r.kind() != RedirectKind.IN).skip(1).findFirst().orElse(null);
+                if (second != null) { // before anything is opened
+                    throw new ScriptError(second.position(), "only one output redirect is allowed", false);
                 }
                 for (Redirect r : c.redirects()) {
                     if (r.kind() == RedirectKind.IN) {
@@ -204,22 +249,23 @@ final class Run {
                         if (!lastStage) {
                             throw new ScriptError(r.position(), "output redirect is only allowed on the last command", false);
                         }
+                        downloadPath = r.local() ? localPath(r) : null;
                         file = new FileOutput(out, target(r));
                         finalOut = file;
                     }
                 }
-                ShellCommand bound;
-                try {
-                    bound = s.cfg.registry.instantiate(c.name(), args);
-                } catch (RuntimeException e) { // fixed text: a binder's message may echo argument values
-                    throw new ScriptError(c.position(), c.name() + ": invalid arguments", false);
-                }
                 stages.add(stage(new AuditedCommand(bound, s.cfg.auditor, s.req.user(), c.name(), args, c.position()), args));
             }
             int st = s.cfg.executor.execute(stages, finalOut, s.flag("pipefail"));
-            if (file != null && (file.failed)) {
-                out.err(els.get(els.size() - 1).position() + ": cannot write the redirect target");
-                st = 1;
+            if (file != null) {
+                file.close(); // the quota is enforced on close, so the outcome is only known now
+                if (file.failed) {
+                    out.err(els.get(els.size() - 1).position() + ": cannot write the redirect target");
+                    st = 1;
+                    if (downloadPath != null) {
+                        s.dropDownload(downloadPath);
+                    }
+                }
             }
             return finish(st, checked);
         } finally {
@@ -237,7 +283,7 @@ final class Run {
     }
 
     private Executor.Stage stage(ShellCommand c, List<Object> args) {
-        return new Executor.Stage(c, new StageContext(s, vars, args));
+        return new Executor.Stage(c, new StageContext(s, vars, args, depth));
     }
 
     private ShellCommand source(Object v, Position pos) {
@@ -289,7 +335,7 @@ final class Run {
                     }
                 }
                 return 0;
-            } catch (IOException | IllegalArgumentException e) {
+            } catch (IOException | RuntimeException e) {
                 o.err(pos + ": cannot read the input");
                 return 1;
             }

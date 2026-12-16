@@ -90,10 +90,10 @@ public final class Interpreter {
         int status;
         try {
             status = r.exec(script, false);
-        } catch (StackOverflowError e) {
+        } catch (StackOverflowError | LinkageError e) {
             out.err(script.position() + ": script is nested too deeply");
             status = 1;
         }
-        return new Result(status, Collections.unmodifiableMap(r.vars), Map.copyOf(s.downloads));
+        return new Result(status, Collections.unmodifiableMap(r.vars), Map.copyOf(s.downloads()));
     }
 }

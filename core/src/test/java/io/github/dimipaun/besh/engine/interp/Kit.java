@@ -42,7 +42,7 @@ final class Kit {
     final Map<String, Body> bodies = new HashMap<>();
     final Map<String, InputKind> accepts = new HashMap<>();
     Limits limits = DefaultLimits.defaults();
-    final InMemoryFileStager real = new InMemoryFileStager(new byte[32], limits, "http://x", Duration.ofMinutes(5), Clock.systemUTC());
+    InMemoryFileStager real = new InMemoryFileStager(new byte[32], limits, "http://x", Duration.ofMinutes(5), Clock.systemUTC());
 
     Kit() {
         def("echo", (in, out, ctx, a) -> { a.forEach(x -> out.print(String.valueOf(x))); return 0; });

@@ -17,13 +17,21 @@ final class Session {
     final Interpreter cfg;
     final Interpreter.Request req;
     final Staged staged;
-    final Map<String, String> downloads = new LinkedHashMap<>();
+    private final Map<String, String> downloads = new LinkedHashMap<>();
     private final Map<String, String> inputs = new HashMap<>();
 
     Session(Interpreter cfg, Interpreter.Request req) {
         this.cfg = cfg;
         this.req = req;
         this.staged = new Staged(cfg.stager, req.user());
+    }
+
+    synchronized Map<String, String> downloads() {
+        return new LinkedHashMap<>(downloads);
+    }
+
+    synchronized void dropDownload(String path) {
+        downloads.remove(path);
     }
 
     boolean timedOut() {
@@ -39,7 +47,7 @@ final class Session {
     }
 
     /** Copies the upload behind {@code @path} to a fresh staged object and returns that name (commands never see the path). */
-    String stageInput(String path, Position pos) {
+    synchronized String stageInput(String path, Position pos) {
         String known = inputs.get(path);
         if (known != null) {
             return known;
@@ -54,7 +62,7 @@ final class Session {
         String name = "in-" + id();
         try (InputStream in = cfg.stager.openForReading(req.user(), handle); OutputStream o = staged.create(name)) {
             in.transferTo(o);
-        } catch (IOException | SecurityException e) {
+        } catch (IOException | RuntimeException e) {
             throw new ScriptError(pos, "cannot read the upload for @" + path, false);
         }
         inputs.put(path, name);
@@ -62,7 +70,7 @@ final class Session {
     }
 
     /** Opens the target of {@code > @path}: null discards (the {@code /dev/null} File value), else a fresh staged object. */
-    OutputStream outputTarget(String path, Position pos) {
+    synchronized OutputStream outputTarget(String path, Position pos) {
         if (DEV_NULL.equals(req.files().get(path))) {
             return null;
         }
@@ -75,7 +83,7 @@ final class Session {
             return staged.create(name);
         } catch (IllegalArgumentException e) {
             throw new ScriptError(pos, "invalid staged object name", false);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             throw new ScriptError(pos, "cannot create the staged object", false);
         }
     }

@@ -26,8 +26,8 @@ final class CaptureOutput implements Output {
             return false;
         }
         try {
-            bytes += (r.isText() ? r.line() : RecordJson.toJson(r)).getBytes(StandardCharsets.UTF_8).length;
-        } catch (IllegalArgumentException e) {
+            bytes += 1 + (r.isText() ? r.line() : RecordJson.toJson(r)).getBytes(StandardCharsets.UTF_8).length; // +1: the NDJSON newline, so empty lines cost and the record count is bounded by max
+        } catch (RuntimeException e) {
             overflow = true;
             return false;
         }

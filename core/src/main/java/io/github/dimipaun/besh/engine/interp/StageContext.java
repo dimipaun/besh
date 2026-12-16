@@ -18,9 +18,11 @@ final class StageContext implements Context {
     private final Session s;
     private final Map<String, Object> vars;
     private final List<Object> args;
+    private final int depth;
 
-    StageContext(Session s, Map<String, Object> vars, List<Object> args) {
+    StageContext(Session s, Map<String, Object> vars, List<Object> args, int depth) {
         this.s = s;
+        this.depth = depth;
         this.vars = Collections.unmodifiableMap(new LinkedHashMap<>(vars));
         this.args = Collections.unmodifiableList(args);
     }
@@ -46,8 +48,9 @@ final class StageContext implements Context {
         Map<String, Object> v = new LinkedHashMap<>(h.vars());
         v.putAll(bindings);
         try {
-            return new Run(s, v, output, h.depth() + 1, 0).exec(h.node().body(), false);
-        } catch (StackOverflowError e) {
+            // the depth carries through: a block a host command runs from inside a stage nests below that stage
+            return new Run(s, v, output, Math.max(h.depth(), depth), 0).execBlock(h.node());
+        } catch (StackOverflowError | LinkageError e) {
             output.err(h.node().position() + ": block is nested too deeply");
             return 1;
         }

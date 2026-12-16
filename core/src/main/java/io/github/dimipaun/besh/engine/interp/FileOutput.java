@@ -26,7 +26,7 @@ final class FileOutput implements Output {
         try {
             os.write((RecordJson.toJson(r) + "\n").getBytes(StandardCharsets.UTF_8));
             return true;
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | RuntimeException e) {
             failed = true;
             return false;
         }
@@ -46,7 +46,7 @@ final class FileOutput implements Output {
         if (os != null) {
             try {
                 os.close();
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
                 failed = true;
             }
         }
