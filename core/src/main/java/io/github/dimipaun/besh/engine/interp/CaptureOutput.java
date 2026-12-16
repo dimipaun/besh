@@ -8,34 +8,31 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Collects a substitution's output (F45). It is charged what the records cost in memory, not what they print as
- * ({@link Expander#size}: a fixed overhead per record and element), and stops at {@code max}, which the caller
- * sets to what the run's store has left, so a doomed capture is refused before it is built.
+ * ({@link Expander#size}: a fixed overhead per record and element), and is charged to the session {@link Budget}
+ * before each record is kept, so a doomed capture is refused before it is built. It stops at {@code max} too.
  */
 final class CaptureOutput implements Output {
     final List<Record> records = new ArrayList<>();
     boolean overflow;
+    /** True if the budget (not the capture limit) refused. */
+    boolean budgetOut;
     private final Output errTo;
     private final long max;
-    private final long base;
+    private final Budget budget;
     private final int maxDepth;
     private final AtomicLong peak;
     private long bytes;
 
-    /** {@code base}: what the run already holds (store, pending arguments, enclosing captures), for the peak hook only. */
-    CaptureOutput(Output errTo, long max, long base, int maxDepth, AtomicLong peak) {
+    CaptureOutput(Output errTo, long max, Budget budget, int maxDepth, AtomicLong peak) {
         this.errTo = errTo;
         this.max = max;
-        this.base = base;
+        this.budget = budget;
         this.maxDepth = maxDepth;
         this.peak = peak;
     }
 
     long bytes() {
         return bytes;
-    }
-
-    long left() {
-        return max - bytes;
     }
 
     @Override
@@ -48,9 +45,13 @@ final class CaptureOutput implements Output {
             overflow = true;
             return false;
         }
+        if (!budget.tryCharge(cost)) {
+            overflow = budgetOut = true;
+            return false;
+        }
         bytes += cost;
         records.add(r);
-        peak.accumulateAndGet(base + bytes, Math::max);
+        peak.accumulateAndGet(bytes, Math::max);
         return true;
     }
 

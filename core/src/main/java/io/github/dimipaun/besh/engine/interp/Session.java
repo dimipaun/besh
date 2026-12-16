@@ -21,6 +21,10 @@ final class Session {
     final Interpreter cfg;
     final Interpreter.Request req;
     final Staged staged;
+    /** The request's one memory budget ({@code maxVariableBytes}). */
+    final Budget budget;
+    /** Set once a block run died of a fatal error, so the rest of the run (each's remaining records) stops silently. */
+    volatile boolean dead;
     private final Map<String, String> downloads = new LinkedHashMap<>();
     private final Map<String, FutureTask<String>> inputs = new HashMap<>();
 
@@ -28,6 +32,10 @@ final class Session {
         this.cfg = cfg;
         this.req = req;
         this.staged = new Staged(cfg.stager, req.user());
+        this.budget = new Budget(cfg.limits.maxVariableBytes());
+        if (cfg.budgetHook != null) {
+            cfg.budgetHook.accept(budget);
+        }
     }
 
     synchronized Map<String, String> downloads() {

@@ -9,7 +9,6 @@ import io.github.dimipaun.besh.expr.SimpleExpressionEngine;
 import io.github.dimipaun.besh.spi.Limits;
 import java.time.Instant;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -23,7 +22,7 @@ final class StageContext implements Context {
     StageContext(Session s, Map<String, Object> vars, List<Object> args, int depth) {
         this.s = s;
         this.depth = depth;
-        this.vars = Collections.unmodifiableMap(new LinkedHashMap<>(vars));
+        this.vars = vars; // the store's shared immutable snapshot
         this.args = Collections.unmodifiableList(args);
     }
 
@@ -45,14 +44,24 @@ final class StageContext implements Context {
         if (!(block instanceof BlockHandle h) || h.session() != s) {
             throw new IllegalArgumentException("not a block of this run");
         }
+        if (s.dead) { // an earlier block died of a fatal error: the run is ending, say nothing more
+            return 1;
+        }
         try {
             s.step(h.node().position()); // each element counts against the run-wide budget
         } catch (ScriptError e) {
+            s.dead = true; // out of the loop budget is fatal: the remaining elements must not run
             output.err(e.pos + ": " + e.getMessage());
             return 1;
         }
-        Store v = h.store().copy();
         long max = s.cfg.limits.maxVariableBytes();
+        long cost = h.store().copyCost(); // the block run's copy of the variable map, from the shared budget
+        if (!s.budget.tryCharge(cost)) {
+            s.dead = true;
+            output.err(h.node().position() + ": variable exceeds the size limit");
+            return 1;
+        }
+        Store v = h.store().copy();
         try {
             for (Map.Entry<String, Object> b : bindings.entrySet()) { // host bindings are variables too
                 long size = Expander.size(b.getValue(), max, Math.max(s.cfg.limits.maxVarNestingDepth(), s.cfg.limits.maxLiteralNestingDepth()));
@@ -60,13 +69,25 @@ final class StageContext implements Context {
                     output.err(h.node().position() + ": variable exceeds the size limit");
                     return 1;
                 }
-                v.put(b.getKey(), b.getValue(), size);
+                if (!v.put(b.getKey(), b.getValue(), size, 0)) {
+                    s.dead = true;
+                    output.err(h.node().position() + ": variable exceeds the size limit");
+                    return 1;
+                }
             }
             // the depth carries through: a block a host command runs from inside a stage nests below that stage
-            return new Run(s, v, output, Math.max(h.depth(), depth), 0).execBlock(h.node());
+            Run r = new Run(s, v, output, Math.max(h.depth(), depth), 0);
+            int st = r.execBlock(h.node());
+            if (r.fatal) {
+                s.dead = true;
+            }
+            return st;
         } catch (StackOverflowError | LinkageError e) {
             output.err(h.node().position() + ": block is nested too deeply");
             return 1;
+        } finally {
+            v.close();
+            s.budget.release(cost);
         }
     }
 }

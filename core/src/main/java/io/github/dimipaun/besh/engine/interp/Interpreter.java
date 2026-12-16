@@ -35,6 +35,8 @@ public final class Interpreter {
     /** Test hook: the longest string a concatenation held while being built. */
     final java.util.concurrent.atomic.AtomicLong peakConcat = new java.util.concurrent.atomic.AtomicLong();
     final java.util.concurrent.atomic.AtomicLong peakCapture = new java.util.concurrent.atomic.AtomicLong();
+    /** Test hook: receives each request's {@link Budget} when its session starts. */
+    volatile java.util.function.Consumer<Budget> budgetHook;
 
     /**
      * Creates an interpreter.
@@ -74,7 +76,10 @@ public final class Interpreter {
      * What a run left behind.
      *
      * @param status the shell exit status
-     * @param variables the final variables (F27)
+     * @param variables the final variables (F27). If the request's own variables are over {@code maxVariableBytes}
+     *     the run fails with status 1 and this is the request's variables unchanged (they were valid input, and an
+     *     empty map would make the client wipe them), or empty if they could not fit the {@code end} event
+     *     ({@code maxOutputBytes}) at all
      * @param downloads script path of each {@code > @path} target to the staged object holding it, for the {@code file} event
      */
     public record Result(int status, Map<String, Object> variables, Map<String, String> downloads) {
@@ -90,15 +95,23 @@ public final class Interpreter {
      */
     public Result run(Node.Script script, Request request, Output out) {
         Session s = new Session(this, request);
-        Store store = new Store();
+        Store store = new Store(s.budget);
+        try {
+            return run(script, request, out, s, store);
+        } finally {
+            store.close(); // the session's budget ends at zero, whatever happened
+        }
+    }
+
+    private Result run(Node.Script script, Request request, Output out, Session s, Store store) {
         long max = limits.maxVariableBytes();
+        int depth = Math.max(limits.maxVarNestingDepth(), limits.maxLiteralNestingDepth());
         for (Map.Entry<String, Object> e : request.variables().entrySet()) { // the request's variables are the first charge
-            long size = Expander.size(e.getValue(), max, Math.max(limits.maxVarNestingDepth(), limits.maxLiteralNestingDepth()));
-            if (size > max || !store.fits(e.getKey(), size, max)) {
+            long size = Expander.size(e.getValue(), max, depth);
+            if (size > max || !store.fits(e.getKey(), size, max) || !store.put(e.getKey(), e.getValue(), size, 0)) {
                 out.err(script.position() + ": variable exceeds the size limit");
-                return new Result(1, Map.of(), Map.of());
+                return new Result(1, requestVariables(request), Map.of());
             }
-            store.put(e.getKey(), e.getValue(), size);
         }
         Run r = new Run(s, store, out, 0, 0);
         int status;
@@ -114,5 +127,23 @@ public final class Interpreter {
             return new Result(1, Map.of(), Map.copyOf(s.downloads()));
         }
         return new Result(status, Collections.unmodifiableMap(r.vars), Map.copyOf(s.downloads()));
+    }
+
+    /**
+     * The variables to hand back when the request's own are over the limit. They were valid input and the client
+     * keeps them on a failed run, so they are returned unchanged (an {@code end} with {@code {}} would wipe them),
+     * unless they cannot fit the {@code end} event at all ({@code maxOutputBytes}), then none.
+     */
+    private Map<String, Object> requestVariables(Request request) {
+        long cap = limits.maxOutputBytes();
+        long total = 0;
+        int depth = Math.max(limits.maxVarNestingDepth(), limits.maxLiteralNestingDepth());
+        for (Map.Entry<String, Object> e : request.variables().entrySet()) {
+            total += Store.entry(e.getKey(), Expander.size(e.getValue(), cap, depth));
+            if (total < 0 || total > cap) {
+                return Map.of();
+            }
+        }
+        return Collections.unmodifiableMap(new java.util.LinkedHashMap<>(request.variables()));
     }
 }

@@ -33,7 +33,10 @@ final class Expander {
     static final int ELEMENT = 16;
 
     private final Run run;
-    /** Bytes the words being built here already hold (running total), so a capture only gets what is left. */
+    /**
+     * What this expander has charged to the session {@link Budget} for things it built (captures, concatenations,
+     * literals, argument lists), held until the enclosing statement ends ({@link Run#exec} releases back to its mark).
+     */
     long pending;
 
     Expander(Run run) {
@@ -41,35 +44,40 @@ final class Expander {
     }
 
     List<Object> words(List<Word> ws) {
-        return words(ws, false, false);
+        return words(ws, false);
     }
 
-    /** The arguments of one pipeline stage: what they hold stays charged ({@link #pending}) for the stages after, until the caller resets it. */
-    List<Object> stageArgs(List<Word> ws) {
-        return words(ws, false, true);
+    /** Charges {@code n} bytes about to be allocated; a fatal error if the budget cannot hold them. */
+    void charge(long n, Position pos) {
+        if (n > 0 && !run.s.budget.tryCharge(n)) {
+            throw tooBig(pos);
+        }
+        pending += Math.max(n, 0);
+    }
+
+    /** Gives back everything charged since {@code mark}. */
+    void releaseTo(long mark) {
+        if (pending > mark) {
+            run.s.budget.release(pending - mark);
+            pending = mark;
+        }
     }
 
     /**
-     * The values of several words, bounded as they are built: a running total (a floor per element, so empty
-     * strings count) stops a hostile fan-out before it is allocated, never after.
+     * The values of several words, bounded as they are built: the logical total (a floor per element, so empty
+     * strings count) stops a hostile fan-out, and each element's slot is charged before it is added.
      */
-    private List<Object> words(List<Word> ws, boolean json, boolean keep) {
+    private List<Object> words(List<Word> ws, boolean json) {
         List<Object> out = new ArrayList<>();
-        long base = pending, total = 0, max = run.s.cfg.limits.maxVariableBytes();
-        try {
-            for (Word w : ws) {
-                for (Object v : word(w, json)) {
-                    total += ELEMENT + measure(v, w.position());
-                    if (base + total > max) {
-                        throw tooBig(w.position());
-                    }
-                    out.add(v);
-                    pending = base + total; // a capture in the next word gets what is left
+        long total = 0, max = run.s.cfg.limits.maxVariableBytes();
+        for (Word w : ws) {
+            for (Object v : word(w, json)) {
+                total += ELEMENT + measure(v, w.position());
+                if (total > max) {
+                    throw tooBig(w.position());
                 }
-            }
-        } finally {
-            if (!keep) {
-                pending = base;
+                charge(ELEMENT, w.position());
+                out.add(v);
             }
         }
         return out;
@@ -95,6 +103,7 @@ final class Expander {
                 throw new ScriptError(sp.position(), "cannot spread a value that is not a list", false);
             }
             check(l, sp.position());
+            charge((long) ELEMENT * l.size(), sp.position());
             return new ArrayList<>(l);
         }
         if (parts.size() == 1) {
@@ -114,21 +123,17 @@ final class Expander {
 
     private String concat(List<WordPart> parts) {
         StringBuilder sb = new StringBuilder();
-        long base = pending;
-        try {
-            for (WordPart p : parts) {
-                if (p instanceof Spread) {
-                    throw new ScriptError(p.position(), "a spread must be a whole word", false);
-                }
-                sb.append(text(part(p), p.position()));
-                run.s.cfg.peakConcat.accumulateAndGet(sb.length(), Math::max);
-                if (sb.length() > run.s.cfg.limits.maxVariableBytes()) { // stop while building, never after
-                    throw tooBig(p.position());
-                }
-                pending = base + sb.length();
+        for (WordPart p : parts) {
+            if (p instanceof Spread) {
+                throw new ScriptError(p.position(), "a spread must be a whole word", false);
             }
-        } finally {
-            pending = base;
+            String t = text(part(p), p.position());
+            if (sb.length() + (long) t.length() > run.s.cfg.limits.maxVariableBytes()) { // stop while building, never after
+                throw tooBig(p.position());
+            }
+            charge(2L * t.length(), p.position()); // the builder and the string it ends as
+            sb.append(t);
+            run.s.cfg.peakConcat.accumulateAndGet(sb.length(), Math::max);
         }
         return sb.toString();
     }
@@ -215,7 +220,7 @@ final class Expander {
             return;
         }
         if (v instanceof BlockHandle h) { // a block keeps its variables alive: it costs what its snapshot holds
-            n[0] += h.store().used;
+            n[0] += h.store().used + h.store().copyCost();
             return;
         }
         if ((v instanceof Map || v instanceof Iterable || v instanceof Record) && depth >= maxDepth) {
@@ -245,6 +250,10 @@ final class Expander {
                     return;
                 }
             }
+        } else if (v instanceof BigInteger b) { // a 999-digit number is ~470 bytes, not 16
+            n[0] += 32 + b.bitLength() / 8;
+        } else if (v instanceof java.math.BigDecimal d) {
+            n[0] += 64 + d.unscaledValue().bitLength() / 8;
         } else {
             n[0] += ELEMENT;
         }
@@ -266,7 +275,10 @@ final class Expander {
                 case PathRef r -> run.s.stageInput(r.path(), r.position());
                 case RecordLiteral r -> bounded(record(r), r.position());
                 case ListLiteral l -> bounded(list(l), l.position());
-                case Node.Block b -> new BlockHandle(b, run.s, run.store.copy(), run.depth);
+                case Node.Block b -> {
+                    charge(run.store.copyCost(), b.position()); // the snapshot is a copy of the variable map
+                    yield new BlockHandle(b, run.s, run.store.copy(), run.depth);
+                }
                 case Spread sp -> throw new ScriptError(sp.position(), "a spread must be a whole word", false);
             };
         } finally {
@@ -317,18 +329,20 @@ final class Expander {
 
     private Object substitute(CommandSubstitution c) {
         Limits lim = run.s.cfg.limits;
-        CaptureOutput outer = run.out instanceof CaptureOutput o ? o : null; // this run is itself a capture
-        long held = outer == null ? 0 : outer.bytes();
-        long claimed = run.store.used + run.reserved + pending + held; // what the run holds before this capture
-        long room = Math.min(lim.maxCaptureBytes(), lim.maxVariableBytes() - claimed);
-        if (outer != null) {
-            room = Math.min(room, outer.left()); // a child never gets more than its parent has left
+        CaptureOutput cap = new CaptureOutput(run.out, lim.maxCaptureBytes(), run.s.budget, depthLimit(), run.s.cfg.peakCapture);
+        long copy = run.store.copyCost();
+        charge(copy, c.position()); // the child's copy of the variable map, held while it runs
+        Store cs = run.store.copy();
+        Run child = new Run(run.s, cs, cap, run.depth, run.last);
+        try {
+            child.exec(c.body(), false);
+        } finally {
+            pending += cap.bytes(); // the captured records stay charged to this statement, which now holds them
+            cs.close();
+            pending -= copy; // the child is gone, so is its copy
+            run.s.budget.release(copy);
         }
-        CaptureOutput cap = new CaptureOutput(run.out, room, claimed, depthLimit(), run.s.cfg.peakCapture);
-        Run child = new Run(run.s, run.store.copy(), cap, run.depth, run.last);
-        child.reserved = run.reserved + pending + held;
-        child.exec(c.body(), false);
-        if (cap.overflow && room < lim.maxCaptureBytes()) { // the store's budget ran out first
+        if (cap.budgetOut) {
             throw tooBig(c.position());
         }
         if (cap.overflow) {
@@ -342,8 +356,8 @@ final class Expander {
 
     private Record record(RecordLiteral r) {
         Map<String, Object> m = new LinkedHashMap<>();
-        long base = pending, total = 0, max = run.s.cfg.limits.maxVariableBytes();
-        try {
+        long total = 0, max = run.s.cfg.limits.maxVariableBytes();
+        charge(CONTAINER, r.position());
         for (Entry e : r.entries()) {
             String k = text(single(e.key(), "a record key"), e.position());
             List<Object> vs = word(e.value(), true);
@@ -351,22 +365,20 @@ final class Expander {
                 throw new ScriptError(e.value().position(), "a record value must be a single value", false);
             }
             total += ELEMENT + k.length() + measure(vs.get(0), e.position()); // running, like words()
-            if (base + total > max) {
+            if (total > max) {
                 throw tooBig(e.position());
             }
-            pending = base + total;
+            charge(2L * ELEMENT + k.length(), e.position()); // the map entry
             if (m.put(k, vs.get(0)) != null) {
                 throw new ScriptError(e.position(), "duplicate record key", false);
             }
-        }
-        } finally {
-            pending = base;
         }
         return new OrderedRecord(m, false);
     }
 
     private List<Object> list(ListLiteral l) {
-        return java.util.Collections.unmodifiableList(words(l.items(), true, false));
+        charge(CONTAINER, l.position());
+        return java.util.Collections.unmodifiableList(words(l.items(), true));
     }
 
     /** Text of a value: strings as-is, anything else as compact JSON. */
@@ -383,7 +395,7 @@ final class Expander {
         if (v instanceof BlockHandle) {
             return "{block}";
         }
-        check(v, pos); // serializing is linear in the logical size, so bound it first
+        charge(measure(v, pos), pos); // serializing is linear in the logical size, so bound and charge it first
         try {
             String j = RecordJson.toJson(Record.of("v", v));
             return j.substring(5, j.length() - 1);

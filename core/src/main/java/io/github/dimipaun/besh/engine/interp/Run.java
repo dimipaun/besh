@@ -38,8 +38,6 @@ final class Run {
     int last;
     boolean stop;
     boolean fatal;
-    /** Bytes held outside this run's store that its captures must leave room for (parent arguments, enclosing captures). */
-    long reserved;
 
     Run(Session s, Store store, Output out, int depth, int last) {
         this.s = s;
@@ -75,7 +73,12 @@ final class Run {
 
     /** {@code elif}: an If in an else branch runs one level below nothing, as the parser counts a chain, not its depth. */
     private int exec(Node n, boolean checked, boolean elif) {
+        long mark = ex.pending; // whatever this statement charged is released when it ends, however it ends
         try {
+            if (s.dead) { // a block already died of a fatal error: stop without another message
+                stop = fatal = true;
+                return last = 1;
+            }
             if (s.cancelled()) {
                 stop = fatal = true;
                 out.err(n.position() + ": cancelled");
@@ -98,6 +101,8 @@ final class Run {
                 stop = fatal = true;
             }
             return last = 1;
+        } finally {
+            ex.releaseTo(mark);
         }
     }
 
@@ -141,7 +146,9 @@ final class Run {
                 return pipeline(List.of(c), checked);
             }
             case Assignment a -> {
-                assign(a.name(), ex.single(a.value(), "an assigned value"), a.position());
+                long before = ex.pending;
+                Object v = ex.single(a.value(), "an assigned value");
+                assign(a.name(), v, a.position(), ex.pending - before); // the value's own charge moves into the store
                 return 0;
             }
             case If i -> {
@@ -175,14 +182,12 @@ final class Run {
                 for (Word w : f.items()) {
                     List<Object> vs = ex.word(w);
                     boolean spread = w.parts().size() == 1 && w.parts().get(0) instanceof Spread;
-                    if (!spread && vs.size() == 1 && vs.get(0) instanceof List<?> l) {
-                        items.addAll(l);
-                    } else {
-                        items.addAll(vs);
-                    }
-                    if (items.size() > lim.maxLoopIterations()) {
+                    List<?> add = !spread && vs.size() == 1 && vs.get(0) instanceof List<?> l ? l : vs;
+                    if (items.size() + (long) add.size() > lim.maxLoopIterations()) {
                         throw new ScriptError(f.position(), "loop exceeds the iteration limit", true);
                     }
+                    ex.charge((long) Expander.ELEMENT * add.size(), w.position()); // the item list is held for the whole loop
+                    items.addAll(add);
                 }
                 int st = 0;
                 for (Object item : items) {
@@ -190,7 +195,7 @@ final class Run {
                         break;
                     }
                     s.step(f.position());
-                    assign(f.variable(), item, f.position());
+                    assign(f.variable(), item, f.position(), 0);
                     st = exec(f.body(), checked);
                 }
                 return st;
@@ -205,7 +210,6 @@ final class Run {
             throw new ScriptError(els.get(0).position(), "pipeline has too many stages", true);
         }
         List<Executor.Stage> stages = new ArrayList<>();
-        ex.pending = 0;
         Output finalOut = out;
         FileOutput file = null;
         String downloadPath = null;
@@ -215,10 +219,10 @@ final class Run {
                 boolean first = i == 0, lastStage = i == els.size() - 1;
                 if (!(el instanceof Command c)) {
                     Object v = ex.single(new Word(List.of((WordPart) el), el.position()), "a pipeline source");
-                    stages.add(stage(source(v, el.position()), List.of()));
+                    stages.add(stage(source(v, el.position()), List.of(), el.position()));
                     continue;
                 }
-                List<Object> args = ex.stageArgs(c.args());
+                List<Object> args = ex.words(c.args());
                 // authorize first, whether or not the command exists, so unknown and denied look the same (F50)
                 Optional<CommandInfo> info = Optional.empty();
                 boolean ok;
@@ -255,7 +259,7 @@ final class Run {
                         if (!first) {
                             throw new ScriptError(r.position(), "input redirect is only allowed on the first command", false);
                         }
-                        stages.add(stage(inputSource(r, info.get().accepts() == InputKind.RECORDS), List.of()));
+                        stages.add(stage(inputSource(r, info.get().accepts() == InputKind.RECORDS), List.of(), r.position()));
                     } else {
                         if (!lastStage) {
                             throw new ScriptError(r.position(), "output redirect is only allowed on the last command", false);
@@ -265,7 +269,7 @@ final class Run {
                         finalOut = file;
                     }
                 }
-                stages.add(stage(new AuditedCommand(bound, s.cfg.auditor, s.req.user(), c.name(), args, c.position()), args));
+                stages.add(stage(new AuditedCommand(bound, s.cfg.auditor, s.req.user(), c.name(), args, c.position()), args, c.position()));
             }
             int st;
             boolean crashed = false;
@@ -275,6 +279,10 @@ final class Run {
                 out.err(els.get(0).position() + ": command failed");
                 st = 1;
                 crashed = true;
+            }
+            if (s.dead) { // a block died of a fatal error: the run ends with status 1
+                stop = fatal = true;
+                st = 1;
             }
             if (file != null) {
                 file.close(); // the quota is enforced on close, so the outcome is only known now
@@ -289,7 +297,6 @@ final class Run {
             }
             return finish(st, checked);
         } finally {
-            ex.pending = 0;
             if (file != null) {
                 file.close();
             }
@@ -297,13 +304,13 @@ final class Run {
     }
 
     /** Stores a value if the whole store stays within the budget; otherwise nothing changes. */
-    void assign(String name, Object v, Position pos) {
+    void assign(String name, Object v, Position pos, long credit) {
         long max = s.cfg.limits.maxVariableBytes();
         long size = ex.measure(v, pos);
-        if (!store.fits(name, size, max)) {
+        if (!store.fits(name, size, max) || !store.put(name, v, size, credit)) {
             throw Expander.tooBig(pos);
         }
-        store.put(name, v, size);
+        ex.pending -= credit; // the store's charge replaced it
     }
 
     private int finish(int status, boolean checked) {
@@ -313,8 +320,12 @@ final class Run {
         return status;
     }
 
-    private Executor.Stage stage(ShellCommand c, List<Object> args) {
-        return new Executor.Stage(c, new StageContext(s, vars, args, depth));
+    private Executor.Stage stage(ShellCommand c, List<Object> args, Position pos) {
+        Map<String, Object> snap = store.snapshot(); // one copy per store version, shared by every stage
+        if (snap == null) {
+            throw Expander.tooBig(pos);
+        }
+        return new Executor.Stage(c, new StageContext(s, snap, args, depth));
     }
 
     private ShellCommand source(Object v, Position pos) {
