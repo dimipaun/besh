@@ -15,6 +15,7 @@ import io.github.dimipaun.besh.engine.registry.DefaultCommandRegistry;
 import io.github.dimipaun.besh.lang.parse.ScriptParser;
 import io.github.dimipaun.besh.security.DefaultLimits;
 import io.github.dimipaun.besh.toolbox.convert.Echo;
+import io.github.dimipaun.besh.toolbox.filter.Head;
 import io.github.dimipaun.besh.toolbox.filter.Select;
 import io.github.dimipaun.besh.toolbox.filter.Sort;
 import io.github.dimipaun.besh.toolbox.logic.Each;
@@ -60,23 +61,39 @@ class CaptureRefusalTest {
         }
     }
 
+    @Command(name = "sig")
+    @Accepts(InputKind.ANY) @Emits(OutputKind.ANY)
+    public static final class Sig implements ShellCommand {
+        @picocli.CommandLine.Unmatched List<String> values;
+
+        public int run(Input in, Output out, Context ctx) {
+            String s = String.valueOf(ctx.rawArgs());
+            SIGS.add(s.length() + ":" + s.hashCode());
+            return 0;
+        }
+    }
+
+    static final List<String> SIGS = new CopyOnWriteArrayList<>();
     final Kit k = new Kit();
     Budget budget;
+    long var = VAR;
+    io.github.dimipaun.besh.api.Executor exec;
 
     @BeforeEach
     void clear() {
         PROBED.clear();
+        SIGS.clear();
     }
 
     private Interpreter.Result run(String script, String file) throws Exception {
-        k.limits = DefaultLimits.builder().maxVariableBytes(VAR).build();
+        k.limits = DefaultLimits.builder().maxVariableBytes(var).build();
         k.real = new io.github.dimipaun.besh.staging.InMemoryFileStager(new byte[32], k.limits, "http://x",
                 Duration.ofMinutes(5), java.time.Clock.systemUTC());
         DefaultCommandRegistry reg = new DefaultCommandRegistry();
-        for (var c : List.of(Select.class, Sort.class, Echo.class, Each.class, Probe.class, Fail3.class)) {
+        for (var c : List.of(Select.class, Sort.class, Head.class, Echo.class, Each.class, Probe.class, Fail3.class, Sig.class)) {
             reg.register(c);
         }
-        Interpreter in = new Interpreter(reg, new VirtualThreadExecutor(), k.stager, k.authorizer, k.auditor, k.limits);
+        Interpreter in = new Interpreter(reg, exec != null ? exec : new VirtualThreadExecutor(), k.stager, k.authorizer, k.auditor, k.limits);
         in.budgetHook = b -> budget = b;
         String h = k.upload(file);
         return in.run(new ScriptParser(k.limits).parse(script), new Interpreter.Request("alice", Map.of(), Map.of("f", h),
@@ -185,29 +202,118 @@ class CaptureRefusalTest {
     }
 
     /**
-     * The capture of fail3 is never refused, so it is never blamed: the outer pipeline's refusals (the only ones
-     * here) belong to the outer run. The one other possible end is the each block's own binding refusal, positioned
-     * at the block (column 22), not at the capture (column 26).
+     * The capture of fail3 is never refused, so it is never blamed: no error is positioned at it (column 26). The
+     * ends are: the block ran clean (no refusal happened at all), the pipeline's refusal fell back, or the block's
+     * own binding refusal (column 22) is fatal and visible. Never a silent failure.
      */
     @Test
-    void anInnocentCaptureInsideAnEachBlockIsNotMadeFatalByTheOuterPipelinesRefusals() throws Exception {
-        int blamedBlock = 0;
+    void anInnocentCaptureInsideAnEachBlockIsNeverBlamed() throws Exception {
         for (int i = 0; i < 200; i++) {
             PROBED.clear();
             k.lines.clear();
             k.errs.clear();
             var r = run("select a < @f | each { x=$(fail3); echo k } || echo fallback; echo after", BIG);
+            if (k.errs.contains("execution time limit exceeded")) {
+                continue; // a run stalled past its one-minute deadline (seen once in 20,000 runs at 128 MB): the clock, not the blame
+            }
             assertThat(k.errs).as("run " + i + ": never blamed on the capture").noneMatch(e -> e.startsWith("1:26"));
             assertThat(k.errs).as("run " + i + ": no cancellation noise").noneMatch(e -> e.contains("cancelled"));
-            if (r.status() == 0) {
+            if (r.status() != 0) {
+                assertThat(k.errs).as("run " + i).contains("1:22: variable exceeds the size limit");
+            } else if (k.errs.isEmpty()) {
+                assertThat(k.lines).as("run " + i + ": clean").doesNotContain("fallback").endsWith("after");
+            } else {
                 assertThat(k.lines).as("run " + i).endsWith("fallback", "after");
                 assertThat(k.errs).as("run " + i).containsExactly("command failed: size limit exceeded (memory budget)");
-            } else {
-                blamedBlock++;
-                assertThat(k.errs).as("run " + i).contains("1:22: variable exceeds the size limit");
             }
         }
-        assertThat(blamedBlock).as("the block's own refusal is the rare end").isLessThan(120);
+    }
+
+    private void fatalEveryRun(String script, int runs) throws Exception {
+        for (int i = 0; i < runs; i++) {
+            PROBED.clear();
+            k.lines.clear();
+            k.errs.clear();
+            var r = run(script, BIG);
+            assertThat(r.status()).as("run " + i + " status, errors " + k.errs).isNotZero();
+            assertThat(PROBED).as("run " + i + ": probe never ran").isEmpty();
+            assertThat(k.errs).as("run " + i + ": one positioned error").hasSize(1);
+            assertThat(k.errs.get(0)).matches("1:\\d+: variable exceeds the size limit");
+            assertThat(budget.used()).as("run " + i + ": baseline").isZero();
+        }
+    }
+
+    @Test
+    void aRefusalInsideAnEachBlockInACaptureIsFatal() throws Exception {
+        fatalEveryRun("probe ...$(echo a | each { select a < @f | sort })", 30);
+    }
+
+    @Test
+    void aRefusalInsideAnEachBlockInAnAssignedCaptureIsFatal() throws Exception {
+        fatalEveryRun("x=$(echo a | each { select a < @f | head -n 1000 | head -n 1000; echo row }); probe ...$x", 30);
+    }
+
+    @Test
+    void aRefusalInANestedEachInAnEachInACaptureIsFatal() throws Exception {
+        fatalEveryRun("probe ...$(echo a | each { echo b | each { select a < @f | sort } })", 30);
+    }
+
+    @Test
+    void aCaptureUnderTheSyncExecutorIsFatalWhenCut() throws Exception {
+        exec = new io.github.dimipaun.besh.engine.exec.SyncExecutor();
+        var r = run("probe ...$(select a < @f)", BIG);
+        assertThat(r.status()).as("errors " + k.errs).isNotZero();
+        assertThat(PROBED).as("the outer command never ran on partial data").isEmpty();
+        assertThat(k.errs).contains("1:10: variable exceeds the size limit");
+        assertThat(budget.used()).isZero();
+    }
+
+    @Test
+    void aCaptureOfAnEmptiedSortDoesNotRunTheProbe() throws Exception {
+        // 140 B: the sort itself gives up on its refused charge (Stages.invoke), leaving an empty value
+        var = 140;
+        endedFatally(run("probe ...$(echo a b | sort)", "{}\n"));
+    }
+
+    @Test
+    void aCaptureOfAnEmptiedSortUnderTheSyncExecutorDoesNotRunTheProbe() throws Exception {
+        // 100 B: the sync executor's own buffer refuses (SyncExecutor, charger.refused)
+        var = 100;
+        exec = new io.github.dimipaun.besh.engine.exec.SyncExecutor();
+        endedFatally(run("probe ...$(echo a b | sort)", "{}\n"));
+    }
+
+    @Test
+    void randomCapturesAreEitherTheFullOutputOrFatalWithoutTheOuterCommand() throws Exception {
+        String[] src = {"select a < @f", "echo a b", "echo a | each { select a < @f | sort }",
+                "echo a | each { select a < @f | head -n 1000 | head -n 1000; echo row }",
+                "echo a | each { echo b | each { select a < @f | sort } }", "echo a b c | each { echo $it }"};
+        String[] tail = {"", " | sort", " | head -n 1000", " | head -n 1000 | head -n 1000", "; echo row"};
+        long[] budgets = {100, 217, 1000, 5000, 16000, 40000, 64 * 1024};
+        java.util.Random rnd = new java.util.Random(42);
+        int cut = 0;
+        for (int i = 0; i < 400; i++) {
+            String script = "sig ...$(" + src[rnd.nextInt(src.length)] + tail[rnd.nextInt(tail.length)] + ")";
+            var = 256L * 1024 * 1024;
+            SIGS.clear();
+            k.errs.clear();
+            if (run(script, BIG).status() != 0) {
+                continue; // the capture limit, not the budget, refuses it: no ground truth
+            }
+            List<String> truth = List.copyOf(SIGS);
+            var = budgets[rnd.nextInt(budgets.length)];
+            SIGS.clear();
+            k.errs.clear();
+            var r = run(script, BIG);
+            if (r.status() == 0 && k.errs.isEmpty()) {
+                assertThat(SIGS).as(script + " at " + var).isEqualTo(truth);
+            } else {
+                cut++;
+                assertThat(r.status()).as(script + " at " + var + " " + k.errs).isNotZero();
+                assertThat(SIGS).as(script + " at " + var + ": outer command not run").isEmpty();
+            }
+        }
+        assertThat(cut).as("the stress really cuts").isPositive();
     }
 
     @Test

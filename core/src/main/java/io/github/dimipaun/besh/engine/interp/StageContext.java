@@ -119,11 +119,15 @@ final class StageContext implements Context {
             }
             // the depth carries through: a block a host command runs from inside a stage nests below that stage
             Run r = new Run(s, v, output, Math.max(h.depth(), depth), 0);
-            int st = r.execBlock(h.node());
-            if (r.fatal) {
-                s.dead = true;
+            try {
+                int st = r.execBlock(h.node());
+                if (r.fatal) {
+                    s.dead = true;
+                }
+                return st;
+            } finally {
+                refusals.addAndGet(r.refusals.get()); // the block's cuts belong to the run that owns this stage
             }
-            return st;
         } catch (StackOverflowError | LinkageError e) {
             output.err(h.node().position() + ": block is nested too deeply");
             return 1;
