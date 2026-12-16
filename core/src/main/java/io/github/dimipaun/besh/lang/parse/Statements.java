@@ -282,7 +282,7 @@ final class Statements extends TokenCursor {
         boolean in = op.type() == Type.REDIRECT_IN;
         // The spec parks file descriptors (spec.md: out of scope), so bash's 'N>' must not parse as argument N plus '>'.
         Token before = p >= 2 ? toks.get(p - 2) : null;
-        if (before != null && before.type() == Type.WORD && before.text().chars().allMatch(Character::isDigit)
+        if (before != null && before.type() == Type.WORD && before.text().chars().allMatch(c -> c >= '0' && c <= '9')
                 && adjacent(before, op)) {
             throw err(before, "file descriptor redirects are not supported");
         }

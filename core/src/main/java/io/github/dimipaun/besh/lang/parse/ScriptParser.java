@@ -30,7 +30,8 @@ public final class ScriptParser implements Parser {
      * Highest tree a script may have. Measured worst stack (KB) for a script of height 507 (so a little above
      * this ceiling), nested as {@code echo a"b$(...)c"d}: -Xint planner 389, interpreter 357; cold JIT planner 341,
      * interpreter 500; warmed JIT planner 71, interpreter 294. A 512 KB stack therefore overflows the cold
-     * interpreter at about 507 and has a margin of roughly 1.8x to 2.2x at 256, which is why the ceiling is 256.
+     * interpreter at about 507. Extrapolated linearly from those figures, the costliest case (cold interpreter) needs
+     * about 250 KB at 256, a margin of about 2x; only the 256-high worst shape itself is exercised on a 512 KB stack.
      * Normal scripts are far below it (a 64-deep substitution nest can exceed it and is then refused). See ParserHeightTest.
      */
     public static final int MAX_TREE_HEIGHT = 256;
