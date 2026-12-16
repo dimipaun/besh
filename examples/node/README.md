@@ -1,0 +1,18 @@
+# Besh example client (Node)
+
+This is an **example** client for the Besh protocol in [`docs/protocol.md`](../../docs/protocol.md). It is **unpublished**: no package, no releases, no support promise. It exists to prove that a third party can build a client from the document, and to show the F48 guards a client must have. Copy it if it helps.
+
+- One file, `besh.mjs`. Node 22+ standard library only (imports `node:` modules only). No dependencies.
+- Interactive: one script per line. `node examples/node/besh.mjs <endpoint-url>` (or set `BESH_URL`). Set `BESH_TOKEN` to send `Authorization: Bearer <token>` to the script endpoint (never to upload or download URLs).
+- Options: `--raw` (do not send `Render: text`), `--set "errexit pipefail"`, `--max-bytes N` (cap on each upload and download, default 50 MiB).
+- It carries `vars` between commands, uploads only `@path` words you typed as inputs, writes a `file` event only to a `> @path` target you typed, asks before overwriting or confirming, and never prints a capability URL in full.
+
+Local paths must be relative, without `..`, and may not leave the working directory through a symlink. A download never overwrites an existing file unless you confirm, and never follows a symlink.
+
+## Tests
+
+```
+node --test 'examples/node/*.test.mjs'
+```
+
+The tests replay the fixtures in `docs/protocol/fixtures` against an in-test fake server on `127.0.0.1`. With `BESH_URL` set, the fixture cases run against that real server instead (a server running the demo host; the fake-only F48 tests still use the fake).

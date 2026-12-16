@@ -1,0 +1,418 @@
+// Tests for besh.mjs. Run: node --test 'examples/node/*.test.mjs'
+// Fixture cases replay docs/protocol/fixtures against an in-test fake server (node:http on 127.0.0.1),
+// or against a real server when BESH_URL is set. The F48 and safety cases always use the fake.
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtemp, mkdir, readFile, readdir, writeFile, symlink, rm, lstat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client, typedPaths } from './besh.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const FIXTURES = join(here, '../../docs/protocol/fixtures');
+const REAL = process.env.BESH_URL;
+
+// ---- fixture parsing (format: docs/protocol.md, "Fixture format") ----
+export function parseFixture(text) {
+  const ex = [];
+  let cur = null, mode = null, inBody = false;
+  for (const line of text.split('\n')) {
+    if (line.startsWith('>>> ')) { cur = { req: { headers: {}, body: [] }, res: { headers: {}, lines: [], disconnect: false } }; ex.push(cur); mode = 'req'; inBody = false; }
+    else if (line.startsWith('<<< ')) { cur.res.status = Number(line.slice(4)); mode = 'res'; inBody = false; }
+    else if (!cur) continue;
+    else if (mode === 'req') {
+      if (!inBody) { if (line === '') inBody = true; else { const i = line.indexOf(': '); cur.req.headers[line.slice(0, i).toLowerCase()] = line.slice(i + 2); } }
+      else cur.req.body.push(line);
+    } else if (!inBody) { if (line === '') inBody = true; else { const i = line.indexOf(': '); cur.res.headers[line.slice(0, i)] = line.slice(i + 2); } }
+    else if (line === '!disconnect') cur.res.disconnect = true;
+    else if (line !== '') cur.res.lines.push(line);
+  }
+  for (const e of ex) { while (e.req.body.at(-1) === '') e.req.body.pop(); }
+  return ex;
+}
+
+const PH = /^<(upload-url|download-url|token)(:\d+)?>$/;
+const splitBody = (s) => { const l = s.split('\n'); const k = l.indexOf(''); return { headers: l.slice(0, k).sort(), script: l.slice(k + 1).join('\n') }; };
+const subst = (s, binds) => s.replace(/<(upload-url|download-url|token)(:\d+)?>/g, (m) => { if (!binds.has(m)) throw new Error(`placeholder ${m} used before bound`); return binds.get(m); });
+
+/** Compare actual JSON to an expected one; a placeholder matches any non-empty string and binds it. */
+function matches(exp, act, binds, path = '$') {
+  if (typeof exp === 'string' && PH.test(exp)) { assert.ok(typeof act === 'string' && act, `${path}: placeholder needs a string`); binds.set(exp, act); return; }
+  if (exp && typeof exp === 'object') {
+    assert.ok(act && typeof act === 'object', `${path}: expected object`);
+    assert.deepEqual(Object.keys(act).sort(), Object.keys(exp).sort(), `${path}: keys`);
+    for (const k of Object.keys(exp)) matches(exp[k], act[k], binds, `${path}.${k}`);
+  } else assert.deepEqual(act, exp, path);
+}
+
+// ---- fake server ----
+async function fake(exchanges, { downloadBody = 'hello\n', stage = null } = {}) {
+  const binds = new Map(), failures = [], puts = [], gets = [];
+  let n = 0, mint = 0, closedResolve;
+  const closed = new Promise((r) => { closedResolve = r; });
+  const server = http.createServer(async (req, res) => {
+    const chunks = []; for await (const c of req) chunks.push(c);
+    const body = Buffer.concat(chunks);
+    const base = `http://127.0.0.1:${server.address().port}`;
+    if (req.url.startsWith('/stage/')) {
+      if (stage) return stage(req, res, base);
+      (req.method === 'PUT' ? puts : gets).push({ url: req.url, headers: req.headers, body });
+      res.writeHead(200, { 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' });
+      return res.end(req.method === 'GET' ? downloadBody : '');
+    }
+    const e = exchanges[n++];
+    if (!e) { failures.push(`unexpected request #${n}`); res.writeHead(500); return res.end(); }
+    try {
+      if (e.req) {
+        for (const h of ['content-type', 'authorization', 'origin']) {
+          const want = e.req.headers[h] === undefined ? undefined : subst(e.req.headers[h], binds);
+          assert.equal(req.headers[h], want, `request ${n}: header ${h}`);
+        }
+        const a = splitBody(body.toString('utf8')), w = splitBody(subst(e.req.body.join('\n'), binds));
+        assert.deepEqual(a.headers, w.headers.map((l) => l), `request ${n}: besh headers`);
+        assert.equal(a.script, w.script, `request ${n}: script`);
+      }
+    } catch (err) { failures.push(err.message); }
+    res.writeHead(e.res.status, e.res.headers);
+    for (const l of e.res.lines) {
+      let o; try { o = JSON.parse(l); } catch { res.write(l + '\n'); continue; }
+      const walk = (x) => { for (const [k, v] of Object.entries(x ?? {})) {
+        if (typeof v === 'string' && PH.test(v)) {
+          if (!binds.has(v)) binds.set(v, `${base}/stage/${v.replace(/\W+/g, '-')}-${++mint}`);
+          x[k] = binds.get(v);
+        } else if (v && typeof v === 'object') walk(v);
+      } };
+      walk(o);
+      res.write(JSON.stringify(o) + '\n');
+    }
+    if (e.res.disconnect) res.on('close', () => closedResolve(true)); else res.end();
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${server.address().port}/besh`, base: `http://127.0.0.1:${server.address().port}`, puts, gets, failures, closed,
+    get used() { return n; }, close: () => { server.closeAllConnections(); return new Promise((r) => server.close(r)); } };
+}
+
+const ev = (...lines) => lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l)));
+const R = (status, lines = [], headers = {}) => ({ req: null, res: { status, headers, lines: ev(...lines), disconnect: false } });
+const END = { type: 'end', status: 0, vars: {} };
+
+async function env(t, exchanges, fopts, copts = {}) {
+  const fk = await fake(exchanges, fopts);
+  const dir = await mkdtemp(join(tmpdir(), 'besh-'));
+  const out = [], err = [];
+  t.after(async () => { await fk.close(); await rm(dir, { recursive: true, force: true }); });
+  const client = new Client({ endpoint: fk.url, cwd: dir, out: (s) => out.push(s), err: (s) => err.push(s), headers: { Authorization: 'Bearer test-token-not-secret' }, ...copts });
+  return { fk, dir, out, err, client };
+}
+
+// ---- fixture replay ----
+// Per fixture: how a user would drive the client to produce the fixture's requests.
+const CASES = {
+  '01-run': { client: { render: false }, run: (c) => c.run('users | head -n $limit', { set: 'errexit nounset' }), pre: (c) => { c.vars = { env: 'staging', limit: 2 }; } },
+  '02-missing-file': { client: { render: false }, run: (c) => c.run('cat @./users.csv | t2r --csv'), files: { 'users.csv': 'name,role\nalice,admin\n' } },
+  '03-missing-var': { client: { render: false, ask: async () => '1' }, run: (c) => c.run('users | head -n $limit', { set: 'nounset' }) },
+  '04-confirm': { client: { render: false, ask: async () => 'y' }, run: (c) => c.run('cat @./old.csv | t2r --csv | purge'), files: { 'old.csv': 'a\n' } },
+  '05-syntax-error': { client: { render: false }, run: (c) => c.run("users | grep 'oops") },
+  '06-render-text': { run: (c) => c.run('users | head -n 2') },
+  '07-complete': { client: { render: false }, run: async (c) => { await c.complete('ca', 2); await c.complete('cat @', 5); } },
+  '08-cancel': { client: { render: false }, run: async (c, ac, fk) => {
+    c.out = () => ac.abort();
+    await c.run('slow-count', { signal: ac.signal });
+    if (fk) assert.equal(await fk.closed, true, 'the server saw the disconnect');
+  } },
+  '09-download': { client: { render: false }, run: async (c, ac, fk, dir) => {
+    await c.run('users | head -n 2 > @./out.json');
+    if (fk) assert.equal(await readFile(join(dir, 'out.json'), 'utf8'), 'hello\n');
+    await c.run('users | head -n 2 > @./out.json', { discard: ['./out.json'] });
+  } },
+  '10-unauthenticated': { client: { render: false }, run: (c) => c.run('users') },
+  '11-denied': { client: { render: false }, run: (c) => c.run('cat @./x.csv | drop-db; frobnicate') },
+  '12-bad-var': { raw: true },
+  '13-cross-origin': { client: { render: false }, run: async (c) => {
+    await c.run('users');
+    c.headers = { Authorization: 'Bearer test-token-not-secret', 'Content-Type': 'text/plain' };
+    await c.run('users');
+  } },
+  '14-invalid-handle': { client: { render: false }, run: (c) => c.run('cat @./users.csv | t2r --csv', { files: { './users.csv': 'https://host/stage/not-minted-here' }, maxPosts: 2 }), files: { 'users.csv': 'x\n' } },
+  '15-too-large': { client: { render: false }, run: (c) => c.run('users | head -n 1 # xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx') },
+  '16-too-many': { client: { render: false }, run: (c) => c.run('users') },
+  '17-ping': { client: { render: false }, run: (c) => c.run('slow-count') },
+};
+// fixture 13: the client cannot send a foreign Origin through fetch on some runtimes; the case sets it per request below.
+
+describe('fixtures', async () => {
+  for (const [name, cfg] of Object.entries(CASES)) {
+    const label = name === '02-missing-file' ? '428 file upload then resend' : name;
+    test(`${label} (${name})`, async (t) => {
+      const text = await readFile(join(FIXTURES, `${name}.txt`), 'utf8');
+      const exchanges = parseFixture(text);
+      const trace = [];
+      let fk = null, endpoint = REAL;
+      const dir = await mkdtemp(join(tmpdir(), 'besh-'));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      if (!REAL) { fk = await fake(exchanges); endpoint = fk.url; t.after(() => fk.close()); }
+      for (const [f, body] of Object.entries(cfg.files ?? {})) await writeFile(join(dir, f), body);
+      const first = exchanges[0].req.headers;
+      const headers = {};
+      for (const h of ['authorization', 'origin', 'content-type']) if (first[h]) headers[h] = first[h];
+      if (cfg.raw) { // duplicate Var lines cannot come from a vars object: post the fixture's requests verbatim
+        for (const e of exchanges) {
+          const res = await fetch(endpoint, { method: 'POST', headers: { ...e.req.headers }, body: e.req.body.join('\n') });
+          trace.push({ status: res.status, body: await res.json() });
+        }
+      } else {
+        const c = new Client({ endpoint, cwd: dir, headers, out() {}, err() {}, trace: (x) => trace.push(x), ...(cfg.client ?? {}) });
+        cfg.pre?.(c);
+        await cfg.run(c, new AbortController(), fk, dir);
+        // fixture 13's second request replaces the content type only
+      }
+      if (fk) assert.deepEqual(fk.failures, [], 'the client sent the requests the fixture expects');
+      const binds = new Map();
+      assert.equal(trace.length, exchanges.length, 'one response per fixture exchange');
+      exchanges.forEach((e, i) => {
+        assert.equal(trace[i].status, e.res.status, `exchange ${i + 1}: status`);
+        if (e.res.status === 200) {
+          const want = e.res.lines.map((l) => JSON.parse(l)).filter((x) => x.type !== 'ping');
+          const got = trace[i].events.filter((x) => x.type !== 'ping');
+          assert.equal(got.length, want.length, `exchange ${i + 1}: event count`);
+          want.forEach((w, k) => matches(w, got[k], binds));
+        } else matches(JSON.parse(e.res.lines.join('\n')), trace[i].body, binds);
+      });
+    });
+  }
+});
+
+// ---- behaviour ----
+describe('streaming', () => {
+  test('prints out and err, ignores unknown event types, replaces vars from end', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'weird', x: 1 }, { type: 'out', record: { line: 'hi' } }, { type: 'out', record: { n: 1 } }, { type: 'err', message: 'warn' }, { type: 'ping' }, { type: 'end', status: 3, vars: { b: 2 } }])]);
+    e.client.vars = { a: 1 };
+    const r = await e.client.run('x');
+    assert.deepEqual(e.out, ['hi', '{"n":1}']);
+    assert.deepEqual(e.err, ['warn']);
+    assert.equal(r.exit, 3);
+    assert.deepEqual(e.client.vars, { b: 2 }); // a was unset by the script: replaced, not merged
+  });
+  test('sends vars back and Render: text by default', async (t) => {
+    const e = await env(t, [{ req: { headers: { 'content-type': 'application/x-besh', authorization: 'Bearer test-token-not-secret' }, body: ['Render: text', 'Var: a=1', '', 'x'] }, res: R(200, [END]).res }]);
+    e.client.vars = { a: 1 };
+    await e.client.run('x');
+    assert.deepEqual(e.fk.failures, []);
+  });
+  test('a stream without end is cut off and keeps the old vars', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'out', record: { line: 'a' } }])]);
+    e.client.vars = { keep: 1 };
+    const r = await e.client.run('x');
+    assert.equal(r.cutOff, true);
+    assert.match(e.err.join('\n'), /cut off/);
+    assert.deepEqual(e.client.vars, { keep: 1 });
+  });
+  for (const [name, line] of [['invalid JSON', '{not json'], ['too deeply nested', '['.repeat(100000)], ['huge line', JSON.stringify({ type: 'out', record: { line: 'x'.repeat(2000) } })]]) {
+    test(`hostile line (${name}) is a cut off, not a crash`, async (t) => {
+      const e = await env(t, [R(200, [line, END])], undefined, { maxLine: 1000 });
+      const r = await e.client.run('x');
+      assert.equal(r.cutOff, true);
+    });
+  }
+  test('a 4xx keeps vars; a completion end does not touch them', async (t) => {
+    const e = await env(t, [R(403, [{ error: 'origin not allowed' }]), R(200, [{ type: 'candidate', text: 'cat', description: 'd' }, END])]);
+    e.client.vars = { keep: 1 };
+    await e.client.run('x');
+    assert.deepEqual(e.client.vars, { keep: 1 });
+    const r = await e.client.complete('ca', 2);
+    assert.deepEqual(r.candidates, [{ text: 'cat', description: 'd' }]);
+    assert.deepEqual(e.client.vars, { keep: 1 });
+  });
+  test('a 400 naming a Var drops it and reposts', async (t) => {
+    const e = await env(t, [R(400, [{ error: 'invalid Var name: bad', where: 'header', line: 1, column: 1 }]), R(200, [END])]);
+    e.client.vars = { good: 1, bad: 2 };
+    const r = await e.client.run('x');
+    assert.equal(r.exit, 0);
+  });
+  test('control characters from the server are neutralised', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'err', message: 'a\u001b[2Jb' }, END])]);
+    await e.client.run('x');
+    assert.equal(e.err[0], 'a?[2Jb');
+  });
+});
+
+describe('typed @ paths', () => {
+  test('inputs, targets, quotes and comments', () => {
+    assert.deepEqual([...typedPaths('cat @./a.csv | x > @./o.json').inputs], ['./a.csv']);
+    assert.deepEqual([...typedPaths('cat @./a.csv | x > @./o.json').targets], ['./o.json']);
+    const q = typedPaths('echo "@q" \'@r\' @s"t" # @c');
+    assert.equal(q.inputs.size + q.targets.size, 0);
+  });
+});
+
+describe('F48 upload refusals', () => {
+  test('a 428 file item for a path the user did not type is refused: no PUT, no repost', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: '/etc/passwd', upload: '<upload-url>' }] }])]);
+    const r = await e.client.run('cat @./a.csv');
+    assert.equal(r.refused, true);
+    assert.equal(e.fk.puts.length, 0);
+    assert.equal(e.fk.used, 1);
+  });
+  test('a 428 file item naming a > @ target is refused', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: './o', upload: '<upload-url>' }] }])]);
+    const r = await e.client.run('cat @./a.csv > @./o');
+    assert.equal(r.refused, true);
+    assert.equal(e.fk.puts.length, 0);
+  });
+  test('a typed input with .. is refused', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: '../x', upload: '<upload-url>' }] }])]);
+    await e.client.run('cat @../x');
+    assert.equal(e.fk.puts.length, 0);
+    assert.match(e.err.join('\n'), /upload of "..\/x" failed/);
+  });
+  test('a symlink input is not followed', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'l', upload: '<upload-url>' }] }])]);
+    await writeFile(join(e.dir, '..', 'besh-secret.txt'), 'secret');
+    t.after(() => rm(join(e.dir, '..', 'besh-secret.txt'), { force: true }));
+    await symlink(join(e.dir, '..', 'besh-secret.txt'), join(e.dir, 'l'));
+    await e.client.run('cat @l');
+    assert.equal(e.fk.puts.length, 0);
+  });
+  test('an upload URL that is not http(s) is refused', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: 'file:///etc/passwd' }] }])]);
+    await writeFile(join(e.dir, 'a'), 'x');
+    await e.client.run('cat @a');
+    assert.match(e.err.join('\n'), /only http and https/);
+    assert.equal(e.fk.used, 1);
+  });
+  test('uploads are PUT with no credentials, and the URL is never printed', async (t) => {
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: '<upload-url>' }] }]), R(200, [END])]);
+    await writeFile(join(e.dir, 'a'), 'bytes');
+    await e.client.run('cat @a');
+    assert.equal(e.fk.puts.length, 1);
+    assert.equal(e.fk.puts[0].headers.authorization, undefined);
+    assert.equal(e.fk.puts[0].body.toString(), 'bytes');
+    assert.ok(!(e.out.join() + e.err.join()).includes('/stage/'));
+  });
+  test('a redirect from a staging URL is not followed', async (t) => {
+    const other = await fake([]);
+    t.after(() => other.close());
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: '<upload-url>' }] }])], {
+      stage: (req, res) => { res.writeHead(307, { Location: `${other.base}/stage/x` }); res.end(); } });
+    await writeFile(join(e.dir, 'a'), 'x');
+    await e.client.run('cat @a');
+    assert.equal(other.puts.length, 0);
+    assert.match(e.err.join('\n'), /failed/);
+  });
+});
+
+describe('F48 download refusals', () => {
+  const fileEvent = (name, extra = {}) => R(200, [{ type: 'file', name, download: '<download-url>', ...extra }, END]);
+  const refused = (e) => assert.match(e.err.join('\n'), /refused/);
+
+  test('writes a typed > @ target exactly as typed, without credentials, and never prints the URL', async (t) => {
+    const e = await env(t, [fileEvent('./out.json')]);
+    const r = await e.client.run('users > @./out.json');
+    assert.equal(r.refused, 0);
+    assert.equal(await readFile(join(e.dir, 'out.json'), 'utf8'), 'hello\n');
+    assert.equal(e.fk.gets[0].headers.authorization, undefined);
+    assert.ok(!(e.out.join() + e.err.join()).includes('/stage/'));
+    assert.deepEqual((await readdir(e.dir)).sort(), ['out.json']);
+  });
+  test('a file event for a target the user did not type is refused', async (t) => {
+    const e = await env(t, [fileEvent('./other')]);
+    const r = await e.client.run('users > @./out.json');
+    assert.equal(r.refused, 1); refused(e);
+    assert.deepEqual(await readdir(e.dir), []);
+    assert.equal(e.fk.gets.length, 0);
+  });
+  test('a different spelling of the typed target is refused', async (t) => {
+    const e = await env(t, [fileEvent('out.json')]);
+    await e.client.run('users > @./out.json');
+    refused(e); assert.deepEqual(await readdir(e.dir), []);
+  });
+  test('an undeclared target: an input @path is not a target', async (t) => {
+    const e = await env(t, [fileEvent('a.csv')]);
+    await e.client.run('cat @a.csv');
+    refused(e); assert.deepEqual(await readdir(e.dir), []);
+  });
+  test('path traversal is refused even when typed, and when server-supplied', async (t) => {
+    const e = await env(t, [fileEvent('../x'), fileEvent('../x')]);
+    await e.client.run('users > @../x');
+    refused(e);
+    await e.client.run('users > @./y');
+    assert.equal(e.fk.gets.length, 0);
+    assert.deepEqual(await readdir(join(e.dir, '..')).then((l) => l.filter((n) => n === 'x')), []);
+  });
+  test('absolute paths are refused', async (t) => {
+    const abs = join(tmpdir(), `besh-abs-${process.pid}`);
+    t.after(() => rm(abs, { force: true }));
+    const e = await env(t, [fileEvent(abs), fileEvent(abs)]);
+    await e.client.run(`users > @${abs}`);
+    await e.client.run('users > @./y');
+    assert.equal(e.fk.gets.length, 0);
+    await assert.rejects(lstat(abs));
+  });
+  test('a symlink at the target is never followed or replaced', async (t) => {
+    const e = await env(t, [fileEvent('./out'), fileEvent('./out')]);
+    const victim = join(e.dir, '..', `besh-victim-${process.pid}`);
+    await writeFile(victim, 'precious');
+    t.after(() => rm(victim, { force: true }));
+    await symlink(victim, join(e.dir, 'out'));
+    await e.client.run('users > @./out');
+    assert.equal(await readFile(victim, 'utf8'), 'precious');
+    refused(e);
+    const asks = [];
+    e.client.ask = async (p) => { asks.push(p); return 'y'; };
+    await e.client.run('users > @./out'); // even a confirmed overwrite refuses a symlink
+    assert.equal(await readFile(victim, 'utf8'), 'precious');
+    assert.equal(asks.length, 0);
+  });
+  test('a symlinked directory cannot be used to leave the working directory', async (t) => {
+    const e = await env(t, [fileEvent('./d/out')]);
+    const outside = await mkdtemp(join(tmpdir(), 'besh-outside-'));
+    t.after(() => rm(outside, { recursive: true, force: true }));
+    await symlink(outside, join(e.dir, 'd'));
+    await e.client.run('users > @./d/out');
+    refused(e);
+    assert.deepEqual(await readdir(outside), []);
+  });
+  test('an existing file is not overwritten unless the user confirms', async (t) => {
+    const e = await env(t, [fileEvent('./out'), fileEvent('./out')]);
+    await writeFile(join(e.dir, 'out'), 'old');
+    await e.client.run('users > @./out');
+    assert.equal(await readFile(join(e.dir, 'out'), 'utf8'), 'old');
+    e.client.ask = async () => 'y';
+    await e.client.run('users > @./out');
+    assert.equal(await readFile(join(e.dir, 'out'), 'utf8'), 'hello\n');
+    assert.deepEqual((await readdir(e.dir)).sort(), ['out']);
+  });
+  test('a second file event for the same target is refused', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'file', name: './o', download: '<download-url>' }, { type: 'file', name: './o', download: '<download-url:2>' }, END])]);
+    const r = await e.client.run('users > @./o');
+    assert.equal(r.refused, 1);
+    assert.equal(e.fk.gets.length, 1);
+  });
+  test('a download URL that is not http(s) is refused', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'file', name: './o', download: 'file:///etc/passwd' }, END])]);
+    await e.client.run('users > @./o');
+    assert.match(e.err.join('\n'), /only http and https/);
+    assert.deepEqual(await readdir(e.dir), []);
+  });
+  test('a download over the size cap is refused and leaves nothing behind', async (t) => {
+    const e = await env(t, [fileEvent('./o'), fileEvent('./o')], { downloadBody: 'x'.repeat(100) }, { maxBytes: 10 });
+    await e.client.run('users > @./o');
+    refused(e); assert.deepEqual(await readdir(e.dir), []);
+    // without a content-length the running count still enforces the cap
+    const e2 = await env(t, [fileEvent('./o')], { stage: (req, res) => { res.writeHead(200); res.write('x'.repeat(8)); setTimeout(() => res.end('x'.repeat(8)), 20); } }, { maxBytes: 10 });
+    await e2.client.run('users > @./o');
+    refused(e2); assert.deepEqual(await readdir(e2.dir), []);
+  });
+});
+
+describe('source', () => {
+  test('besh.mjs imports only node: modules', async () => {
+    const src = await readFile(join(here, 'besh.mjs'), 'utf8');
+    const specs = [...src.matchAll(/(?:from|import\s*\()\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
+    assert.ok(specs.length > 0);
+    for (const s of specs) assert.ok(s.startsWith('node:'), `import of ${s}`);
+    assert.ok(!/\brequire\s*\(/.test(src));
+  });
+});
