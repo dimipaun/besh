@@ -1,2 +1,65 @@
 # besh
-Backend Shell 🐚
+
+Backend Shell 🐚: embed a small, safe shell in your Java application and let authenticated users script it over HTTP. A script is a pipeline of commands you registered (`users | head -n 2`), run as the caller, streamed back as NDJSON.
+
+- **Deny by default.** Nothing runs until you allow-list it; every command is checked at plan time and again at run time with its resolved arguments.
+- **Bounded.** Script size, pipeline depth, loop iterations, execution time, output bytes and per-user staging all have limits that fail closed.
+- **Stateless.** One `POST` per script; the client carries variables between requests.
+- **Built-ins.** Text/record conversion, filtering and logic commands ship with the core.
+
+Requires Java 21. Modules: `besh-core` (shell, API) and `besh-http` (HTTP server, JDK `HttpServer`, no servlet container).
+
+## Embed in five minutes
+
+Register a command (a picocli `@Command` that implements `ShellCommand`):
+
+```java
+@Command(name = "greet", description = "Say hello")
+@Accepts(InputKind.NONE)
+@Emits(OutputKind.RECORDS)
+public static class Greet implements ShellCommand {
+    @Parameters(defaultValue = "world")
+    String who;
+
+    @Override
+    public int run(Input in, Output out, Context ctx) {
+        out.emit(Record.of("greeting", "hello " + who));
+        return 0;
+    }
+}
+```
+
+Allow it and start serving:
+
+```java
+Shell shell = Shell.builder()
+        .command(Greet.class)
+        .authorizer(AllowListAuthorizer.of("greet"))
+        .build();
+Besh besh = Besh.http(shell)
+        .authenticator(h -> h.getOrDefault("Authorization", List.of()).contains("Bearer change-me")
+                ? Optional.of("alice") : Optional.empty());
+int port = besh.start();
+```
+
+(Imports omitted; everything is under `io.github.dimipaun.besh`, plus `picocli.CommandLine`.) Then:
+
+```
+curl -N -H 'Content-Type: application/x-besh' -H 'Authorization: Bearer change-me' \
+     --data-binary $'\ngreet there' http://127.0.0.1:PORT/besh
+```
+
+Notes, honestly:
+
+- `Besh.http(...).authenticator(...)` is **required**: there is no default, and `start()` throws without one, so a server never starts unauthenticated. Replace the token check above with your real authentication.
+- Without a configured authorizer the shell denies every command (including the built-ins). Unknown and denied commands look the same to the caller.
+- By default the server binds to loopback on an ephemeral port at `/besh`; `start()` returns the port. Use `.transport(...)` to change that.
+- The staging endpoint (`/staging`, for `@file` uploads and `> @file` downloads) serves an in-memory stager and is **test-grade**. For real file transfer, give the shell your own `FileStager`. See [docs/embedding.md](docs/embedding.md).
+- The body is a header block, a blank line (mandatory), then the script, hence the leading `\n` above.
+
+## Where next
+
+- [docs/embedding.md](docs/embedding.md): host interfaces, authorization, audit, limits, thread context, multi-node, proxies, migrating a picocli REPL.
+- [docs/protocol.md](docs/protocol.md): the wire protocol and its conformance fixtures.
+- [docs/api.md](docs/api.md): what each public interface guarantees.
+- [examples/node](examples/node): an example client (Node 22+, no dependencies, unpublished).

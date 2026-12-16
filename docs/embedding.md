@@ -1,0 +1,140 @@
+# Embedding Besh
+
+[README](../README.md) has the five-minute example. This page covers what a host has to decide. Signatures are in the Javadoc and guarantees in [api.md](api.md); imports are omitted below.
+
+## What the host supplies
+
+| You supply | Interface | Default in `Shell.builder()` |
+| --- | --- | --- |
+| Commands | `ShellCommand` classes via `.command(...)`, or a `CommandProvider` via `.commands(...)` / `.discoverProviders()` | none (only the built-ins) |
+| Who may run what | `Authorizer` | **deny everything** |
+| Who the caller is | `Authenticator`, on `Besh.http(...)` | **none; required** |
+| Audit | `Auditor` | `LoggingAuditor` (logger `besh.audit`) |
+| Bounds | `Limits` | `DefaultLimits.defaults()` |
+| Files | `FileStager` | in-memory, test-grade |
+| Pipeline execution | `Executor` | `SyncExecutor` |
+| Thread state | `ContextPropagator` | none (identity) |
+
+## Authorization
+
+The shipped authorizer denies everything. `AllowListAuthorizer` allows commands by name, for every user, and can narrow one with a predicate over its resolved arguments:
+
+```java
+AllowListAuthorizer authorizer = AllowListAuthorizer.of("greet")
+        .allowing("report", args -> args.isEmpty());
+```
+
+`Authorizer.mayRun(user, command)` runs at plan time for every command in a script, including inside blocks and substitutions, and also filters completion. `mayRun(user, command, args)` runs just before each command with the resolved arguments. The allow-list's predicate is consulted at run time only; an authorizer that throws denies. For per-user rules, implement `Authorizer` yourself. The user comes from your `Authenticator`, never from script variables.
+
+## Audit
+
+One request entry per request (including requests refused at prepare, which the core audits) and one command entry per executed command, with its resolved arguments. The default `LoggingAuditor` writes them through `System.Logger` named `besh.audit` at INFO, escaping and truncating untrusted text; entries vanish if that logger is set above INFO, and resolved arguments are logged verbatim, so a host that passes secrets as arguments should supply its own:
+
+```java
+static class StdoutAuditor implements Auditor {
+    @Override
+    public void request(RequestEntry e) {
+        System.out.printf("request user=%s status=%d%n", e.user(), e.status());
+    }
+
+    @Override
+    public void command(CommandEntry e) {
+        System.out.printf("command user=%s %s status=%d%n", e.user(), e.command(), e.status());
+    }
+}
+```
+
+`status` is the shell exit status, not HTTP (0 success, 1 failure or missing items, 2 invalid, 124 deadline or cancel, 126 denied). An exception thrown by your auditor reaches the caller after the command ran, so a host that needs guaranteed audit makes its auditor fail closed.
+
+## Limits
+
+`DefaultLimits` holds conservative defaults (for example 1 MiB body, 64 KiB script, 30 s execution, 10 MiB output, 4 concurrent requests per user, 64 in total); every limit fails closed with a clear error. Start from the builder:
+
+```java
+DefaultLimits limits = DefaultLimits.builder()
+        .maxExecutionTime(Duration.ofSeconds(5))
+        .maxOutputBytes(1 << 20)
+        .build();
+```
+
+Pass the **one** limits object to `Shell.builder().limits(...)`. `Besh` reads it from the shell for the request handler, the response writer and the staging endpoint; if you build your own stager, give it the same object.
+
+## Thread context and transactions (D13)
+
+A request runs on an engine thread (`besh-engine`) the core starts, not on the HTTP handler thread. Thread-bound host state (logging context, security context, tenant) is therefore not visible to your commands unless you carry it with a `ContextPropagator`, which wraps the work on the request thread and sets state up on the thread that runs it:
+
+```java
+ThreadLocal<String> tenant = new ThreadLocal<>();
+ContextPropagator propagator = task -> {
+    String captured = tenant.get(); // runs on the request thread
+    return () -> {
+        tenant.set(captured);
+        try {
+            task.run();
+        } finally {
+            tenant.remove();
+        }
+    };
+};
+```
+
+Give it to the shell, and to `VirtualThreadExecutor` if you use it (the executor takes its own propagator and the pipe capacity; it runs one virtual thread per stage):
+
+```java
+Shell shell = Shell.builder()
+        .command(Report.class)
+        .authorizer(authorizer)
+        .auditor(new StdoutAuditor())
+        .limits(limits)
+        .contextPropagator(propagator)
+        .executor(new VirtualThreadExecutor(propagator, 64))
+        .build();
+```
+
+**Transaction caveat.** Propagating state copies it; it does not make a transaction span threads. With `VirtualThreadExecutor` every stage of a pipeline has its own thread, so a thread-bound transaction (JDBC connection, JPA session, Spring `@Transactional`) opened on the request thread does not cover the stages, and one transaction is never shared across them. Keep commands self-contained: open the transaction inside the command, or use the default `SyncExecutor`, which runs all stages on the one engine thread.
+
+## Confirmation key on several nodes (O1)
+
+A command annotated `@Confirm` makes the server answer with a confirmation item; the client repeats the request with an HMAC token bound to that request. The token key is `RequestOptions.confirmKey`, **random per process when you set none**, so behind a load balancer a token minted by one node fails on another. Supply the same key (at least 32 bytes, from your secret store) to every node:
+
+```java
+byte[] key = KEY; // the same 32+ bytes on every node, from your secret store
+RequestOptions options = RequestOptions.defaults().withConfirmKey(key);
+```
+
+Then `Besh.http(shell).options(options)`. The same options carry the CORS allow-list (exact origins only; no wildcard) and `WWW-Authenticate` value. The key must be at least 32 bytes or construction fails.
+
+## Files and the staging endpoint
+
+`@file` uploads and `> @file` downloads go through the shell's `FileStager`. The default is in-memory and **test-grade**, and its URLs point at `http://localhost/staging`, which is wrong for a real server. For a demo, build an `InMemoryFileStager` whose public URL is your `http://host:port` plus `Besh`'s staging path (default `/staging`; see the `Besh` Javadoc). For production implement `FileStager` over your storage, hand out URLs from it, and call `.stagingPath(null)` so `Besh` mounts nothing.
+
+## Proxies and buffering (U5)
+
+Responses are chunked NDJSON, one event per line, flushed as they are produced; the server sends a `ping` line after 5 s of silence. A reverse proxy or CDN that buffers response bodies delays everything until the end of the request and can time out an idle stream. Whether your infrastructure buffers is something only you can check; this has not been verified against any particular proxy. Turn response buffering off for the Besh path (for nginx, `proxy_buffering off;` on that location), raise the proxy's read timeout above the ping interval and your `maxExecutionTime`, and check with a slow command that events arrive as they are emitted. `Besh.pingAfter(...)` changes the silence before a ping.
+
+## Migrating an existing picocli REPL (D4)
+
+Besh does not migrate your application; that code is yours. A picocli command moves over with little change:
+
+- Add `implements ShellCommand` (or extend `BaseCommand`), keep its `@Command`, `@Option` and `@Parameters`.
+- Declare what it reads and writes: `@Accepts` and `@Emits` (`NONE`, `TEXT`, `RECORDS`, `ANY`; absent means `TEXT`).
+- Replace writes to `System.out` with `Output`: `print` for text, `emit` for records, `err` for errors. Both `print` and `emit` return false once downstream wants no more; stop then.
+- Commands are instantiated fresh per invocation, with options bound before `run`; they must have a no-argument constructor.
+
+`BaseCommand` keeps `input`, `output` and `context` in fields so a body written like a REPL command needs no plumbing. Implement `execute()`; `out(format, args...)` forwards to `print` and formats only when args are given, `emit(record)` forwards to `emit`:
+
+```java
+@Command(name = "report", description = "Print a line and a record")
+@Accepts(InputKind.NONE)
+@Emits(OutputKind.ANY)
+public static class Report extends BaseCommand {
+    @Override
+    protected int execute() {
+        out("user %s", context.user());
+        emit(Record.of("ok", true));
+        return 0;
+    }
+}
+```
+
+Built-in commands reach only the user's staged objects, never the host file system; do the same in your commands.
