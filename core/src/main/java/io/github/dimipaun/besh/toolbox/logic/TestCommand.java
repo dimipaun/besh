@@ -24,7 +24,9 @@ public class TestCommand implements ShellCommand {
     @Override
     public int run(Input in, Output out, Context ctx) {
         // An empty record: only $variables can carry values here.
-        return Grep.guarded("test", out,
-                () -> ctx.expressions().compile(String.join(" ", expr), ctx.variables()).test(Record.of()) ? 0 : 1);
+        return Grep.guarded("test", out, () -> {
+            Grep.requireDeadline(ctx);
+            return ctx.expressions().compile(String.join(" ", expr), ctx.variables()).test(Record.of()) ? 0 : 1;
+        });
     }
 }

@@ -11,6 +11,7 @@ import io.github.dimipaun.besh.api.Output;
 import io.github.dimipaun.besh.api.OutputKind;
 import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.api.ShellCommand;
+import io.github.dimipaun.besh.expr.ExpressionEvaluationException;
 import io.github.dimipaun.besh.util.RegexBudgetExceeded;
 import io.github.dimipaun.besh.util.RegexGuard;
 import io.github.dimipaun.besh.util.RegexSyntaxException;
@@ -64,14 +65,20 @@ public class Grep implements ShellCommand {
             out.err(name + ": invalid regular expression (RE2 syntax: no backreferences, lookaround or possessive quantifiers; at most 4096 characters)");
             return 2;
         } catch (RegexBudgetExceeded e) {
-            switch (e.reason()) {
-                case DEADLINE, CANCELLED -> {
-                    out.err(name + ": " + e.getMessage());
-                    return STOPPED;
-                }
-                case TOO_LONG -> out.err(name + ": record too long to match");
-                default -> out.err(name + ": regular expression too complex for this input");
+            return budget(name, out, e.reason());
+        } catch (ExpressionEvaluationException e) {
+            // Fixed text only: the engine's message may carry regex detail. Only the budget cause or its two
+            // fixed messages tell the reasons apart; anything else is a bad field-valued pattern.
+            if (e.getCause() instanceof RegexBudgetExceeded b) {
+                return budget(name, out, b.reason());
             }
+            if ("cancelled".equals(e.getMessage())) {
+                return budget(name, out, RegexBudgetExceeded.Reason.CANCELLED);
+            }
+            if ("deadline exceeded".equals(e.getMessage())) {
+                return budget(name, out, RegexBudgetExceeded.Reason.DEADLINE);
+            }
+            out.err(name + ": invalid pattern in expression");
             return 2;
         } catch (IllegalStateException | IllegalArgumentException e) {
             out.err(name + ": " + e.getMessage());
@@ -79,8 +86,32 @@ public class Grep implements ShellCommand {
         }
     }
 
+    private static int budget(String name, Output out, RegexBudgetExceeded.Reason reason) {
+        switch (reason) {
+            case DEADLINE -> {
+                out.err(name + ": deadline exceeded");
+                return STOPPED;
+            }
+            case CANCELLED -> {
+                out.err(name + ": cancelled");
+                return STOPPED;
+            }
+            case TOO_LONG -> out.err(name + ": record too long to match");
+            default -> out.err(name + ": regular expression too complex for this input");
+        }
+        return 2;
+    }
+
+    /** The expression commands compare against the deadline; a context without one is a host bug, not an NPE. */
+    static void requireDeadline(Context ctx) {
+        if (ctx.deadline() == null) {
+            throw new IllegalStateException("no execution deadline in the context");
+        }
+    }
+
     /** Passes the records the expression accepts; shared with {@link Where}. */
     static int filter(Input in, Output out, Context ctx, String expr, boolean quiet) {
+        requireDeadline(ctx);
         Predicate<Record> p = ctx.expressions().compile(expr, ctx.variables());
         return scan(in, out, ctx, quiet, p::test);
     }
