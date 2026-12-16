@@ -101,4 +101,12 @@ public interface Context {
      */
     default void release(long bytes) {
     }
+
+    /**
+     * Records that a refusal of {@link #charge} is FINAL: the caller gives up instead of waiting for budget to free
+     * up. The engine uses it to tell that a pipeline or capture was cut by the budget. Never throws; the default
+     * does nothing.
+     */
+    default void refused() {
+    }
 }

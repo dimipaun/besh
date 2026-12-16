@@ -23,8 +23,11 @@ final class Stages {
      */
     static int invoke(Stage stage, Input in, Output out, RunState state) {
         try {
-            return stage.command().run(in, out, state.wrap(stage.context()));
+            return stage.command().run(in, new QuietAfterFailure(out, state), state.wrap(stage.context()));
         } catch (Throwable t) {
+            if (t instanceof SizeBudgetExceeded) {
+                stage.context().refused(); // a command gave up on a refused charge: final
+            }
             return fail(t, out, state);
         }
     }
@@ -52,6 +55,17 @@ final class Stages {
     static void overBudget(Output out, RunState state) {
         if (!state.cancelled() && state.cancel(RunState.Cause.FAILED)) {
             out.err(OVER_BUDGET);
+        }
+    }
+
+    /** A stage cancelled BECAUSE the run failed must not print its own "cancelled" notice: the failure already said why. */
+    private record QuietAfterFailure(Output target, RunState state) implements Output {
+        @Override public boolean emit(Record r) { return target.emit(r); }
+        @Override public boolean print(String line) { return target.print(line); }
+        @Override public void err(String message) {
+            if (!(message.endsWith("cancelled") && state.cause() == RunState.Cause.FAILED)) {
+                target.err(message);
+            }
         }
     }
 

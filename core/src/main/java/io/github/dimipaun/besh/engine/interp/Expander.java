@@ -274,7 +274,6 @@ final class Expander {
         charge(copy, c.position()); // the child's copy of the variable map, held while it runs
         Store cs = run.store.copy();
         Run child = new Run(run.s, cs, cap, run.depth, run.last);
-        long refusedBefore = run.s.budget.refusals();
         try {
             child.exec(c.body(), false);
         } finally {
@@ -286,8 +285,8 @@ final class Expander {
         if (cap.budgetOut) {
             throw tooBig(c.position());
         }
-        if (!child.fatal && child.last != 0 && run.s.budget.refusals() > refusedBefore) {
-            throw tooBig(c.position()); // the budget cut the capture: fatal as on main, never a truncated value
+        if (child.refusals.get() > 0) {
+            throw tooBig(c.position()); // any final refusal inside the capture: fatal, never a truncated value
         }
         if (cap.overflow) {
             throw new ScriptError(c.position(), "command substitution output exceeds the capture limit", true);

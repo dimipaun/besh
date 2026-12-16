@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** One stage's context; its expression engine is bound to this stage's limits, deadline and cancellation. */
 final class StageContext implements Context {
@@ -18,11 +19,13 @@ final class StageContext implements Context {
     private final Map<String, Object> vars;
     private final List<Object> args;
     private final int depth;
+    private final AtomicLong refusals; // the final refusals of the run that owns this stage (not of its siblings)
     private long held; // this stage's net charge; guarded by this
     private boolean closed;
 
-    StageContext(Session s, Map<String, Object> vars, List<Object> args, int depth) {
+    StageContext(Session s, Map<String, Object> vars, List<Object> args, int depth, AtomicLong refusals) {
         this.s = s;
+        this.refusals = refusals;
         this.depth = depth;
         this.vars = vars; // the store's shared immutable snapshot
         this.args = Collections.unmodifiableList(args);
@@ -40,13 +43,15 @@ final class StageContext implements Context {
     @Override
     public synchronized boolean charge(long bytes) {
         if (bytes < 0 || closed || !s.budget.tryCharge(bytes)) {
-            if (bytes > 0) {
-                s.budget.refused();
-            }
-            return false;
+            return false; // not counted here: a waiting pipe retries; the caller says when the refusal is final
         }
         held += bytes;
         return true;
+    }
+
+    @Override
+    public void refused() {
+        refusals.incrementAndGet();
     }
 
     /** Gives back at most what this stage still holds, so a stray or late release cannot corrupt the budget. */

@@ -103,6 +103,7 @@ public final class SyncExecutor implements Executor {
             }
             long cost = RecordSize.cost(r, charger.limits());
             if (!charger.charge(cost)) {
+                charger.refused();
                 Stages.overBudget(errors, state);
                 return false;
             }

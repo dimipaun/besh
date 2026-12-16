@@ -6,6 +6,7 @@ public final class Meter {
     private long used;
     private long peak;
     private int refused;
+    private int finals;
     private boolean negative;
 
     public Meter(long limit) {
@@ -36,6 +37,9 @@ public final class Meter {
 
     public synchronized long used() { return used; }
     public synchronized long peak() { return peak; }
-    public synchronized int refused() { return refused; }
+    public synchronized int refusedCharges() { return refused; }
+    public synchronized void refused() { finals++; }
+    /** How many refusals the code under test declared final through Context.refused(). */
+    public synchronized int finalRefusals() { return finals; }
     public synchronized boolean negative() { return negative; }
 }

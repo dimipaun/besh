@@ -107,6 +107,21 @@ class CaptureRefusalTest {
     }
 
     @Test
+    void aCutCaptureWhoseLastCommandSucceedsIsStillFatal() throws Exception {
+        endedFatally(run("x=$(select a < @f; echo ok); echo st=$?; probe ...$x", BIG));
+    }
+
+    @Test
+    void aCutCaptureRescuedByAnOrFallbackIsStillFatal() throws Exception {
+        endedFatally(run("x=$(select a < @f || echo fb); echo st=$?; probe ...$x", BIG));
+    }
+
+    @Test
+    void aCutCaptureOfASortFollowedByASucceedingCommandIsStillFatal() throws Exception {
+        endedFatally(run("probe ...$(select a < @f | sort; echo ok)", BIG));
+    }
+
+    @Test
     void aCaptureCutBeforeASortDoesNotLeaveAnEmptyValue() throws Exception {
         endedFatally(run("x=$(select a < @f | sort); echo st=$?; probe $x", BIG));
     }
@@ -167,5 +182,43 @@ class CaptureRefusalTest {
         assertThat(PROBED).containsExactly("1");
         assertThat(k.errs).isEmpty();
         assertThat(budget.used()).isZero();
+    }
+
+    /**
+     * The capture of fail3 is never refused, so it is never blamed: the outer pipeline's refusals (the only ones
+     * here) belong to the outer run. The one other possible end is the each block's own binding refusal, positioned
+     * at the block (column 22), not at the capture (column 26).
+     */
+    @Test
+    void anInnocentCaptureInsideAnEachBlockIsNotMadeFatalByTheOuterPipelinesRefusals() throws Exception {
+        int blamedBlock = 0;
+        for (int i = 0; i < 200; i++) {
+            PROBED.clear();
+            k.lines.clear();
+            k.errs.clear();
+            var r = run("select a < @f | each { x=$(fail3); echo k } || echo fallback; echo after", BIG);
+            assertThat(k.errs).as("run " + i + ": never blamed on the capture").noneMatch(e -> e.startsWith("1:26"));
+            assertThat(k.errs).as("run " + i + ": no cancellation noise").noneMatch(e -> e.contains("cancelled"));
+            if (r.status() == 0) {
+                assertThat(k.lines).as("run " + i).endsWith("fallback", "after");
+                assertThat(k.errs).as("run " + i).containsExactly("command failed: size limit exceeded (memory budget)");
+            } else {
+                blamedBlock++;
+                assertThat(k.errs).as("run " + i).contains("1:22: variable exceeds the size limit");
+            }
+        }
+        assertThat(blamedBlock).as("the block's own refusal is the rare end").isLessThan(120);
+    }
+
+    @Test
+    void aRefusedCaptureAlwaysPrintsExactlyOnePositionedLine() throws Exception {
+        for (int i = 0; i < 200; i++) {
+            PROBED.clear();
+            k.lines.clear();
+            k.errs.clear();
+            var r = run("x=$(select a < @f)", BIG);
+            assertThat(r.status()).as("run " + i).isNotZero();
+            assertThat(k.errs).as("run " + i).containsExactly("1:3: variable exceeds the size limit");
+        }
     }
 }

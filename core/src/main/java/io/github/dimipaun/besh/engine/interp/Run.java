@@ -39,6 +39,8 @@ final class Run {
     int last;
     boolean stop;
     boolean fatal;
+    /** Final budget refusals of the stages of THIS run's pipelines: a condition or capture compares it, so no sibling run can blame it. */
+    final java.util.concurrent.atomic.AtomicLong refusals = new java.util.concurrent.atomic.AtomicLong();
 
     Run(Session s, Store store, Output out, int depth, int last) {
         this.s = s;
@@ -155,7 +157,7 @@ final class Run {
                 return 0;
             }
             case If i -> {
-                long refused = s.budget.refusals();
+                long refused = refusals.get();
                 int c = exec(i.condition(), true);
                 failIfRefused(c, refused, i.position());
                 if (stop) {
@@ -173,7 +175,7 @@ final class Run {
             case While w -> {
                 int st = 0;
                 while (!stop) {
-                    long refused = s.budget.refusals();
+                    long refused = refusals.get();
                     int c = exec(w.condition(), true);
                     failIfRefused(c, refused, w.position());
                     if (stop || c != 0) {
@@ -214,8 +216,8 @@ final class Run {
     /** Resolves, authorizes and binds each stage in order, then executes; a denied or unknown command runs nothing. */
     /** A condition the budget cut reads as neither true nor false: the run ends (its pipeline already said why). */
     private void failIfRefused(int status, long refusalsBefore, Position pos) {
-        if (status != 0 && s.budget.refusals() > refusalsBefore) {
-            throw new ScriptError(pos, null, true);
+        if (status != 0 && !fatal && refusals.get() > refusalsBefore) { // a fatal condition already said why
+            throw Expander.tooBig(pos); // the fixed line, positioned: a refused condition is never a silent end
         }
     }
 
@@ -347,7 +349,7 @@ final class Run {
         if (snap == null) {
             throw Expander.tooBig(pos);
         }
-        StageContext sc = new StageContext(s, snap, List.of(), depth);
+        StageContext sc = new StageContext(s, snap, List.of(), depth, refusals);
         return new Executor.Stage(make.apply(sc), sc);
     }
 
@@ -356,7 +358,7 @@ final class Run {
         if (snap == null) {
             throw Expander.tooBig(pos);
         }
-        return new Executor.Stage(c, new StageContext(s, snap, args, depth));
+        return new Executor.Stage(c, new StageContext(s, snap, args, depth, refusals));
     }
 
     private ShellCommand source(Object v, Position pos) {
@@ -428,6 +430,7 @@ final class Run {
                 }
                 return 0;
             } catch (SizeBudgetExceeded e) {
+                ctx.refused();
                 if (ctx.isCancelled() || Thread.currentThread().isInterrupted()) {
                     return 1; // another stage failed first and said so: stop quietly
                 }

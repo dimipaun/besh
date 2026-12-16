@@ -62,7 +62,9 @@ final class CaptureOutput implements Output {
 
     @Override
     public void err(String message) {
-        errTo.err(message);
+        if (!message.endsWith("size limit exceeded (memory budget)")) { // the capture then fails with its own positioned line
+            errTo.err(message);
+        }
     }
 
     /** One text record is its line; anything else is the list of records (D9). */

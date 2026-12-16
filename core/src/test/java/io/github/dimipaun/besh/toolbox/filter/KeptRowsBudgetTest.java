@@ -55,7 +55,7 @@ class KeptRowsBudgetTest {
         assertThatThrownBy(() -> run(k.make.get(), k.rows(200), 1000, Integer.MAX_VALUE, Integer.MAX_VALUE, m, k.args))
                 .isInstanceOf(SizeBudgetExceeded.class).hasMessage("size limit exceeded (memory budget)");
         assertThat(m.peak()).as("peak within the budget").isLessThanOrEqualTo(4_000);
-        assertThat(m.refused()).as("the charge was refused").isPositive();
+        assertThat(m.refusedCharges()).as("the charge was refused").isPositive();
     }
 
     @ParameterizedTest @EnumSource(Keeper.class)

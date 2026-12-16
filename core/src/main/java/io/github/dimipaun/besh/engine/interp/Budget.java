@@ -15,8 +15,6 @@ final class Budget {
     private final AtomicLong peak = new AtomicLong();
     /** Set (never thrown) when a release went below zero; tests assert it stays false. */
     volatile boolean corrupted;
-    /** Refusals that ended a consumer (a stage, a source, a pipe), counted so a capture cut by the budget can tell it was. */
-    private final AtomicLong refusals = new AtomicLong();
 
     Budget(long limit) {
         this.limit = limit;
@@ -46,15 +44,6 @@ final class Budget {
                 return true;
             }
         }
-    }
-
-    /** Records that a consumer gave up because {@link #tryCharge} said no (not the waits that a source retries). */
-    void refused() {
-        refusals.incrementAndGet();
-    }
-
-    long refusals() {
-        return refusals.get();
     }
 
     void release(long n) {

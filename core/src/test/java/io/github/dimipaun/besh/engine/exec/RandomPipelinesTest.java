@@ -65,7 +65,8 @@ class RandomPipelinesTest {
         for (int i = 0; i < ITERATIONS; i++) {
             long seed = BASE_SEED + i;
             Random rnd = new Random(seed);
-            long budget = (2 + rnd.nextInt(60)) * 120L;
+            long budget = 100L << rnd.nextInt(14); // 100 B .. ~800 KB, in powers of two, then jittered
+            budget = Math.min(1 << 20, budget + rnd.nextInt((int) budget));
             Meter m = new Meter(budget);
             Limits limits = DefaultLimits.builder().maxBufferedRows(1 + rnd.nextInt(60)).maxVariableBytes(budget)
                     .maxExecutionTime(Duration.ofMillis(30 + rnd.nextInt(250))).build();

@@ -67,6 +67,7 @@ final class Fakes {
                     case "user" -> "tester";
                     case "charge" -> meter.charge((Long) a[0]);
                     case "release" -> { meter.release((Long) a[0]); yield null; }
+                    case "refused" -> { meter.refused(); yield null; }
                     default -> throw new UnsupportedOperationException(m.getName());
                 });
     }

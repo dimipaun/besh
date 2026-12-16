@@ -91,6 +91,7 @@ final class BoundedPipe {
                 }
                 count.decrementAndGet();
                 if (pendingFromHere() == 0) {
+                    charger.refused(); // nothing will drain: the refusal is final
                     return OVER_BUDGET;
                 }
                 notFull.await(BUDGET_POLL_MS, TimeUnit.MILLISECONDS);
