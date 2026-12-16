@@ -14,16 +14,14 @@ import picocli.CommandLine.Option;
 /**
  * Text to records: whitespace fields f1.. by default, or CSV, JSON lines, a delimiter or a pattern (RE2 syntax).
  * A line that is too long for, or too complex for, the pattern is reported and skipped and the run ends with status 1
- * (grep stops with 2 instead). A line longer than {@code maxVariableBytes} is reported and skipped the same way. An explicit name that equals a generated {@code fN}, or any duplicate name, is an error
- * (status 2); a bad header line also stops with status 2.
+ * (grep stops with 2 instead). A line longer than {@code maxVariableBytes}, or a JSON line with too many tokens or
+ * too deep, is reported and skipped the same way. An explicit name that equals a generated {@code fN}, or any
+ * duplicate name, is an error (status 2); a bad header line also stops with status 2.
  */
 @Command(name = "t2r", description = "Turn text lines into records")
 @Accepts(InputKind.TEXT)
 @Emits(OutputKind.RECORDS)
 public class T2r implements ShellCommand {
-    private static final com.fasterxml.jackson.databind.ObjectReader JSON_LINE = R2t.JSON.readerFor(Object.class)
-            .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-
     @Option(names = "--csv", description = "Split each line as CSV (no quoted line breaks)") boolean csv;
     @Option(names = "--json", description = "Each line is a JSON object, or an array of objects") boolean json;
     @Option(names = {"-d", "--delimiter"}, description = "Split on this literal delimiter") String delimiter;
@@ -64,6 +62,13 @@ public class T2r implements ShellCommand {
             }
             groupNames = re.groupNames();
         }
+        var jsonLine = !json ? null : new com.fasterxml.jackson.databind.ObjectMapper(
+                com.fasterxml.jackson.core.JsonFactory.builder().streamReadConstraints(
+                        com.fasterxml.jackson.core.StreamReadConstraints.builder()
+                                .maxNestingDepth(Math.max(ctx.limits().maxVarNestingDepth(), ctx.limits().maxLiteralNestingDepth()))
+                                .maxTokenCount(Math.max(1, ctx.limits().maxVariableBytes() / io.github.dimipaun.besh.record.RecordSize.ELEMENT))
+                                .build()).build())
+                .readerFor(Object.class).with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         List<String> names = fields;
         boolean headerPending = header;
         int status = 0;
@@ -78,7 +83,7 @@ public class T2r implements ShellCommand {
             }
             List<String> values;
             if (json) {
-                int st = emitJson(line, out);
+                int st = emitJson(jsonLine, line, out);
                 if (st < 0) return 0;
                 status = Math.max(status, st);
                 continue;
@@ -145,9 +150,9 @@ public class T2r implements ShellCommand {
 
     /** Returns 0 on success, 1 for a bad line, -1 when downstream stopped. */
     @SuppressWarnings("unchecked")
-    private static int emitJson(String line, Output out) {
+    private static int emitJson(com.fasterxml.jackson.databind.ObjectReader reader, String line, Output out) {
         try {
-            Object v = JSON_LINE.readValue(line);
+            Object v = reader.readValue(line);
             for (Object e : v instanceof List<?> l ? l : List.of(v)) {
                 if (!(e instanceof Map)) throw new IllegalArgumentException("not an object");
                 if (!out.emit(new OrderedRecord((Map<String, Object>) e, false))) return -1;

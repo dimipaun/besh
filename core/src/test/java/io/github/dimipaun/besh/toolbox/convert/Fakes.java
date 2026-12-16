@@ -55,8 +55,14 @@ final class Fakes {
             List<Record> input, Instant deadline, java.util.function.BooleanSupplier cancelled, int maxRegexLen,
             long maxOut) {
         // like PicocliAdapter: '@file' arguments are data, never an argument file
+        return run(cmd, argv, rawArgs, staged, input, deadline, cancelled, maxRegexLen, maxOut, 1L << 20);
+    }
+
+    static Result run(ShellCommand cmd, List<String> argv, List<Object> rawArgs, Map<String, String> staged,
+            List<Record> input, Instant deadline, java.util.function.BooleanSupplier cancelled, int maxRegexLen,
+            long maxOut, long maxVar) {
         new CommandLine(cmd).setExpandAtFiles(false).parseArgs(argv.toArray(String[]::new));
-        return exec(cmd, rawArgs, staged, input, deadline, cancelled, maxRegexLen, maxOut, 1L << 22);
+        return exec(cmd, rawArgs, staged, input, deadline, cancelled, maxRegexLen, maxOut, maxVar);
     }
 
     /** Binds through the real registry and PicocliAdapter, as a script would. */
@@ -68,7 +74,8 @@ final class Fakes {
     }
 
     /** Runs with a small {@code maxVariableBytes}. */
-    static Result runBounded(ShellCommand cmd, List<String> argv, Map<String, String> staged, List<Record> input, long maxVar) {
+    static Result runBounded(ShellCommand cmd, List<String> argv, Map<String, String> staged, List<Record> input,
+            long maxVar) {
         new CommandLine(cmd).setExpandAtFiles(false).parseArgs(argv.toArray(String[]::new));
         return exec(cmd, List.of(), staged, input, Instant.now().plusSeconds(60), () -> false, 1000, 1_000_000L, maxVar);
     }
