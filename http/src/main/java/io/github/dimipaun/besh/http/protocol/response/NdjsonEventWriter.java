@@ -72,8 +72,9 @@ import java.util.function.LongSupplier;
  * The clock is injectable, so tests never sleep.
  *
  * <p><b>Minimum limit.</b> {@link Limits#maxOutputBytes()} must be at least {@link #MIN_OUTPUT_BYTES}: twice the
- * size of the longer notice (the 65-byte refused-end notice), because half the limit (up to 64 KiB) is the reserve that holds
- * the notice and the end line. Smaller limits are refused with {@link IllegalArgumentException}.
+ * size of the longer notice (the 65-byte refused-end notice), because half the limit (up to 64 KiB) is the reserve kept for the notice
+ * and the end line. A refused end always yields exactly one notice; for tiny limits a valid end may not fit, and the
+ * stream then ends with the limit notice and no end, which a client treats as cut off. Smaller limits are refused with {@link IllegalArgumentException}.
  */
 public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     /** Silence before a ping (F21). */
