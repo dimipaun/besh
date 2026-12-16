@@ -174,7 +174,7 @@ final class Literals {
                 }
                 String text = s.substring(i, e);
                 if (!NUMBER.matcher(text).matches() && !text.equals("true") && !text.equals("false") && !text.equals("null")) {
-                    throw ctx.error(abs + i, "unexpected '" + (text.isEmpty() ? String.valueOf(c) : text)
+                    throw ctx.error(abs + i, "unexpected '" + Ctx.clip(text.isEmpty() ? String.valueOf(c) : text)
                             + "' in literal; strings must be quoted");
                 }
                 p = new Literal(text, pos(st));

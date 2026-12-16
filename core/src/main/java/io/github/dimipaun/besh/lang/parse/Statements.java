@@ -141,6 +141,9 @@ final class Statements extends TokenCursor {
                 throw err(t, "bash arrays are not supported in v1; use a list literal");
             }
             if (ASSIGN.matcher(w).lookingAt()) {
+                if (!head) {
+                    throw err(t, "an assignment cannot be piped in v1");
+                }
                 return assignment();
             }
         }
@@ -173,28 +176,53 @@ final class Statements extends TokenCursor {
             parts.add(ctx.words.part(new Token(Type.WORD, rest, new Position(valueAbs - base, 0, 0)), base));
         }
         glue(parts);
+        if (parts.stream().anyMatch(x -> x instanceof Spread)) {
+            throw err(t, "a '...' spread cannot be part of an assignment value");
+        }
         return new Assignment(m.group(1), new Word(parts, ctx.at(valueAbs)), at(t));
     }
 
     /**
-     * The lexer only starts a literal at a word start, so in {@code x={"a": 1}} it sees the word {@code x={}. Lex the
-     * value again from its first character and skip the tokens that covered it.
+     * The lexer only starts a literal at a word start, so in {@code x={"a": 1}} it sees the word {@code x={}. Find
+     * the literal's end, lex just that text, and skip the tokens that covered it. Cost is the literal's own length.
      */
     private void literalValue(int valueAbs, List<WordPart> parts) {
-        Token lit = ctx.lex(ctx.source().substring(valueAbs), valueAbs).get(0);
-        if (lit.type() != Type.RECORD_LITERAL && lit.type() != Type.LIST_LITERAL) {
-            parts.add(ctx.words.part(new Token(Type.WORD, toks.get(p - 1).text().substring(valueAbs - abs(toks.get(p - 1))),
+        String src = ctx.source();
+        if (!startsLiteral(src, valueAbs)) {
+            Token w = toks.get(p - 1);
+            parts.add(ctx.words.part(new Token(Type.WORD, w.text().substring(valueAbs - abs(w)),
                     new Position(valueAbs - base, 0, 0)), base));
             return;
         }
-        int end = valueAbs + lit.text().length();
+        int end = Ctx.groupEnd(src, valueAbs);
+        if (end < 0) {
+            throw ctx.error(valueAbs, "unterminated literal");
+        }
+        Token lit = ctx.lex(src.substring(valueAbs, end), valueAbs).get(0);
+        if (lit.type() != Type.RECORD_LITERAL && lit.type() != Type.LIST_LITERAL) {
+            throw ctx.error(valueAbs, "cannot parse literal");
+        }
         parts.add(ctx.words.part(new Token(lit.type(), lit.text(), new Position(valueAbs - base, 0, 0)), base));
         while (peek().type() != Type.EOF && abs(peek()) + peek().text().length() <= end) {
             p++;
         }
-        if (abs(peek()) < end) {
-            throw err(peek(), "a literal in an assignment must be followed by a space or separator");
+        Token last = toks.get(p - 1);
+        if (abs(last) + last.text().length() > end || abs(peek()) < end
+                || (abs(peek()) == end && WORDY.contains(peek().type()))) {
+            throw ctx.error(end, "a literal in an assignment must be followed by a space or separator");
         }
+    }
+
+    /** The lexer's own literal-start rule: '[', or '{' then optional whitespace then a quote. */
+    private static boolean startsLiteral(String s, int at) {
+        if (s.charAt(at) == '[') {
+            return true;
+        }
+        int j = at + 1;
+        while (j < s.length() && " \t\r\n".indexOf(s.charAt(j)) >= 0) {
+            j++;
+        }
+        return j < s.length() && (s.charAt(j) == '"' || s.charAt(j) == '\'');
     }
 
     private Command command(Word nameWord, boolean head) {
@@ -280,6 +308,9 @@ final class Statements extends TokenCursor {
     /** Adds the tokens that touch {@code last} (no space between) as further parts of the same word. */
     private void glue(List<WordPart> parts) {
         while (WORDY.contains(peek().type()) && adjacent(toks.get(p - 1), peek())) {
+            if (peek().type() == Type.PATH) {
+                throw err(peek(), "'@' must start a word; a path cannot be glued to other text");
+            }
             parts.add(part(next()));
         }
     }
@@ -309,7 +340,10 @@ final class Statements extends TokenCursor {
             if (body.statements().isEmpty()) {
                 throw err(peek(), "expected a command, found '}'");
             }
-            next();
+            Token close = next();
+            if (WORDY.contains(peek().type()) && adjacent(close, peek())) {
+                throw err(peek(), "'}' must stand alone; put a space or separator after it");
+            }
             return new Word(List.of(new Block(body, at(open))), at(open));
         } finally {
             ctx.exit();

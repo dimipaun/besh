@@ -24,6 +24,10 @@ public final class ScriptParser implements Parser {
         Ctx ctx = new Ctx(limits, source);
         try {
             return new Statements(ctx, ctx.lex(source, 0), 0).script();
+        } catch (ParseException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new ParseException(new Position(0, 1, 1), "cannot parse literal");
         } catch (StackOverflowError e) {
             throw new ParseException(new Position(0, 1, 1), "script nests too deeply");
         }

@@ -40,7 +40,7 @@ final class Words {
             case COMMAND_SUBSTITUTION -> substitution(s, 0, abs);
             case PATH -> path(s, abs);
             case RECORD_LITERAL, LIST_LITERAL -> literals.parse(s, abs);
-            default -> throw ctx.error(abs, "unexpected '" + s + "'");
+            default -> throw ctx.error(abs, "unexpected '" + Ctx.clip(s) + "'");
         };
     }
 

@@ -53,7 +53,7 @@ abstract class TokenCursor {
         return switch (t.type()) {
             case EOF -> "end of script";
             case NEWLINE -> "end of line";
-            default -> "'" + t.text() + "'";
+            default -> "'" + Ctx.clip(t.text()) + "'";
         };
     }
 

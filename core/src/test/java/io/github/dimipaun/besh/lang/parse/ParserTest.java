@@ -38,7 +38,7 @@ class ParserTest {
         assertThat(sx("x=a\"b\"$c")).isEqualTo("S(A(x=a\"b\"$c))");
         assertThat(sx("x=$(date)")).isEqualTo("S(A(x=$(S(C(date)))))");
         assertThat(sx("u={\"n\": \"a\"}")).isEqualTo("S(A(u={\"n\": \"a\"}))");
-        assertThat(sx("ids=[1, 2, 3]; y=[{\"a\": $x}]$z")).isEqualTo("S(A(ids=[1, 2, 3]); A(y=[{\"a\": $x}]$z))");
+        assertThat(sx("ids=[1, 2, 3]; y=[{\"a\": $x}]")).isEqualTo("S(A(ids=[1, 2, 3]); A(y=[{\"a\": $x}]))");
         assertThat(sx("echo x=1")).isEqualTo("S(C(echo x=1))");
     }
 

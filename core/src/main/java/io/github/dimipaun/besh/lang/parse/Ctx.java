@@ -72,7 +72,15 @@ final class Ctx {
         } catch (ParseException e) {
             String m = e.getMessage();
             throw error(base + e.position().offset(), m.substring(0, m.lastIndexOf(" at ")));
+        } catch (RuntimeException e) {
+            // the parser promises ParseException only, whatever a lexer bug throws
+            throw error(base, "cannot parse literal");
         }
+    }
+
+    /** Token text echoed in a message: at most 40 chars, so a huge token cannot make a huge message. */
+    static String clip(String s) {
+        return s.length() <= 40 ? s : s.substring(0, 40) + "…";
     }
 
     /** Index after the group opened at {@code open} ({@code ( {}), or -1 when it never closes. Iterative. */
