@@ -173,6 +173,29 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         return ok;
     }
 
+    /**
+     * The end vars could not be built: delivers the held output, then one notice, and no {@code end}. Unlike
+     * {@link #close}, which drops held output, this is a run that finished; only its variables are lost.
+     */
+    @Override
+    public boolean endRefused() {
+        boolean ok;
+        List<Runnable> fire;
+        lock.lock();
+        try {
+            ok = false;
+            if (!ended && !failed) {
+                flushHeld();
+                refuseEnd();
+            }
+            fire = takeListeners();
+        } finally {
+            lock.unlock();
+        }
+        run(fire);
+        return ok;
+    }
+
     /** After a failed write nothing can be written; after truncation only end still can. */
     private boolean sendLocked(Event event) {
         return !ended && !failed && (!truncated || event instanceof Event.End) && dispatch(event);
@@ -492,16 +515,24 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         }
         int status = end.status() == 0 && (!flushed || truncated) ? 1 : end.status();
         String l = endLine(status, end.vars());
-        markEnded();
         if (l == null || total + size(l) > hardMax) {
-            // vars cannot be delivered: a notice and no end, so the client keeps its previous vars (it sees a cut-off stream)
-            String notice = line(new Event.Err("end variables exceed the output limit"));
-            if (!truncated && total + size(notice) <= hardMax) { // a truncation notice was already written
-                write(notice, true);
-            }
+            return refuseEnd();
+        }
+        markEnded();
+        return write(l, true);
+    }
+
+    /** Vars cannot be delivered: a notice and no end, so the client keeps its previous vars (it sees a cut-off stream). */
+    private boolean refuseEnd() {
+        markEnded();
+        if (failed) { // a torn line is on the wire
             return false;
         }
-        return write(l, true);
+        String notice = line(new Event.Err("end variables exceed the output limit"));
+        if (!truncated && total + size(notice) <= hardMax) { // a truncation notice was already written
+            write(notice, true);
+        }
+        return false;
     }
 
     /** The end line, or null if the vars are unserializable, too large to count, or too deep for this thread's stack. */

@@ -38,9 +38,10 @@ final class SinkAdapter implements ResultSink {
             Event end;
             try {
                 end = new Event.End(status, variables);
-            } catch (IllegalArgumentException tooDeep) {
+            } catch (IllegalArgumentException | StackOverflowError tooDeep) {
                 // the writer's outcome for oversize vars: one notice and no end, so the client keeps its variables
-                end = new Event.Err("end variables exceed the output limit");
+                live = live && sink.endRefused();
+                return;
             }
             send(end);
         }

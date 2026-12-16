@@ -40,33 +40,48 @@ public record ScriptRequest(String script, Map<String, Object> vars, Map<String,
      */
     @SuppressWarnings("unchecked")
     static Map<String, Object> copy(Map<String, Object> m) {
-        return (Map<String, Object>) deep(m, 0, new IdentityHashMap<>());
+        return (Map<String, Object>) deep(m, 0, new IdentityHashMap<>()).copy;
     }
 
-    private static Object deep(Object v, int depth, Map<Object, Object> done) {
+    /** A copied node and its height: the most container levels below it (0 for a container with none). */
+    private record Copied(Object copy, int height) {
+    }
+
+    private static Copied deep(Object v, int depth, Map<Object, Copied> done) {
         if (!(v instanceof Map<?, ?> || v instanceof List<?>)) {
-            return v;
+            return new Copied(v, -1);
         }
         if (depth > MAX_DEPTH) {
             throw new IllegalArgumentException("value nested deeper than " + MAX_DEPTH);
         }
-        Object seen = done.get(v);
-        if (seen != null) {
+        Copied seen = done.get(v);
+        if (seen != null) { // a shared node reused deeper must still fit under the cap
+            if (depth + seen.height > MAX_DEPTH) {
+                throw new IllegalArgumentException("value nested deeper than " + MAX_DEPTH);
+            }
             return seen;
         }
+        int[] height = {0};
         Object out;
         if (v instanceof Map<?, ?> m) {
             Map<Object, Object> c = new LinkedHashMap<>();
-            m.forEach((k, x) -> c.put(k, deep(x, depth + 1, done)));
+            m.forEach((k, x) -> c.put(k, child(x, depth, done, height)));
             out = Collections.unmodifiableMap(c);
         } else {
             List<Object> c = new ArrayList<>();
             for (Object x : (List<?>) v) {
-                c.add(deep(x, depth + 1, done));
+                c.add(child(x, depth, done, height));
             }
             out = Collections.unmodifiableList(c);
         }
-        done.put(v, out); // after the fill, so a cycle recurses into the depth cap instead of looping
-        return out;
+        Copied r = new Copied(out, height[0]);
+        done.put(v, r); // after the fill, so a cycle recurses into the depth cap instead of looping
+        return r;
+    }
+
+    private static Object child(Object x, int depth, Map<Object, Copied> done, int[] height) {
+        Copied c = deep(x, depth + 1, done);
+        height[0] = Math.max(height[0], c.height + 1);
+        return c.copy;
     }
 }

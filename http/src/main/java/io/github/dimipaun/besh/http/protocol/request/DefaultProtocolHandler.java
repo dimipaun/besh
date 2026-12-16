@@ -7,6 +7,7 @@ import io.github.dimipaun.besh.api.Completion;
 import io.github.dimipaun.besh.api.ShellService;
 import io.github.dimipaun.besh.api.ShellService.Item;
 import io.github.dimipaun.besh.api.ShellService.Prepared;
+import io.github.dimipaun.besh.http.protocol.response.NdjsonEventWriter;
 import io.github.dimipaun.besh.http.wire.Event;
 import io.github.dimipaun.besh.http.wire.EventSink;
 import io.github.dimipaun.besh.http.wire.Missing;
@@ -75,6 +76,10 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
      */
     public DefaultProtocolHandler(ShellService service, Authenticator authenticator, FileStager stager, Limits limits,
             EventSinkFactory sinks, RequestOptions options, java.util.function.Consumer<String> log) {
+        if (limits.maxOutputBytes() < NdjsonEventWriter.MIN_OUTPUT_BYTES) { // the writer would refuse it on every request
+            throw new IllegalArgumentException("maxOutputBytes must be at least " + NdjsonEventWriter.MIN_OUTPUT_BYTES
+                    + ", was " + limits.maxOutputBytes());
+        }
         this.log = log;
         this.service = service;
         this.authenticator = authenticator;
@@ -291,6 +296,10 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         } finally {
             if (refuse) {
                 closeQuietly(sink); // not out: closing it would start the 200
+                if (out.started()) { // the sink's close wrote: the 200 is out, so no second response
+                    out.close();
+                    return;
+                }
             } else {
                 finish(sink, out);
             }

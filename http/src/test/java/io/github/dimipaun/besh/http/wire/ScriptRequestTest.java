@@ -78,6 +78,30 @@ class ScriptRequestTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(20)
+    void aSharedNodeReusedDeeperThanTheCapIsRefused() { // d = [d, wrap^900(d)], 20 rounds: ~18000 levels
+        Object d = java.util.List.of();
+        for (int round = 0; round < 20; round++) {
+            Object w = d;
+            for (int i = 0; i < 900; i++) {
+                w = java.util.List.of(w);
+            }
+            d = java.util.List.of(d, w);
+        }
+        Object deep = d;
+        assertThatThrownBy(() -> new Event.End(0, Map.of("v", deep))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void sharingWithinTheCapStaysShared() {
+        Object leaf = nest(400);
+        Object a = java.util.List.of(leaf, java.util.List.of(java.util.List.of(leaf)));
+        var vars = new Event.End(0, Map.of("v", a)).vars();
+        var l = (java.util.List<?>) vars.get("v");
+        assertThat(((java.util.List<?>) ((java.util.List<?>) l.get(1)).get(0)).get(0)).isSameAs(l.get(0));
+    }
+
+    @Test
     void nestingAtTheCapIsCopied() {
         assertThat(new Event.End(0, Map.of("v", nest(ScriptRequest.MAX_DEPTH))).vars()).containsKey("v");
     }
