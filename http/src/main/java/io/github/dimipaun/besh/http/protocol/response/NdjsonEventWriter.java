@@ -38,7 +38,11 @@ import java.util.function.LongSupplier;
  * <p><b>Render: text (D20).</b> Out and err events are held until {@code end} (or another event type), then
  * each run of records is rendered by {@link TableRenderer} into text records, in order with the errs. Beyond
  * {@link Limits#maxBufferedRows()} rows the writer writes the held events as raw JSON lines after one
- * {@code err} notice, and stays raw.
+ * {@code err} notice, and stays raw. The same fallback applies when the padded table would not fit: before
+ * rendering, the writer bounds its size from the held records (rows x (sum of the widest escaped cell per column
+ * + gaps), times {@link #BYTES_PER_TABLE_CHAR} for the table and its split copy) and compares it with the
+ * remaining output budget; more than {@link #MAX_COLUMNS} distinct fields also falls back. The table is never
+ * built when the bound is exceeded.
  *
  * <p><b>Pings (F21).</b> {@link #tick} writes {@code {"type":"ping"}} when nothing was written for the ping
  * interval; {@link #schedule} calls it periodically. The clock is injectable, so tests never sleep.
@@ -47,6 +51,10 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     /** Silence before a ping (F21). */
     public static final Duration PING_AFTER = Duration.ofSeconds(5);
     private static final long MAX_RESERVE = 64 * 1024;
+    /** Most distinct fields a rendered table may have. */
+    static final int MAX_COLUMNS = 256;
+    /** Worst case bytes per padded char: UTF-16 table plus the split copy of its lines. */
+    static final long BYTES_PER_TABLE_CHAR = 4;
 
     private final Object lock = new Object();
     private final OutputStream out;
@@ -62,6 +70,10 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     private boolean render;
     private int heldRows;
     private long heldBytes;
+    private final java.util.Map<String, Long> colWidth = new java.util.HashMap<>(); // escaped width bound per field
+    private long widthSum;
+    private long tableRows;
+    private long textChars;
     private ScheduledFuture<?> ticks;
     private boolean ended;
     private boolean truncated;
@@ -115,7 +127,12 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
                 listeners.clear();
             }
         }
-        fire.forEach(Runnable::run);
+        for (Runnable r : fire) {
+            try {
+                r.run();
+            } catch (Throwable ignored) { // one failing listener must not stop the others
+            }
+        }
         return ok;
     }
 
@@ -139,8 +156,11 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     public ScheduledFuture<?> schedule(ScheduledExecutorService scheduler) {
         ScheduledFuture<?> f = scheduler.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
         synchronized (lock) {
+            if (ticks != null) {
+                ticks.cancel(false);
+            }
             ticks = f;
-            if (ended) {
+            if (ended || failed || truncated) {
                 f.cancel(false);
             }
         }
@@ -180,6 +200,10 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
 
     private void markEnded() {
         ended = true;
+        cancelTicks();
+    }
+
+    private void cancelTicks() {
         if (ticks != null) {
             ticks.cancel(false);
         }
@@ -196,7 +220,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
             held.add(e);
             heldBytes += size(line(e));
             // errs are held too, so rows and bytes both bound the buffer; the raw flush trips the limit
-            if (++heldRows > maxRows || total + heldBytes > budget) {
+            if (++heldRows > maxRows || total + heldBytes > budget || !fitsTable(e)) {
                 render = false;
                 return emit(line(new Event.Err("output exceeds the render buffer; falling back to JSON lines")), true)
                         && flushHeld();
@@ -206,11 +230,73 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         return flushHeld() && emit(line(e), true);
     }
 
+    /**
+     * Adds an out event to the render-size bound and says whether the padded table still fits the remaining
+     * budget. Over-estimates: widths count chars (not code points), a nested value counts as its compact JSON
+     * wrapped in a record, and the widest cell of each field is padded onto every row.
+     */
+    private boolean fitsTable(Event e) {
+        if (!(e instanceof Event.Out o)) {
+            return true;
+        }
+        if (o.record().isText()) {
+            textChars = satAdd(textChars, escapedLength(o.record().line()) + 1);
+        } else {
+            tableRows++;
+            for (var f : o.record().fields().entrySet()) {
+                long w = Math.max(escapedLength(f.getKey()), cellLength(f.getValue()));
+                Long old = colWidth.get(f.getKey());
+                if (old == null || w > old) {
+                    colWidth.put(f.getKey(), w);
+                    widthSum = satAdd(widthSum, w - (old == null ? 0 : old));
+                    if (colWidth.size() > MAX_COLUMNS) {
+                        return false;
+                    }
+                }
+            }
+        }
+        long perRow = satAdd(satAdd(widthSum, 2L * Math.max(0, colWidth.size() - 1)), 1);
+        long chars = satAdd(satMul(tableRows + 1, perRow), textChars);
+        return satMul(chars, BYTES_PER_TABLE_CHAR) <= budget - total;
+    }
+
+    private long cellLength(Object v) {
+        boolean plain = v == null || v instanceof String || v instanceof Number || v instanceof Boolean;
+        try {
+            return escapedLength(plain ? String.valueOf(v) : codec.write(Record.of("v", v)));
+        } catch (IllegalArgumentException | StackOverflowError bad) {
+            return 0; // the table render then reports it as unserializable
+        }
+    }
+
+    /** The length TableRenderer's escaping gives a string (\n, \r, \t take two chars, other controls six). */
+    private static long escapedLength(String s) {
+        long n = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            n += c == '\n' || c == '\r' || c == '\t' ? 2 : c < 0x20 || (c >= 0x7f && c <= 0x9f) ? 6 : 1;
+        }
+        return n;
+    }
+
+    private static long satAdd(long a, long b) {
+        long r = a + b;
+        return r < 0 ? Long.MAX_VALUE : r;
+    }
+
+    private static long satMul(long a, long b) {
+        return a != 0 && b > Long.MAX_VALUE / a ? Long.MAX_VALUE : a * b;
+    }
+
     private boolean flushHeld() {
         List<Event> events = new ArrayList<>(held);
         held.clear();
         heldRows = 0;
         heldBytes = 0;
+        colWidth.clear();
+        widthSum = 0;
+        tableRows = 0;
+        textChars = 0;
         if (!render) { // fell back: the held events go out raw
             for (Event e : events) {
                 if (!emit(line(e), true)) {
@@ -276,6 +362,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         }
         if (counted && total + size(l) > budget) {
             truncated = true;
+            cancelTicks();
             write(line(new Event.Err("output limit exceeded")), true);
             return false;
         }
@@ -289,6 +376,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
             out.flush();
         } catch (IOException | RuntimeException e) { // never echo the cause: it may carry client data
             failed = true;
+            cancelTicks();
             return false;
         }
         if (counted) {

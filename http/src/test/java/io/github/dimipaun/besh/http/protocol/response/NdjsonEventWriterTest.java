@@ -186,4 +186,21 @@ class NdjsonEventWriterTest {
         }
         assertThat(s.lines()).hasSize(threads * per);
     }
+
+    @Test
+    void aThrowingCancelListenerDoesNotStopTheOthers() {
+        var failing = new java.io.OutputStream() {
+            public void write(int b) throws java.io.IOException {
+                throw new java.io.IOException("x");
+            }
+        };
+        Support s = new Support(failing);
+        var ran = new java.util.concurrent.atomic.AtomicInteger();
+        s.writer.onCancel(() -> {
+            throw new IllegalStateException("boom");
+        });
+        s.writer.onCancel(ran::incrementAndGet);
+        s.writer.send(new Event.Err("x"));
+        assertThat(ran).hasValue(1);
+    }
 }

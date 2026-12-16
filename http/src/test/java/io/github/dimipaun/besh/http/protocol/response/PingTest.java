@@ -99,4 +99,34 @@ class PingTest {
             ses.shutdownNow();
         }
     }
+
+    @Test
+    void schedulingTwiceCancelsTheFirstTick() {
+        Support s = new Support();
+        var ses = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var first = s.writer.schedule(ses);
+            var second = s.writer.schedule(ses);
+            assertThat(first.isCancelled()).isTrue();
+            assertThat(second.isCancelled()).isFalse();
+            s.writer.send(new Event.Out(Record.of("a", 1)));
+            s.writer.send(new Event.End(0, Map.of()));
+            assertThat(second.isCancelled()).isTrue();
+        } finally {
+            ses.shutdownNow();
+        }
+    }
+
+    @Test
+    void truncationCancelsTheTick() {
+        Support s = new Support(io.github.dimipaun.besh.security.DefaultLimits.builder().maxOutputBytes(100).build(), false);
+        var ses = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var f = s.writer.schedule(ses);
+            s.writer.send(new Event.Out(Record.of("a", "x".repeat(200))));
+            assertThat(f.isCancelled()).isTrue();
+        } finally {
+            ses.shutdownNow();
+        }
+    }
 }
