@@ -118,10 +118,10 @@ A 200 body is newline-delimited JSON: one object per line, each with a `type`.
 | `candidate` | `text`, `description` | One completion candidate. |
 | `localFile` | none | Completion after `@`: the client completes a path on its own machine. |
 | `ping` | none | Sent after 5 s of silence so that a dropped client is detected (F21). Ignore it. |
-| `end` | `status`, `vars` | Sent exactly once, last, except when `vars` does not fit the output limit (see below): then it is omitted. `status` is the exit status; `vars` holds **all** script-level variables, which the client sends back as `Var` headers with its next command (F27). Values may be `null`. |
+| `end` | `status`, `vars` | Sent exactly once, last, except after an output-limit cut-off or when `vars` does not fit the output limit (see below): then it is omitted. `status` is the exit status; `vars` holds **all** script-level variables, which the client sends back as `Var` headers with its next command (F27). Values may be `null`. |
 
 - Ignore unknown `type` values (F21); the set can grow within v0.x.
-- **Oversize `vars`.** When the writer cannot fit `end.vars` within that limit, it writes an `err` notice and then closes the stream without an `end` event. A client treats this as a cut-off stream and keeps its previous variables (the rule below). So `end` is written exactly once, except in this case, where it is omitted.
+- **Oversize `vars`.** When the writer cannot fit `end.vars` within that limit, it writes an `err` notice and then closes the stream without an `end` event. A client treats this as a cut-off stream and keeps its previous variables (the rule below). So `end` is written exactly once, except in this case and after an output-limit cut-off (the writer sends no `end` once it has truncated output), where it is omitted.
 - A response that stops without `end` was cut off. Report it as such and do not trust partial results.
 - A non-zero `status` is a script failure, not a protocol failure.
 - **Variables.** On a 200 `end`, the client **replaces** its variables with `end.vars`, so a variable the script unset disappears. The exception is a completion request (below): its `end.vars` is `{}` and the client must not apply it. On a 4xx, or a stream cut off before `end`, the client keeps the variables it had.
