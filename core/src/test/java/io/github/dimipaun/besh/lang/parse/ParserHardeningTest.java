@@ -131,16 +131,19 @@ class ParserHardeningTest {
     @Test
     void sixtyFiveLevelsFailUnderUnlimitedLimitsAtTheParsersOwnCeiling() {
         ScriptParser unlimited = new ScriptParser(limits(Integer.MAX_VALUE, Integer.MAX_VALUE));
+        int parsed = 0;
         for (String k : KINDS) {
-            assertThatThrownBy(() -> unlimited.parse(nest(k, 65))).as(k).isInstanceOf(ParseException.class)
-                    .hasMessageContaining("nesting deeper than 64");
-            // 64 levels is within the nesting budget; a kind taller than the tree ceiling is refused for that instead
+            ParseException over = org.junit.jupiter.api.Assertions.assertThrows(ParseException.class, () -> unlimited.parse(nest(k, 65)));
+            assertThat(over.getMessage()).as(k).startsWith("nesting deeper than 64 at ");
+            // 64 levels is exactly within the nesting budget: it parses, or a kind taller than the tree ceiling is refused for that
             try {
                 unlimited.parse(nest(k, 64));
+                parsed++;
             } catch (ParseException e) {
-                assertThat(e.getMessage()).as(k).contains("script nests too deeply");
+                assertThat(e.getMessage()).as(k).startsWith("script nests too deeply");
             }
         }
+        assertThat(parsed).as("kinds that parse at exactly 64 levels").isGreaterThan(0);
     }
 
     @Test

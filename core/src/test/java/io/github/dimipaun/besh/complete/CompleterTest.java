@@ -191,4 +191,13 @@ class CompleterTest {
             assertThat(at("nosuch" + tail)).as(tail).isEqualTo(at("audit-log" + tail));
         }
     }
+
+    @Test
+    void candidateListsAreCappedAtTwoHundredInSortedOrder() {
+        Map<String, Object> many = new LinkedHashMap<>();
+        for (int i = 0; i < 250; i++) many.put(String.format("v%03d", i), i);
+        List<String> got = completer.complete("u", "echo $v", 7, many).candidates().stream().map(Candidate::text).toList();
+        assertThat(got).hasSize(DefaultCompleter.MAX_CANDIDATES).first().isEqualTo("$v000");
+        assertThat(got.get(199)).isEqualTo("$v199");
+    }
 }

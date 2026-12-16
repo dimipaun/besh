@@ -134,7 +134,7 @@ class ParserFollowupTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"echo 2 > x", "echo a2> x", "echo \"2\"> x", "echo $x2> x", "echo > 2", "echo 2"})
+    @ValueSource(strings = {"echo 2 > x", "echo a2> x", "echo \"2\"> x", "echo $x2> x", "echo > 2", "echo 2", "echo \u06622> x", "echo \u0662> x"})
     void spacedOrNonNumericFormsStillParse(String src) {
         parse(src);
     }
