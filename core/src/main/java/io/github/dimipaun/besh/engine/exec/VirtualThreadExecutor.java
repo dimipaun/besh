@@ -43,7 +43,7 @@ public final class VirtualThreadExecutor implements Executor {
         this(propagator, pipeCapacity, graceMs, Thread.ofVirtual().factory()::newThread); // the factory is thread-safe; one shared Builder is not
     }
 
-    /** Package-private so tests can make thread creation or start fail. */
+    /** Package-private so tests can make a thread start fail. */
     VirtualThreadExecutor(ContextPropagator propagator, int pipeCapacity, long graceMs,
             java.util.function.Function<Runnable, Thread> threadFactory) {
         this.threadFactory = threadFactory;
@@ -113,7 +113,10 @@ public final class VirtualThreadExecutor implements Executor {
                 threads[started].start();
             }
         } catch (Throwable t) { // e.g. OutOfMemoryError: fail the run, stop the stages already running
-            Stages.fail(t, guarded, state);
+            try {
+                Stages.fail(t, guarded, state);
+            } catch (Throwable ignored) { // a throwing host sink must not skip the abort and countdowns below; FAILED is already set
+            }
             abort(pipes, threads, -1); // only makes the interrupt immediate; the stages also stop when the failed run closes its pipes
             for (int i = started; i < n; i++) {
                 done.countDown(); // these never ran, so nothing else counts them
