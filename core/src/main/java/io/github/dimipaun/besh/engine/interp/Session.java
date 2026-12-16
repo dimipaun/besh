@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -27,6 +28,10 @@ final class Session {
     volatile boolean dead;
     private final Map<String, String> downloads = new LinkedHashMap<>();
     private final Map<String, FutureTask<String>> inputs = new HashMap<>();
+    /** Every {@code in-} name this request reserved, including copies that failed part-way. */
+    private final java.util.Set<String> copies = new java.util.LinkedHashSet<>();
+    /** Set under the lock by {@link #deleteCopies}: a copy that completes after it deletes itself, and none starts. */
+    private boolean ended;
 
     Session(Interpreter cfg, Interpreter.Request req) {
         this.cfg = cfg;
@@ -85,6 +90,9 @@ final class Session {
             task = inputs.get(path);
             mine = task == null;
             if (mine) {
+                if (ended) { // the request is over (an abandoned stage or a host thread got here late): create nothing
+                    throw new ScriptError(pos, "cancelled", true);
+                }
                 String handle = req.files().get(path);
                 if (handle == null) {
                     throw new ScriptError(pos, "no file supplied for @" + path, false);
@@ -93,9 +101,18 @@ final class Session {
                     throw new ScriptError(pos, "@" + path + " is an unreadable object", false);
                 }
                 String name = "in-" + id();
+                copies.add(name);
                 task = new FutureTask<>(() -> {
                     try (InputStream in = cfg.stager.openForReading(req.user(), handle); OutputStream o = staged.create(name)) {
                         in.transferTo(o);
+                    } finally {
+                        boolean late;
+                        synchronized (Session.this) {
+                            late = ended;
+                        }
+                        if (late) { // deleteCopies ran before this copy was stored, so it is ours to delete
+                            deleteQuietly(name);
+                        }
                     }
                     return name;
                 });
@@ -144,6 +161,42 @@ final class Session {
             throw new ScriptError(pos, "invalid staged object name", false);
         } catch (IOException | RuntimeException e) {
             throw new ScriptError(pos, "cannot create the staged object", false);
+        }
+    }
+
+    /**
+     * Ends the request's copies: deletes the {@code in-} names reserved so far and makes any copy still running
+     * delete itself when it finishes. Every name is tried even if one delete throws an Error (the first is rethrown
+     * after); a RuntimeException is logged and swallowed, so it cannot mask the request's result.
+     */
+    void deleteCopies() {
+        List<String> names;
+        synchronized (this) {
+            ended = true;
+            names = List.copyOf(copies);
+            copies.clear();
+        }
+        Error first = null;
+        for (String name : names) {
+            try {
+                deleteQuietly(name);
+            } catch (Error e) {
+                if (first == null) {
+                    first = e;
+                }
+            }
+        }
+        if (first != null) {
+            throw first;
+        }
+    }
+
+    private void deleteQuietly(String name) {
+        try {
+            cfg.stager.delete(req.user(), name);
+        } catch (RuntimeException e) {
+            System.getLogger("besh.staging").log(System.Logger.Level.WARNING,
+                    "cannot delete staged input copy " + name + ": " + e.getClass().getName());
         }
     }
 

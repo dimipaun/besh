@@ -165,6 +165,15 @@ public final class InMemoryFileStager implements FileStager {
     }
 
     @Override
+    public synchronized void delete(String user, String name) {
+        checkName(name);
+        Map<String, Obj> mine = named.get(user);
+        if (mine != null) {
+            mine.remove(name); // quota counts live objects, so removing releases it
+        }
+    }
+
+    @Override
     public synchronized List<String> names(String user) {
         evict();
         return named.getOrDefault(user, Map.of()).keySet().stream().sorted().toList();

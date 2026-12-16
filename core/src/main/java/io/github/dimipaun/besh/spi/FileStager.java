@@ -113,6 +113,23 @@ public interface FileStager {
     List<String> names(String user);
 
     /**
+     * Deletes one of the user's named staged objects and releases what the stager's quota counts for it. The
+     * interpreter calls it when a request ends, for every {@code in-<uuid>} copy of an upload that request made
+     * (never for an {@code out-} object, which a download still needs). Idempotent: an unknown or already deleted
+     * name is a no-op. Must be thread-safe: it can run while another thread of the request still copies or
+     * reads. It touches only this user's named object: never another user's namespace (the same name under another
+     * user stays) and never an upload object. A reader opened before the delete keeps its data; an
+     * {@link #open} after it fails with an {@link IOException}. The interpreter swallows and logs a
+     * RuntimeException this throws (the line carries the object name, which the server generated, and the
+     * exception class, never its message), so a failure never changes a request's result.
+     *
+     * @param user the requesting user
+     * @param name the staged object name, an allowlist name
+     * @throws IllegalArgumentException if the name is invalid
+     */
+    void delete(String user, String name);
+
+    /**
      * Stores an uploaded body for the credential-less staging endpoint (F47): the handle is the
      * capability, so user, direction ({@link Direction#UPLOAD}) and expiry all come from the signed
      * handle. Write-once: a second store on the same handle is refused (F44).

@@ -111,6 +111,7 @@ final class Kit {
         public OutputStream createForWriting(String u, String n) throws IOException { stagerCalls.add("create:" + n); return real.createForWriting(u, n); }
         public InputStream open(String u, String n) throws IOException { stagerCalls.add("open:" + n); return real.open(u, n); }
         public List<String> names(String u) { return real.names(u); }
+        public void delete(String u, String n) { real.delete(u, n); }
         public void storeUpload(String h, InputStream b) throws IOException { real.storeUpload(h, b); }
         public InputStream openDownload(String h) throws IOException { return real.openDownload(h); }
     };

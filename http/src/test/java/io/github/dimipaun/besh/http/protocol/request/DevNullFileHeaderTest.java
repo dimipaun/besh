@@ -52,6 +52,10 @@ class DevNullFileHeaderTest {
             return List.of();
         }
 
+        @Override public void delete(String user, String name) {
+            calls.add("delete");
+        }
+
         @Override public void storeUpload(String handle, InputStream body) {
             calls.add("storeUpload");
         }
