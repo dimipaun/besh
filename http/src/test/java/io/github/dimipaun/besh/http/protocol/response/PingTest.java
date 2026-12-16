@@ -46,13 +46,39 @@ class PingTest {
 
     @Test
     void pingDoesNotCountAgainstTheOutputLimit() {
-        Support s = new Support(io.github.dimipaun.besh.security.DefaultLimits.builder().maxOutputBytes(200).build(), false);
+        Support s = new Support(io.github.dimipaun.besh.security.DefaultLimits.builder().maxOutputBytes(400).build(), false);
         for (int i = 0; i < 50; i++) {
             s.advanceSeconds(5);
             s.writer.tick();
         }
         assertThat(s.lines()).hasSize(50);
         assertThat(s.writer.cancelled()).isFalse();
+        assertThat(s.writer.send(new Event.Out(Record.of("a", 1)))).isTrue();
+        assertThat(s.lines()).hasSize(51);
+    }
+
+    @Test
+    @Timeout(10)
+    void listenerOnFailedPingMayCallCancelledFromAnotherThread() {
+        var clock = new java.util.concurrent.atomic.AtomicLong(10_000_000_000L);
+        var w = new NdjsonEventWriter(new java.io.OutputStream() {
+            @Override public void write(int b) throws java.io.IOException {
+                throw new java.io.IOException("gone");
+            }
+        }, io.github.dimipaun.besh.security.DefaultLimits.builder().build(), false, clock::get,
+                java.time.Duration.ofSeconds(5));
+        w.onCancel(() -> {
+            var t = new Thread(w::cancelled);
+            t.start();
+            try {
+                t.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        clock.addAndGet(6_000_000_000L);
+        w.tick();
+        assertThat(w.cancelled()).isTrue();
     }
 
     @Test

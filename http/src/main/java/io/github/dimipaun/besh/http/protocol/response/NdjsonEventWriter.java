@@ -12,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -58,10 +57,12 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     private final LongSupplier nanos;
     private final long pingAfterNanos;
     private final TableRenderer table = new TableRenderer();
-    private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
+    private final List<Runnable> listeners = new ArrayList<>(); // guarded by lock; never run under it
     private final List<Event> held = new ArrayList<>();
     private boolean render;
     private int heldRows;
+    private long heldBytes;
+    private ScheduledFuture<?> ticks;
     private boolean ended;
     private boolean truncated;
     private boolean failed;
@@ -105,25 +106,27 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     @Override
     public boolean send(Event event) {
         boolean ok;
-        boolean cancelNow;
+        List<Runnable> fire = List.of();
         synchronized (lock) {
-            boolean was = cancelled();
             // after a failed write nothing can be written; after truncation only end still can
             ok = !ended && !failed && (!truncated || event instanceof Event.End) && dispatch(event);
-            cancelNow = cancelled() && !was;
+            if (cancelled() && !listeners.isEmpty()) {
+                fire = new ArrayList<>(listeners);
+                listeners.clear();
+            }
         }
-        if (cancelNow) {
-            listeners.forEach(Runnable::run);
-        }
+        fire.forEach(Runnable::run);
         return ok;
     }
 
     /** Writes a ping if nothing was written for the ping interval; a no-op once ended or cancelled. */
     public void tick() {
+        boolean due;
         synchronized (lock) {
-            if (!ended && !failed && !truncated && nanos.getAsLong() - lastWrite >= pingAfterNanos) {
-                send(new Event.Ping());
-            }
+            due = !ended && !failed && !truncated && nanos.getAsLong() - lastWrite >= pingAfterNanos;
+        }
+        if (due) { // outside the lock: a failed write runs cancel listeners
+            send(new Event.Ping());
         }
     }
 
@@ -134,7 +137,14 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
      * @return the task; cancel it when the response is over
      */
     public ScheduledFuture<?> schedule(ScheduledExecutorService scheduler) {
-        return scheduler.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
+        ScheduledFuture<?> f = scheduler.scheduleWithFixedDelay(this::tick, 1, 1, TimeUnit.SECONDS);
+        synchronized (lock) {
+            ticks = f;
+            if (ended) {
+                f.cancel(false);
+            }
+        }
+        return f;
     }
 
     /** Returns true once a write failed or the output limit was hit: the pipeline must stop. */
@@ -151,17 +161,27 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
      * @param listener the listener
      */
     public void onCancel(Runnable listener) {
-        listeners.add(listener);
-        if (cancelled()) {
-            listener.run();
+        synchronized (lock) {
+            if (!cancelled()) {
+                listeners.add(listener);
+                return;
+            }
         }
+        listener.run();
     }
 
     /** Stops accepting events without writing {@code end}; the response is then a cut-off one. */
     @Override
     public void close() {
         synchronized (lock) {
-            ended = true;
+            markEnded();
+        }
+    }
+
+    private void markEnded() {
+        ended = true;
+        if (ticks != null) {
+            ticks.cancel(false);
         }
     }
 
@@ -174,7 +194,9 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         }
         if (render && (e instanceof Event.Out || e instanceof Event.Err)) {
             held.add(e);
-            if (e instanceof Event.Out && ++heldRows > maxRows) {
+            heldBytes += size(line(e));
+            // errs are held too, so rows and bytes both bound the buffer; the raw flush trips the limit
+            if (++heldRows > maxRows || total + heldBytes > budget) {
                 render = false;
                 return emit(line(new Event.Err("output exceeds the render buffer; falling back to JSON lines")), true)
                         && flushHeld();
@@ -188,6 +210,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         List<Event> events = new ArrayList<>(held);
         held.clear();
         heldRows = 0;
+        heldBytes = 0;
         if (!render) { // fell back: the held events go out raw
             for (Event e : events) {
                 if (!emit(line(e), true)) {
@@ -211,7 +234,13 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         if (run.isEmpty()) {
             return true;
         }
-        String text = table.render(run);
+        String text;
+        try {
+            text = table.render(run);
+        } catch (IllegalArgumentException | StackOverflowError bad) {
+            run.clear();
+            return emit(line(new Event.Err("a record could not be serialized")), true);
+        }
         run.clear();
         if (text.isEmpty()) {
             return true;
@@ -236,8 +265,8 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         if (l == null || total + size(l) > hardMax) {
             l = line(new Event.End(status == 0 ? 1 : status, java.util.Map.of()));
         }
-        ended = true;
-        return write(l);
+        markEnded();
+        return write(l, true);
     }
 
     /** Writes one line, counted against the budget unless {@code counted} is false. */
@@ -247,13 +276,13 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         }
         if (counted && total + size(l) > budget) {
             truncated = true;
-            write(line(new Event.Err("output limit exceeded")));
+            write(line(new Event.Err("output limit exceeded")), true);
             return false;
         }
-        return write(l);
+        return write(l, counted);
     }
 
-    private boolean write(String l) {
+    private boolean write(String l, boolean counted) {
         byte[] b = (l + "\n").getBytes(StandardCharsets.UTF_8);
         try {
             out.write(b);
@@ -262,7 +291,9 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
             failed = true;
             return false;
         }
-        total += b.length;
+        if (counted) {
+            total += b.length;
+        }
         lastWrite = nanos.getAsLong();
         return true;
     }

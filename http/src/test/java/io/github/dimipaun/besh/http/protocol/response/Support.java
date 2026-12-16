@@ -20,6 +20,11 @@ final class Support {
         writer = new NdjsonEventWriter(bytes, limits, render, clock::get, Duration.ofSeconds(5));
     }
 
+    /** A writer over a custom stream; {@code bytes} stays empty for the test to fill. */
+    Support(java.io.OutputStream custom) {
+        writer = new NdjsonEventWriter(custom, DefaultLimits.builder().build(), false, clock::get, Duration.ofSeconds(5));
+    }
+
     Support() {
         this(DefaultLimits.builder().build(), false);
     }

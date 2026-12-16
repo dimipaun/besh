@@ -64,4 +64,44 @@ class RenderTextTest {
         s.writer.send(new Event.End(0, Map.of()));
         assertThat(s.json()).extracting(n -> n.get("type").asText()).containsExactly("out", "out", "end");
     }
+
+    @Test
+    void manyHeldErrsAreBoundedByTheOutputLimit() {
+        Support s = new Support(DefaultLimits.builder().maxOutputBytes(1000).build(), true);
+        boolean stopped = false;
+        for (int i = 0; i < 100_000 && !stopped; i++) {
+            stopped = !s.writer.send(new Event.Err("e".repeat(100)));
+        }
+        assertThat(stopped).as("held errs must not grow without bound").isTrue();
+        assertThat(s.writer.cancelled()).isTrue();
+        assertThat(s.bytes.size()).isLessThanOrEqualTo(1000);
+    }
+
+    @Test
+    void fewHugeHeldRowsAreBoundedByTheOutputLimit() {
+        Support s = new Support(DefaultLimits.builder().maxOutputBytes(1000).build(), true);
+        boolean stopped = false;
+        for (int i = 0; i < 10 && !stopped; i++) {
+            stopped = !s.writer.send(new Event.Out(Record.of("pad", "x".repeat(400))));
+        }
+        assertThat(stopped).isTrue();
+        assertThat(s.writer.cancelled()).isTrue();
+        assertThat(s.bytes.size()).isLessThanOrEqualTo(1000);
+    }
+
+    @Test
+    void unserializableRecordInTextModeStillEndsOnce() {
+        Support s = new Support(DefaultLimits.builder().build(), true);
+        Object deep = "leaf";
+        for (int i = 0; i < 3000; i++) {
+            deep = java.util.List.of(deep);
+        }
+        s.writer.send(new Event.Out(Record.of("k", deep)));
+        assertThat(s.writer.send(new Event.End(0, Map.of()))).isTrue();
+        var all = s.json();
+        assertThat(all).extracting(n -> n.get("type").asText()).containsExactly("err", "end");
+        assertThat(all.get(0).get("message").asText()).isEqualTo("a record could not be serialized");
+        assertThat(s.writer.send(new Event.End(0, Map.of()))).isFalse();
+        assertThat(s.lines()).hasSize(2);
+    }
 }

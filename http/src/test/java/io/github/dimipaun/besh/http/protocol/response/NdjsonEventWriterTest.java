@@ -103,9 +103,63 @@ class NdjsonEventWriterTest {
     }
 
     @Test
+    void listenersRunExactlyOnce() {
+        AtomicInteger a = new AtomicInteger();
+        AtomicInteger b = new AtomicInteger();
+        var w = new NdjsonEventWriter(new OutputStream() {
+            @Override public void write(int x) throws IOException {
+                throw new IOException("gone");
+            }
+        }, DefaultLimits.builder().build(), false);
+        w.onCancel(a::incrementAndGet);
+        w.send(new Event.Err("x"));
+        w.send(new Event.Err("y"));
+        w.onCancel(b::incrementAndGet);
+        w.onCancel(b::incrementAndGet);
+        assertThat(a).hasValue(1);
+        assertThat(b).hasValue(2);
+    }
+
+    @Test
+    @Timeout(20)
+    void concurrentRegistrationRunsEachListenerOnce() throws Exception {
+        for (int round = 0; round < 200; round++) {
+            var w = new NdjsonEventWriter(new OutputStream() {
+                @Override public void write(int x) throws IOException {
+                    throw new IOException("gone");
+                }
+            }, DefaultLimits.builder().build(), false);
+            AtomicInteger runs = new AtomicInteger();
+            CountDownLatch go = new CountDownLatch(1);
+            var t = new Thread(() -> {
+                try {
+                    go.await();
+                } catch (InterruptedException e) {
+                    return;
+                }
+                w.onCancel(runs::incrementAndGet);
+            });
+            t.start();
+            go.countDown();
+            w.send(new Event.Err("x"));
+            t.join();
+            assertThat(runs).hasValue(1);
+        }
+    }
+
+    @Test
     @Timeout(20)
     void concurrentSendsNeverInterleaveLines() throws Exception {
-        Support s = new Support();
+        var sink = new java.io.ByteArrayOutputStream();
+        var slow = new OutputStream() { // unsynchronized, byte by byte: only the writer's lock keeps lines whole
+            @Override public void write(int b) {
+                sink.write(b);
+                if ((b & 15) == 0) {
+                    Thread.yield();
+                }
+            }
+        };
+        Support s = new Support(slow);
         int threads = 8;
         int per = 500;
         var pool = Executors.newFixedThreadPool(threads);
@@ -123,6 +177,7 @@ class NdjsonEventWriterTest {
         go.countDown();
         pool.shutdown();
         assertThat(pool.awaitTermination(15, TimeUnit.SECONDS)).isTrue();
+        s.bytes.writeBytes(sink.toByteArray());
         List<Integer> next = new ArrayList<>(java.util.Collections.nCopies(threads, 0));
         for (var n : s.json()) { // each thread's own events stay in order
             int id = n.get("record").get("t").asInt();
