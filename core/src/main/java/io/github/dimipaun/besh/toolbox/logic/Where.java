@@ -20,16 +20,11 @@ public class Where implements ShellCommand {
     @Option(names = {"-q", "--quiet"}, description = "Print nothing; report through the status only")
     boolean quiet;
 
-    @Parameters(arity = "1", paramLabel = "EXPR", description = "A filter expression, such as 'role == $owner.role'")
+    @Parameters(arity = "1", paramLabel = "EXPR", description = "A filter expression, such as 'role == $owner.role'; regex operators use the RE2 dialect (no backreferences, lookaround or possessive quantifiers)")
     String expr;
 
     @Override
     public int run(Input in, Output out, Context ctx) {
-        try {
-            return Grep.filter(in, out, ctx, expr, quiet);
-        } catch (IllegalStateException | IllegalArgumentException e) {
-            out.err("where: " + e.getMessage());
-            return 2;
-        }
+        return Grep.guarded("where", out, () -> Grep.filter(in, out, ctx, expr, quiet));
     }
 }

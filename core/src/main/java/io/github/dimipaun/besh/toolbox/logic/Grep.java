@@ -11,14 +11,24 @@ import io.github.dimipaun.besh.api.Output;
 import io.github.dimipaun.besh.api.OutputKind;
 import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.api.ShellCommand;
+import io.github.dimipaun.besh.util.RegexBudgetExceeded;
+import io.github.dimipaun.besh.util.RegexGuard;
+import io.github.dimipaun.besh.util.RegexSyntaxException;
+import io.github.dimipaun.besh.util.SafeRegex;
 import java.time.Instant;
 import java.util.function.Predicate;
-import java.util.regex.Pattern;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
-/** {@code grep PATTERN} matches each record's compact JSON; {@code grep --where EXPR} evaluates a field expression. */
+/**
+ * {@code grep PATTERN} matches each record's compact JSON; {@code grep --where EXPR} evaluates a field expression.
+ *
+ * <p>Status: 0 if anything matched, 1 if nothing did, 2 for a bad pattern, a record longer than the regex input limit
+ * (fail closed: the run stops, no line is silently skipped) or a pattern too complex for the engine, and 124 when the
+ * execution deadline passed or the run was cancelled. T8 defines 124 for the time limit only, so cancel shares it, as
+ * in the filter commands; the error message tells them apart.
+ */
 @Command(name = "grep", description = "Pass records that match a pattern or a --where expression; status 1 if none did")
 @Accepts(InputKind.ANY)
 @Emits(OutputKind.ANY)
@@ -29,7 +39,7 @@ public class Grep implements ShellCommand {
     @Option(names = "--where", description = "A filter expression over fields, such as 'role == $owner.role'")
     String where;
 
-    @Parameters(arity = "0..1", paramLabel = "PATTERN", description = "A regular expression matched against the record text")
+    @Parameters(arity = "0..1", paramLabel = "PATTERN", description = "A regular expression (RE2 syntax: no backreferences, lookaround or possessive quantifiers; repeat counts up to 1000; named groups as (?P<name>...)) matched against the record text")
     String pattern;
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -40,10 +50,31 @@ public class Grep implements ShellCommand {
             out.err("grep: give either a PATTERN or --where EXPR");
             return 2;
         }
+        return guarded("grep", out, () -> where != null ? filter(in, out, ctx, where, quiet) : search(in, out, ctx));
+    }
+
+    /** Status for a deadline or a cancel; one value, as in the filter commands (T8 defines no separate cancel status). */
+    static final int STOPPED = 124;
+
+    /** Runs a command body and maps its failures to a status and a fixed-text error that never echoes the pattern. */
+    static int guarded(String name, Output out, java.util.function.IntSupplier body) {
         try {
-            return where != null ? filter(in, out, ctx, where, quiet) : search(in, out, ctx);
+            return body.getAsInt();
+        } catch (RegexSyntaxException e) {
+            out.err(name + ": invalid regular expression (RE2 syntax: no backreferences, lookaround or possessive quantifiers; at most 4096 characters)");
+            return 2;
+        } catch (RegexBudgetExceeded e) {
+            switch (e.reason()) {
+                case DEADLINE, CANCELLED -> {
+                    out.err(name + ": " + e.getMessage());
+                    return STOPPED;
+                }
+                case TOO_LONG -> out.err(name + ": record too long to match");
+                default -> out.err(name + ": regular expression too complex for this input");
+            }
+            return 2;
         } catch (IllegalStateException | IllegalArgumentException e) {
-            out.err("grep: " + e.getMessage());
+            out.err(name + ": " + e.getMessage());
             return 2;
         }
     }
@@ -55,29 +86,28 @@ public class Grep implements ShellCommand {
     }
 
     private int search(Input in, Output out, Context ctx) {
-        Pattern p = Pattern.compile(pattern);
+        SafeRegex p = SafeRegex.compile(pattern, 0); // once per run, before any record is read
         int max = ctx.limits().maxRegexInputLength();
-        return scan(in, out, ctx, quiet, r -> {
-            String line = text(r);
-            if (line.length() > max) {
-                throw new IllegalStateException("record too long to match (" + line.length() + " > " + max + " characters)");
-            }
-            return p.matcher(new DeadlineCharSequence(line, ctx)).find();
-        });
+        return scan(in, out, ctx, quiet, r -> RegexGuard.find(p, text(r), ctx.deadline(), ctx::isCancelled, max));
     }
 
     private static int scan(Input in, Output out, Context ctx, boolean quiet, Predicate<Record> match) {
         boolean any = false;
         for (Record r = in.read(); r != null && !ctx.isCancelled(); r = in.read()) {
             if (Instant.now().isAfter(ctx.deadline())) {
-                throw new IllegalStateException("deadline passed");
+                out.err("deadline exceeded");
+                return STOPPED;
             }
             if (match.test(r)) {
                 any = true;
-                if (!quiet && !out.emit(r)) {
-                    break;
+                if (quiet || !out.emit(r)) {
+                    break; // -q needs only the first match; do not drain upstream
                 }
             }
+        }
+        if (!any && ctx.isCancelled()) {
+            out.err("cancelled");
+            return STOPPED;
         }
         return any ? 0 : 1;
     }

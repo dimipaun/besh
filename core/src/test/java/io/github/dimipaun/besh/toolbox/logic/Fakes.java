@@ -16,6 +16,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import picocli.CommandLine;
 
@@ -70,6 +71,28 @@ final class Fakes {
         };
     }
 
+    /** An endless-looking stream of {@code total} records that counts how many were read. */
+    static final class Counting implements Input {
+        final java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        private final int total;
+        private final java.util.function.IntFunction<Record> make;
+
+        Counting(int total, java.util.function.IntFunction<Record> make) {
+            this.total = total;
+            this.make = make;
+        }
+
+        @Override public Record read() {
+            int n = reads.getAndIncrement();
+            return n < total ? make.apply(n) : null;
+        }
+
+        @Override public String readLine() {
+            Record r = read();
+            return r == null ? null : r.line();
+        }
+    }
+
     static final ExpressionEngine ENGINE = (expr, vars) -> {
         String[] p = expr.trim().split("\\s+");
         if (p.length != 3) {
@@ -94,10 +117,15 @@ final class Fakes {
 
     static Context ctx(Map<String, Object> vars, Instant deadline, int regexInput, List<Object> rawArgs,
             BiFunction<Map<String, Object>, Output, Integer> block) {
+        return ctx(vars, deadline, regexInput, rawArgs, block, () -> false);
+    }
+
+    static Context ctx(Map<String, Object> vars, Instant deadline, int regexInput, List<Object> rawArgs,
+            BiFunction<Map<String, Object>, Output, Integer> block, BooleanSupplier cancelled) {
         return new Context() {
             @Override public String user() { return "u"; }
             @Override public Map<String, Object> variables() { return vars; }
-            @Override public boolean isCancelled() { return false; }
+            @Override public boolean isCancelled() { return cancelled.getAsBoolean(); }
             @Override public ExpressionEngine expressions() { return ENGINE; }
             @Override public StagedObjects staged() { return null; }
             @Override public List<Object> rawArgs() { return rawArgs; }

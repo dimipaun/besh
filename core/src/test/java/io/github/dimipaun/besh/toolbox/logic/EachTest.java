@@ -66,4 +66,14 @@ class EachTest {
         assertThat(parse(new Each(), "{block}").run(input(Record.of("a", 1)), out, ctx(Map.of()))).isEqualTo(2);
         assertThat(out.errors).hasSize(1);
     }
+
+    @Test
+    void cancelStopsReadingTheRestOfALongStream() {
+        var in = new Counting(1_000_000, i -> Record.of("n", i));
+        int[] seen = {0};
+        var c = ctx(Map.of(), Instant.now().plusSeconds(60), 100, List.of(block), (b, o) -> 0, () -> ++seen[0] > 5);
+        int status = parse(new Each(), "{block}").run(in, new Out(), c);
+        assertThat(status).isEqualTo(124);
+        assertThat(in.reads.get()).isLessThan(20);
+    }
 }

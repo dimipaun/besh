@@ -18,17 +18,13 @@ import picocli.CommandLine.Parameters;
 @Accepts(InputKind.NONE)
 @Emits(OutputKind.NONE)
 public class TestCommand implements ShellCommand {
-    @Parameters(arity = "1..*", paramLabel = "EXPR", description = "An expression such as '$n > 3'")
+    @Parameters(arity = "1..*", paramLabel = "EXPR", description = "An expression such as '$n > 3'; regex operators use the RE2 dialect (no backreferences, lookaround or possessive quantifiers)")
     List<String> expr;
 
     @Override
     public int run(Input in, Output out, Context ctx) {
-        try {
-            // An empty record: only $variables can carry values here.
-            return ctx.expressions().compile(String.join(" ", expr), ctx.variables()).test(Record.of()) ? 0 : 1;
-        } catch (IllegalStateException | IllegalArgumentException e) {
-            out.err("test: " + e.getMessage());
-            return 2;
-        }
+        // An empty record: only $variables can carry values here.
+        return Grep.guarded("test", out,
+                () -> ctx.expressions().compile(String.join(" ", expr), ctx.variables()).test(Record.of()) ? 0 : 1);
     }
 }

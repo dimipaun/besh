@@ -56,6 +56,6 @@ public class Each implements ShellCommand {
         for (Record r = in.read(); r != null && !done[0] && !ctx.isCancelled(); r = in.read()) {
             status = ctx.runBlock(block, Map.of(var, r.isText() ? r.line() : r.fields()), guarded);
         }
-        return status;
+        return ctx.isCancelled() ? Grep.STOPPED : status; // 124 as for the time limit: T8 has no separate cancel status
     }
 }
