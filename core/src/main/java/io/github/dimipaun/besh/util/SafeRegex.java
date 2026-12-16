@@ -45,6 +45,9 @@ public final class SafeRegex {
     /** Longest accepted pattern, in chars. */
     public static final int MAX_PATTERN_LENGTH = 4096;
 
+    /** Deepest accepted group nesting; checked before RE2/J parses, so it does not depend on the JDK or stack size. */
+    public static final int MAX_NESTING_DEPTH = 256;
+
     private static final int KNOWN_FLAGS = CASE_INSENSITIVE | MULTILINE | DOTALL;
 
     final Pattern pattern;
@@ -80,6 +83,7 @@ public final class SafeRegex {
         Objects.requireNonNull(pattern, "pattern");
         if ((flags & ~KNOWN_FLAGS) != 0) throw new IllegalArgumentException("unsupported regex flags");
         if (pattern.length() > MAX_PATTERN_LENGTH) throw new RegexSyntaxException("pattern too long", -1);
+        if (nestingDepth(pattern) > MAX_NESTING_DEPTH) throw new RegexSyntaxException("pattern too deeply nested", -1);
         int f = 0;
         if ((flags & CASE_INSENSITIVE) != 0) f |= Pattern.CASE_INSENSITIVE;
         if ((flags & MULTILINE) != 0) f |= Pattern.MULTILINE;
@@ -92,5 +96,34 @@ public final class SafeRegex {
             // getDescription() is RE2's fixed error code; getMessage()/getPattern() would echo the pattern.
             throw new RegexSyntaxException("invalid regex: " + e.getDescription(), e.getIndex());
         }
+    }
+
+    /** Deepest '(' nesting, skipping escapes, character classes and \Q..\E; may over-count, never under-counts. */
+    private static int nestingDepth(String p) {
+        int depth = 0, max = 0;
+        boolean inClass = false;
+        for (int i = 0; i < p.length(); i++) {
+            char c = p.charAt(i);
+            if (c == '\\') {
+                if (!inClass && p.startsWith("\\Q", i)) {
+                    int end = p.indexOf("\\E", i + 2);
+                    if (end < 0) break;
+                    i = end + 1;
+                } else {
+                    i++;
+                }
+            } else if (inClass) {
+                if (c == ']') inClass = false;
+            } else if (c == '[') {
+                inClass = true;
+                if (p.startsWith("^]", i + 1)) i += 2;
+                else if (p.startsWith("]", i + 1)) i++;
+            } else if (c == '(') {
+                max = Math.max(max, ++depth);
+            } else if (c == ')' && depth > 0) {
+                depth--;
+            }
+        }
+        return max;
     }
 }

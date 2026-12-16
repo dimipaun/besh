@@ -163,12 +163,32 @@ class RegexGuardTest {
     }
 
     @Test
-    void deeplyNestedPatternRefusedOnSmallStack() throws Exception {
-        // shortcut: "(?:a*"x512 compiles without overflowing even at 64 KB, so only the paren bomb is pinned
+    void deeplyNestedPatternRefusedByDepthOnAnyStack() {
+        // deterministic: refused by the depth limit before re2j runs, whatever the JDK or stack size
         var pattern = "(".repeat(2048) + ")".repeat(2048);
-        assertThat(onSmallStack(() -> SafeRegex.compile(pattern, 0)))
+        assertThatThrownBy(() -> SafeRegex.compile(pattern, 0))
                 .isInstanceOfSatisfying(RegexSyntaxException.class,
-                        e -> assertThat(e.getMessage()).contains("too deeply nested").doesNotContain("(("));
+                        e -> assertThat(e.getMessage()).isEqualTo("pattern too deeply nested"));
+    }
+
+    @Test
+    void nestingLimitIsExactAndIgnoresEscapesClassesAndSiblings() {
+        int max = SafeRegex.MAX_NESTING_DEPTH;
+        SafeRegex.compile("(".repeat(max) + ")".repeat(max), 0);
+        assertThatThrownBy(() -> SafeRegex.compile("(".repeat(max + 1) + ")".repeat(max + 1), 0))
+                .isInstanceOf(RegexSyntaxException.class).hasMessage("pattern too deeply nested");
+        // escaped parens, parens in classes, \\Q..\\E and sibling groups do not nest
+        SafeRegex.compile("\\(".repeat(300), 0);
+        SafeRegex.compile("[(]".repeat(300), 0);
+        SafeRegex.compile("\\Q" + "(".repeat(300) + "\\E", 0);
+        SafeRegex.compile("()".repeat(300), 0);
+    }
+
+    @Test
+    void deeplyNestedPatternOnSmallStackIsCleanlyRefused() throws Exception {
+        assertThat(onSmallStack(() -> SafeRegex.compile("(".repeat(2048) + ")".repeat(2048), 0)))
+                .isInstanceOfSatisfying(RegexSyntaxException.class,
+                        e -> assertThat(e.getMessage()).isEqualTo("pattern too deeply nested"));
     }
 
     @Test
