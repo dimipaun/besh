@@ -104,6 +104,7 @@ public final class Interpreter {
         try {
             res = run(script, request, out, s, store);
         } finally {
+            s.deleteCopies(); // the request's in-<uuid> copies go, whatever happened; out- files stay for the download
             store.close(); // the session's budget ends at zero, whatever happened
         }
         if (s.budget.corrupted) { // a double release was clamped: report it here, never from a finally

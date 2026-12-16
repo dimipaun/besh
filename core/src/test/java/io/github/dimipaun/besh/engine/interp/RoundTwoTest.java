@@ -286,6 +286,7 @@ class RoundTwoTest {
             public java.io.OutputStream createForWriting(String u, String n) throws java.io.IOException { throw new java.io.IOException("full"); }
             public java.io.InputStream open(String u, String n) throws java.io.IOException { return k.stager.open(u, n); }
             public List<String> names(String u) { return k.stager.names(u); }
+            public void delete(String u, String n) { k.stager.delete(u, n); }
             public void storeUpload(String h, java.io.InputStream b) throws java.io.IOException { k.stager.storeUpload(h, b); }
             public java.io.InputStream openDownload(String h) throws java.io.IOException { return k.stager.openDownload(h); }
         };

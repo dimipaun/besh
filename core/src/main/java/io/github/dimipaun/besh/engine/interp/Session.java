@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -27,6 +28,8 @@ final class Session {
     volatile boolean dead;
     private final Map<String, String> downloads = new LinkedHashMap<>();
     private final Map<String, FutureTask<String>> inputs = new HashMap<>();
+    /** Every {@code in-} name this request reserved, including copies that failed part-way. */
+    private final java.util.Set<String> copies = new java.util.LinkedHashSet<>();
 
     Session(Interpreter cfg, Interpreter.Request req) {
         this.cfg = cfg;
@@ -93,6 +96,7 @@ final class Session {
                     throw new ScriptError(pos, "@" + path + " is an unreadable object", false);
                 }
                 String name = "in-" + id();
+                copies.add(name);
                 task = new FutureTask<>(() -> {
                     try (InputStream in = cfg.stager.openForReading(req.user(), handle); OutputStream o = staged.create(name)) {
                         in.transferTo(o);
@@ -144,6 +148,23 @@ final class Session {
             throw new ScriptError(pos, "invalid staged object name", false);
         } catch (IOException | RuntimeException e) {
             throw new ScriptError(pos, "cannot create the staged object", false);
+        }
+    }
+
+    /** Deletes this request's input copies; never throws, so it cannot mask the request's result. */
+    void deleteCopies() {
+        List<String> names;
+        synchronized (this) {
+            names = List.copyOf(copies);
+            copies.clear();
+        }
+        for (String name : names) {
+            try {
+                cfg.stager.delete(req.user(), name);
+            } catch (RuntimeException e) {
+                System.getLogger("besh.staging").log(System.Logger.Level.WARNING,
+                        "cannot delete staged input copy " + name + ": " + e.getClass().getName());
+            }
         }
     }
 
