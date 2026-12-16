@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn } from 'node:child_process';
 import { Client, typedPaths, main } from './besh.mjs';
 
+const MiB = 1024 * 1024;
 const here = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(here, '../../docs/protocol/fixtures');
 const REAL = process.env.BESH_URL;
@@ -226,11 +227,16 @@ describe('streaming', () => {
     assert.deepEqual(r.candidates, [{ text: 'cat', description: 'd' }]);
     assert.deepEqual(e.client.vars, { keep: 1 });
   });
-  test('a 400 naming a Var drops it and reposts', async (t) => {
-    const e = await env(t, [R(400, [{ error: 'invalid Var name: bad', where: 'header', line: 1, column: 1 }]), R(200, [END])]);
-    e.client.vars = { good: 1, bad: 2 };
+  test('a 400 naming a Var drops the header at the reported line, not by error text', async (t) => {
+    const e = await env(t, [R(400, [{ error: 'whatever the server words it', where: 'header', line: 2, column: 1 }]), R(200, [END])]);
+    const bodies = [];
+    const orig = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', (u, o) => { if (o?.method === 'POST') bodies.push(o.body); return orig(u, o); });
+    e.client.vars = { good: 1, bad: 2, fine: 3 };
     const r = await e.client.run('x');
     assert.equal(r.exit, 0);
+    assert.match(bodies[0], /Var: bad=2/);
+    assert.ok(!bodies[1].includes('Var: bad=') && bodies[1].includes('Var: good=1') && bodies[1].includes('Var: fine=3'), bodies[1]);
   });
   test('control characters from the server are neutralised', async (t) => {
     const e = await env(t, [R(200, [{ type: 'err', message: 'a\u001b[2Jb' }, END])]);
@@ -813,5 +819,120 @@ describe('source', () => {
     assert.ok(specs.length > 0);
     for (const s of specs) assert.ok(s.startsWith('node:'), `import of ${s}`);
     assert.ok(!/\brequire\s*\(/.test(src));
+  });
+});
+
+const HOSTILE = { toString: 1 };
+describe('round 4: hostile server fields, caps, token', () => {
+  const sinks = [
+    ['400 error', () => R(400, [{ error: HOSTILE, where: 'header' }])],
+    ['400 where', () => R(400, [{ error: 'e', where: HOSTILE, line: 1, column: 1 }])],
+    ['428 variable name', () => R(428, [{ missing: [{ kind: 'variable', name: HOSTILE }] }])],
+    ['428 file name', () => R(428, [{ missing: [{ kind: 'file', name: HOSTILE, upload: HOSTILE }] }])],
+    ['428 confirm prompt', () => R(428, [{ missing: [{ kind: 'confirm', prompt: HOSTILE, token: 't' }] }])],
+    ['428 confirm token', () => R(428, [{ missing: [{ kind: 'confirm', prompt: 'p', token: HOSTILE }] }])],
+    ['file event name', () => R(200, [{ type: 'file', name: HOSTILE, download: HOSTILE }, END])],
+    ['out record', () => R(200, [{ type: 'out', record: HOSTILE }, END])],
+    ['err message', () => R(200, [{ type: 'err', message: HOSTILE }, END])],
+    ['candidate', () => R(200, [{ type: 'candidate', text: HOSTILE, description: HOSTILE }, END])],
+  ];
+  for (const [name, mk] of sinks) {
+    test(`${name} as {"toString":1} does not throw`, async (t) => {
+      const e = await env(t, [mk()], undefined, { ask: async () => 'y' });
+      await e.client.run('x');
+    });
+  }
+  test('main turns an unexpected error into a fixed message and a non-zero exit', async (t) => {
+    const server = http.createServer((req, res) => { req.resume(); res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); res.end(); });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const child = spawn(process.execPath, ['--input-type=module', '-e',
+      `import { main, Client } from ${JSON.stringify(new URL('./besh.mjs', import.meta.url).href)};
+       Client.prototype.run = async () => { throw new TypeError('SERVER-TEXT'); };
+       process.exitCode = await main([${JSON.stringify(`http://127.0.0.1:${server.address().port}/b`)}]);`], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let err = ''; child.stderr.on('data', (d) => { err += d; });
+    child.stdin.write('x\n');
+    const code = await new Promise((r) => child.on('exit', r));
+    assert.notEqual(code, 0);
+    assert.ok(!err.includes('SERVER-TEXT') && /besh: internal error/.test(err), err);
+  });
+  test('a malformed BESH_TOKEN is refused with a fixed message that omits the value', async () => {
+    for (const bad of ['sekrit\nX: y', 'sekrit\u20ac']) {
+      const child = spawn(process.execPath, [join(here, 'besh.mjs'), 'http://127.0.0.1:9/b'], { env: { ...process.env, BESH_TOKEN: bad }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let err = ''; child.stderr.on('data', (d) => { err += d; });
+      child.stdin.end('x\n');
+      const code = await new Promise((r) => child.on('exit', r));
+      assert.notEqual(code, 0);
+      assert.ok(!err.includes('sekrit') && /BESH_TOKEN/.test(err), err);
+    }
+  });
+  test('completion candidates are capped at 200', async (t) => {
+    const cands = Array.from({ length: 5000 }, (_, i) => ({ type: 'candidate', text: 'c' + i }));
+    const e = await env(t, [R(200, [...cands, END])]);
+    const r = await e.client.complete('c', 1);
+    assert.equal(r.candidates.length, 200);
+    assert.equal(r.candidates[0].text, 'c0');
+  });
+  test('a JSON.parse message with control characters is cleaned in the cut-off notice', async (t) => {
+    const e = await env(t, [R(200, ['\u001b[2J'])]);
+    await e.client.run('x');
+    assert.match(e.err[0], /Unexpected token/);
+    assert.ok(!dirty(e.err), JSON.stringify(e.err));
+  });
+  for (const h of ['fec0::1', 'feff::1', 'ff02::1', 'ff0e::1', '224.0.0.1', '239.255.255.255', '255.255.255.255', '198.18.0.1', '198.19.255.1', '192.0.0.8', '::ffff:198.18.0.1']) {
+    test(`staging host ${h} is refused`, async (t) => {
+      const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: `http://${h.includes(':') ? `[${h}]` : h}/x` }] }])]);
+      await writeFile(join(e.dir, 'a'), 'x');
+      const r = await e.client.run('cat @a');
+      assert.equal(r.failed, true);
+      assert.match(e.err.join('\n'), /not allowed/);
+    });
+  }
+  test('public neighbours of the new ranges stay allowed', async (t) => {
+    for (const h of ['198.17.0.1', '198.20.0.1', '192.0.1.1', '223.255.255.255', 'fe7f::1']) {
+      const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: `http://${h.includes(':') ? `[${h}]` : h}:1/x` }] }])]);
+      await writeFile(join(e.dir, 'a'), 'x');
+      await e.client.run('cat @a');
+      assert.ok(!/not allowed/.test(e.err.join('\n')), `${h}: ${e.err}`);
+    }
+  });
+});
+
+describe('round 4: the typed-ahead cap is reported by the REPL (child process)', () => {
+  async function paste(t, input, ms = 1500) {
+    const bodies = [];
+    const server = http.createServer(async (req, res) => {
+      const chunks = []; for await (const c of req) chunks.push(c);
+      bodies.push(Buffer.concat(chunks).toString());
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+      setTimeout(() => res.end(JSON.stringify({ type: 'end', status: 0, vars: {} }) + '\n'), 600);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const child = spawn(process.execPath, [join(here, 'besh.mjs'), `http://127.0.0.1:${server.address().port}/besh`], { stdio: ['pipe', 'pipe', 'pipe'] });
+    t.after(() => { child.kill(); server.closeAllConnections(); server.close(); });
+    let err = ''; child.stderr.on('data', (d) => { err += d; });
+    const exited = new Promise((r) => child.on('exit', r));
+    child.stdin.write('first\n');
+    while (!bodies.length) await new Promise((r) => setTimeout(r, 20));
+    child.stdin.write(input);
+    await new Promise((r) => setTimeout(r, ms));
+    child.stdin.end();
+    await exited;
+    return { bodies, err };
+  }
+  test('1,500 pasted lines during a slow command run nothing and are reported', async (t) => {
+    const r = await paste(t, Array.from({ length: 1500 }, (_, i) => `cmd${i}\n`).join(''));
+    assert.equal(r.bodies.length, 1);
+    assert.match(r.err, /besh: discarded 1500 lines of typed-ahead input/);
+  });
+  test('the cap counts bytes: multi-byte lines under 1,000 lines still overflow', async (t) => {
+    const r = await paste(t, ('\u20ac'.repeat(400) + '\n').repeat(900));
+    assert.equal(r.bodies.length, 1);
+    assert.match(r.err, /discarded \d+ lines of typed-ahead input/);
+  });
+  test('a 2 MiB paste without a newline is discarded, not run', async (t) => {
+    const r = await paste(t, 'a'.repeat(2 * MiB), 800);
+    assert.equal(r.bodies.length, 1);
+    assert.match(r.err, /discarded 1 line of typed-ahead input/);
   });
 });
