@@ -102,7 +102,11 @@ final class Expander {
             }
             check(l, sp.position());
             charge((long) ELEMENT * l.size(), sp.position());
-            return new ArrayList<>(l);
+            List<Object> out = new ArrayList<>(l.size());
+            for (Object x : l) { // a captured text line spreads as its text, not as its {"line":...} JSON (spec: spread a split)
+                out.add(x instanceof Record r && r.isText() ? r.line() : x);
+            }
+            return out;
         }
         if (parts.size() == 1) {
             return java.util.Collections.singletonList(part(parts.get(0)));

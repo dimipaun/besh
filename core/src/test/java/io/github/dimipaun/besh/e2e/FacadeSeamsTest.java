@@ -1,0 +1,87 @@
+package io.github.dimipaun.besh.e2e;
+
+import static io.github.dimipaun.besh.e2e.E2e.*;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.dimipaun.besh.Shell;
+import io.github.dimipaun.besh.security.DefaultLimits;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+class FacadeSeamsTest {
+    @Test
+    void blocksAreDroppedFromEndVariablesAndOtherValuesPassThroughUnchanged() {
+        Sink s = run(shell(), "n=1\nl=[1, 2]", Map.of("keep", Map.of("a", 1), "bad", new Object()), Map.of(), Set.of());
+        assertThat(s.errors).isEmpty();
+        assertThat(s.vars).doesNotContainKey("bad").containsEntry("keep", Map.of("a", 1)).containsKey("n").containsKey("l");
+    }
+
+    @Test
+    void oneLimitsObjectServesShellAndDefaultStager() {
+        DefaultLimits limits = DefaultLimits.builder().maxStagedObjectBytes(8).build();
+        Shell shell = builder().limits(limits).build();
+        assertThat(shell.limits()).isSameAs(limits);
+        Sink s = run(shell, "echo '0123456789abcdef' > big");
+        assertThat(s.status).isNotZero(); // the stager refuses a 17-byte object: the same limits reached it
+    }
+
+    @Test
+    void scriptLengthLimitComesFromTheSuppliedLimits() {
+        Shell shell = builder().limits(DefaultLimits.builder().maxScriptLength(10).build()).build();
+        assertThat(shell.prepare(USER, "echo aaaaaaaaaaaaaaaaaaaa", Map.of(), Map.of(), Set.of(), false))
+                .isInstanceOf(io.github.dimipaun.besh.api.ShellService.Prepared.Invalid.class);
+    }
+
+    @Test
+    void deepNestingNearTheParserCeilingNeverEscapesTheEngineThread() {
+        int ok = 0;
+        for (int n : new int[] {10, 20, 25, 30, 35, 40, 50, 60}) {
+            String script = "echo a\"b$(".repeat(n) + "echo x" + ")c\"d".repeat(n);
+            Sink s = run(builder().limits(DefaultLimits.builder().maxLiteralNestingDepth(64).build()).build(), script);
+            assertThat(s.ends).isEqualTo(1);
+            assertThat(s.errors.toString()).doesNotContain("internal error").doesNotContain("StackOverflow")
+                    .doesNotContain("nested too deeply");
+            if (s.errors.isEmpty()) ok++;
+        }
+        assertThat(ok).isGreaterThan(2);
+    }
+
+    @Test
+    void interpreterUsesTheSuppliedLimits() {
+        Shell shell = builder().limits(DefaultLimits.builder().maxLoopIterations(3).build()).build();
+        Sink s = run(shell, "for u in $(list-users); do echo a; done\nfor i in [1, 2, 3, 4, 5]; do echo $i; done");
+        assertThat(s.errors).anyMatch(e -> e.contains("iteration"));
+    }
+
+    @Test
+    void interruptCancelsARunAndStillEndsOnce() throws Exception {
+        Shell shell = builder().command(Sleeper.class).authorizer(
+                io.github.dimipaun.besh.security.AllowListAuthorizer.of("sleeper")).build();
+        Sink[] box = new Sink[1];
+        Thread t = new Thread(() -> box[0] = run(shell, "sleeper"));
+        t.start();
+        Sleeper.STARTED.await();
+        t.interrupt();
+        t.join(10_000);
+        assertThat(t.isAlive()).isFalse();
+        assertThat(box[0].ends).isEqualTo(1);
+    }
+
+    @picocli.CommandLine.Command(name = "sleeper")
+    @io.github.dimipaun.besh.api.Accepts(io.github.dimipaun.besh.api.InputKind.NONE)
+    @io.github.dimipaun.besh.api.Emits(io.github.dimipaun.besh.api.OutputKind.NONE)
+    public static class Sleeper implements io.github.dimipaun.besh.api.ShellCommand {
+        static final java.util.concurrent.CountDownLatch STARTED = new java.util.concurrent.CountDownLatch(1);
+
+        public int run(io.github.dimipaun.besh.api.Input in, io.github.dimipaun.besh.api.Output out,
+                io.github.dimipaun.besh.api.Context ctx) {
+            STARTED.countDown();
+            long end = System.nanoTime() + 20_000_000_000L;
+            while (!ctx.isCancelled() && System.nanoTime() < end) {
+                try { Thread.sleep(10); } catch (InterruptedException e) { break; }
+            }
+            return 0;
+        }
+    }
+}

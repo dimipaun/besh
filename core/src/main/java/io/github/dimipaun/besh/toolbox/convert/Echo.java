@@ -1,6 +1,7 @@
 package io.github.dimipaun.besh.toolbox.convert;
 
 import io.github.dimipaun.besh.api.*;
+import io.github.dimipaun.besh.api.Record;
 import java.util.List;
 import java.util.Map;
 import picocli.CommandLine.Command;
@@ -20,18 +21,23 @@ public class Echo implements ShellCommand {
         for (Object arg : ctx.rawArgs()) {
             if (arg instanceof String s) {
                 if (!out.print(s)) return 0;
-            } else if (arg instanceof Map<?, ?> m) {
-                if (!out.emit(new OrderedRecord((Map<String, Object>) m, false))) return 0;
+            } else if (arg instanceof Map<?, ?> || arg instanceof Record) { // the interpreter builds literals as Records, a Var arrives as a Map
+                if (!out.emit(asRecord(arg))) return 0;
             } else if (arg instanceof List<?> l) {
                 for (Object e : l) {
-                    if (!(e instanceof Map<?, ?> m)) return bad(out);
-                    if (!out.emit(new OrderedRecord((Map<String, Object>) m, false))) return 0;
+                    if (!(e instanceof Map<?, ?> || e instanceof Record)) return bad(out);
+                    if (!out.emit(asRecord(e))) return 0;
                 }
             } else {
                 return bad(out);
             }
         }
         return 0;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Record asRecord(Object o) {
+        return o instanceof Record r ? r : new OrderedRecord((Map<String, Object>) o, false);
     }
 
     private static int bad(Output out) {

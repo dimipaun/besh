@@ -33,4 +33,11 @@ class EchoTest {
         assertThat(echo(5).status).isEqualTo(2);
         assertThat(echo(List.of(1)).status).isEqualTo(2);
     }
+
+    @Test
+    void recordValueBecomesRecordAndListOfRecordsOneEach() {
+        assertThat(echo(Record.of("a", 1)).records).containsExactly(Record.of("a", 1));
+        assertThat(echo(List.of(Record.of("n", 1), Map.of("n", 2))).records)
+                .containsExactly(Record.of("n", 1), Record.of("n", 2));
+    }
 }
