@@ -1027,3 +1027,26 @@ describe('round 5: non-object error bodies', () => {
     assert.match(e.err.join('\n'), /rejected Var a/);
   });
 });
+
+describe('round 6: request failed sink and the error-body cancel', () => {
+  test('a request failure message is cleaned', async (t) => {
+    const real = globalThis.fetch;
+    t.after(() => { globalThis.fetch = real; });
+    globalThis.fetch = async () => { throw new Error('boom' + ESC); };
+    const e = await env(t, []);
+    await e.client.run('x');
+    assert.match(e.err.join(''), /request failed: boom/);
+    assert.ok(!dirty(e.err), JSON.stringify(e.err));
+  });
+  test('an oversized error body cancels the response body', async (t) => {
+    const real = globalThis.fetch;
+    t.after(() => { globalThis.fetch = real; });
+    let cancelled = false;
+    // A bare async iterator without return(): only an explicit cancel() can release the stream.
+    const body = { cancel: async () => { cancelled = true; }, [Symbol.asyncIterator]: () => ({ next: async () => ({ value: Buffer.alloc(100), done: false }) }) };
+    globalThis.fetch = async () => ({ status: 400, headers: new Headers(), body });
+    const e = await env(t, [], undefined, { maxLine: 10 });
+    await e.client.run('x');
+    assert.equal(cancelled, true, 'the body was cancelled');
+  });
+});
