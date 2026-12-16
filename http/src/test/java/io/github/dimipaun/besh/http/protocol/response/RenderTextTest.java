@@ -156,20 +156,194 @@ class RenderTextTest {
     }
 
     @Test
+    @Timeout(60)
+    void nestedTooDeepForTheCodecFallsBackInsteadOfBeingHeld() {
+        Support s = new Support(DefaultLimits.builder().build(), true);
+        Object deep = java.util.List.of("x".repeat(60_000));
+        for (int i = 0; i < 40; i++) {
+            deep = java.util.List.of(deep);
+        }
+        s.writer.send(new Event.Out(Record.of("a", deep, "b", 1)));
+        for (int i = 0; i < 9_000; i++) {
+            s.writer.send(new Event.Out(Record.of("a", "", "b", 1)));
+        }
+        assertThat(s.writer.send(new Event.End(0, Map.of()))).isTrue();
+        assertThat(count(s, "err")).isEqualTo(1);
+        assertThat(s.json().get(0).get("message").asText()).isEqualTo("a record could not be serialized");
+        assertThat(count(s, "out")).isEqualTo(9_001); // the small rows still render as one table
+        assertThat(s.bytes.size()).isLessThanOrEqualTo(10 * 1024 * 1024);
+    }
+
+    @Test
+    @Timeout(60)
+    void nanWithAHugeSiblingStaysWithinBudget() {
+        Support s = new Support(DefaultLimits.builder().build(), true);
+        s.writer.send(new Event.Out(Record.of("a", java.util.List.of(Double.NaN, "x".repeat(60_000)), "b", 1)));
+        for (int i = 0; i < 9_000; i++) {
+            s.writer.send(new Event.Out(Record.of("a", "", "b", 1)));
+        }
+        assertThat(s.writer.send(new Event.End(0, Map.of()))).isTrue();
+        assertThat(count(s, "err")).isEqualTo(1);
+        assertThat(count(s, "end")).isEqualTo(1);
+        assertThat(s.bytes.size()).isLessThanOrEqualTo(10 * 1024 * 1024);
+    }
+
+    @Test
+    @Timeout(60)
+    void nestedRecordsAreMeasuredAsTheTableRendersThem() {
+        Support s = new Support(DefaultLimits.builder().build(), true);
+        for (int i = 0; i < 400; i++) {
+            s.writer.send(new Event.Out(Record.of("a", java.util.Collections.nCopies(2000, Record.of()), "b", "1")));
+        }
+        assertThat(s.writer.send(new Event.End(0, Map.of()))).isTrue();
+        assertRawFallback(s, 400);
+    }
+
+    @Test
+    @Timeout(60)
+    void everyTextRecordStartsANewTableWithItsOwnHeader() {
+        Support s = new Support(DefaultLimits.builder().build(), true);
+        for (int i = 0; i < 4_000; i++) {
+            s.writer.send(new Event.Out(Record.of("a", "x".repeat(150), "b", "1")));
+            s.writer.send(new Event.Out(Record.text("t")));
+        }
+        assertThat(s.writer.send(new Event.End(0, Map.of()))).isTrue();
+        assertThat(count(s, "err")).isEqualTo(1);
+        assertThat(s.bytes.size()).isLessThanOrEqualTo(10 * 1024 * 1024);
+    }
+
+    @Test
+    @Timeout(60)
+    void surrogatePairsAreCountedWithTheirPadding() {
+        Support s = new Support(DefaultLimits.builder().build(), true);
+        s.writer.send(new Event.Out(Record.of("a", "x".repeat(1000))));
+        for (int i = 0; i < 2_000; i++) {
+            s.writer.send(new Event.Out(Record.of("a", "\uD83D\uDE00".repeat(500))));
+        }
+        assertThat(s.writer.send(new Event.End(0, Map.of()))).isTrue();
+        assertThat(count(s, "err")).isEqualTo(1);
+        assertThat(s.bytes.size()).isLessThanOrEqualTo(10 * 1024 * 1024);
+    }
+
+    @Test
+    void moreThan256OneCharColumnsFallBack() {
+        Support s = new Support(DefaultLimits.builder().build(), true);
+        var f = new java.util.LinkedHashMap<String, Object>();
+        for (int i = 0; i < 257; i++) {
+            f.put(String.valueOf((char) (0x4e00 + i)), 1);
+        }
+        s.writer.send(new Event.Out(record(f)));
+        s.writer.send(new Event.End(0, Map.of()));
+        assertRawFallback(s, 1);
+    }
+
+    @Test
     void renderEstimateBoundary() {
-        // budget = 100_000; estimate = 4 bytes * (rows + 1) * (100 + 1) = 404 * (rows + 1)
-        for (int rows : new int[] {246, 247}) {
+        // budget = 100_000; chars = (rows + 1) * (150 + 1); bytes = 8 * chars
+        for (int rows : new int[] {81, 82}) {
             Support s = new Support(DefaultLimits.builder().maxOutputBytes(100_000 + 65_536).build(), true);
             for (int i = 0; i < rows; i++) {
                 s.writer.send(new Event.Out(Record.of("a", "x".repeat(100))));
             }
             s.writer.send(new Event.End(0, Map.of()));
-            if (rows == 246) {
+            if (rows == 81) {
                 assertThat(count(s, "err")).isZero();
                 assertThat(count(s, "out")).isEqualTo(rows + 1);
             } else {
                 assertRawFallback(s, rows);
             }
         }
+    }
+
+    @Test
+    void renderEstimateBoundaryWithTwoColumns() {
+        // budget 100_000; chars = (rows + 1) * (floor(1.5 * 150) + 2 + 1) = 228 * (rows + 1); bytes = 8 * chars
+        for (int rows : new int[] {53, 54}) {
+            Support s = new Support(DefaultLimits.builder().maxOutputBytes(100_000 + 65_536).build(), true);
+            for (int i = 0; i < rows; i++) {
+                s.writer.send(new Event.Out(Record.of("a", "x".repeat(100), "b", "y".repeat(50))));
+            }
+            s.writer.send(new Event.End(0, Map.of()));
+            if (rows == 53) {
+                assertThat(count(s, "err")).isZero();
+                assertThat(count(s, "out")).isEqualTo(rows + 1);
+            } else {
+                assertRawFallback(s, rows);
+            }
+        }
+    }
+
+    @Test
+    void estimateIsAnUpperBoundOnTheRenderedChars() {
+        var rnd = new java.util.Random(20260615L);
+        String[] atoms = {"a", "", "plain text", "tab\there", "nl\nx", "\u001b[31m", "\u0085c1", "l\u2028s", "\u4e2d\u6587",
+                "e\u0301", "\uD83D\uDE00\uD83D\uDE01", "\uD83D\uDE00".repeat(20), "x".repeat(40)};
+        int rendered = 0;
+        for (int round = 0; round < 2_000; round++) {
+            Support s = new Support(DefaultLimits.builder().build(), true);
+            java.util.List<java.util.List<Record>> runs = new java.util.ArrayList<>();
+            runs.add(new java.util.ArrayList<>());
+            int n = 1 + rnd.nextInt(12);
+            for (int i = 0; i < n; i++) {
+                int kind = rnd.nextInt(10);
+                if (kind == 0) {
+                    s.writer.send(new Event.Err("e"));
+                    runs.add(new java.util.ArrayList<>());
+                    continue;
+                }
+                Record r;
+                if (kind == 1) {
+                    r = Record.text(atoms[rnd.nextInt(atoms.length)].replace('\n', ' ').replace('\u2028', ' '));
+                } else {
+                    var f = new java.util.LinkedHashMap<String, Object>();
+                    for (int c = rnd.nextInt(4); c >= 0; c--) {
+                        f.put(rnd.nextInt(3) == 0 ? atoms[rnd.nextInt(atoms.length)] + c : "k" + rnd.nextInt(5), value(rnd, atoms, 0));
+                    }
+                    r = record(f);
+                }
+                s.writer.send(new Event.Out(r));
+                if (r.fields().values().stream().anyMatch(v -> String.valueOf(v).contains("NaN"))) {
+                    runs.clear(); // the codec refuses it: the writer renders what it held and starts over
+                    runs.add(new java.util.ArrayList<>());
+                } else {
+                    runs.getLast().add(r);
+                }
+            }
+            if (!s.writer.rendering()) {
+                continue;
+            }
+            long estimate = s.writer.estimateBytes();
+            long actual = 0;
+            for (var run : runs) {
+                actual += new io.github.dimipaun.besh.render.TableRenderer().render(run).length();
+            }
+            assertThat(estimate).as("round %d", round).isGreaterThanOrEqualTo(actual * NdjsonEventWriter.BYTES_PER_TABLE_CHAR);
+            rendered++;
+        }
+        assertThat(rendered).isGreaterThan(1_000);
+    }
+
+    private static Record record(java.util.Map<String, Object> f) {
+        Object[] kv = new Object[f.size() * 2];
+        int i = 0;
+        for (var e : f.entrySet()) {
+            kv[i++] = e.getKey();
+            kv[i++] = e.getValue();
+        }
+        return Record.of(kv);
+    }
+
+    private static Object value(java.util.Random rnd, String[] atoms, int depth) {
+        int k = rnd.nextInt(depth > 2 ? 4 : 8);
+        return switch (k) {
+            case 0 -> rnd.nextInt(1000);
+            case 1 -> Double.NaN;
+            case 2 -> null;
+            case 3 -> atoms[rnd.nextInt(atoms.length)];
+            case 4 -> java.util.Arrays.asList(value(rnd, atoms, depth + 1), value(rnd, atoms, depth + 1));
+            case 5 -> java.util.Map.of("m", atoms[rnd.nextInt(atoms.length)]);
+            case 6 -> Record.of("r", atoms[rnd.nextInt(atoms.length)]);
+            default -> java.util.Collections.nCopies(rnd.nextInt(5), Record.of());
+        };
     }
 }

@@ -4,6 +4,7 @@ import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.http.wire.Event;
 import io.github.dimipaun.besh.http.wire.EventSink;
 import io.github.dimipaun.besh.record.RecordJson;
+import io.github.dimipaun.besh.render.JsonRenderer;
 import io.github.dimipaun.besh.render.TableRenderer;
 import io.github.dimipaun.besh.spi.Limits;
 import java.io.IOException;
@@ -38,11 +39,17 @@ import java.util.function.LongSupplier;
  * <p><b>Render: text (D20).</b> Out and err events are held until {@code end} (or another event type), then
  * each run of records is rendered by {@link TableRenderer} into text records, in order with the errs. Beyond
  * {@link Limits#maxBufferedRows()} rows the writer writes the held events as raw JSON lines after one
- * {@code err} notice, and stays raw. The same fallback applies when the padded table would not fit: before
- * rendering, the writer bounds its size from the held records (rows x (sum of the widest escaped cell per column
- * + gaps), times {@link #BYTES_PER_TABLE_CHAR} for the table and its split copy) and compares it with the
- * remaining output budget; more than {@link #MAX_COLUMNS} distinct fields also falls back. The table is never
- * built when the bound is exceeded.
+ * {@code err} notice, and stays raw. A record the codec refuses is never held: the held run is rendered and
+ * the record becomes the "could not be serialized" notice, in order.
+ *
+ * <p>The table is sized before it is built. {@link #estimateChars} is meant as an upper bound on the chars
+ * {@link TableRenderer} produces (rows plus one header per table, each as wide as the widest cell of every
+ * field, with a 3/2 allowance for surrogate-pair padding), times {@link #BYTES_PER_TABLE_CHAR} peak bytes per
+ * char, and must fit the remaining output budget; otherwise the writer falls back to raw lines, as it does for
+ * more than {@link #MAX_COLUMNS} distinct fields or a value the table's serializer refuses. The bound is
+ * checked by a seeded fuzz test, not proved. It over-estimates (the table is later cut to the budget anyway), so
+ * a fallback may happen for a table that would have fitted. It does not cover memory for held records
+ * themselves beyond the byte bound on their JSON lines, nor wide characters shown in a terminal.
  *
  * <p><b>Pings (F21).</b> {@link #tick} writes {@code {"type":"ping"}} when nothing was written for the ping
  * interval; {@link #schedule} calls it periodically. The clock is injectable, so tests never sleep.
@@ -53,8 +60,12 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     private static final long MAX_RESERVE = 64 * 1024;
     /** Most distinct fields a rendered table may have. */
     static final int MAX_COLUMNS = 256;
-    /** Worst case bytes per padded char: UTF-16 table plus the split copy of its lines. */
-    static final long BYTES_PER_TABLE_CHAR = 4;
+    /**
+     * Peak live bytes per char of table text. Measured at 6-8: UTF-16 StringBuilder growth, its toString, the
+     * cells array, the split lines and their JSON lines coexist during the render.
+     */
+    static final long BYTES_PER_TABLE_CHAR = 8;
+    private static final JsonRenderer JSON = new JsonRenderer(); // what TableRenderer uses for nested cells
 
     private final Object lock = new Object();
     private final OutputStream out;
@@ -68,6 +79,8 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     private final List<Runnable> listeners = new ArrayList<>(); // guarded by lock; never run under it
     private final List<Event> held = new ArrayList<>();
     private boolean render;
+    private long tables; // header rows: one per table the held run will split into
+    private boolean newTable = true;
     private int heldRows;
     private long heldBytes;
     private final java.util.Map<String, Long> colWidth = new java.util.HashMap<>(); // escaped width bound per field
@@ -167,6 +180,20 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         return f;
     }
 
+    /** Test hook: whether held records are still headed for the table render. */
+    boolean rendering() {
+        synchronized (lock) {
+            return render && !failed && !truncated;
+        }
+    }
+
+    /** Test hook: the bound, in bytes, on the memory the table render of the held records would need. */
+    long estimateBytes() {
+        synchronized (lock) {
+            return satMul(estimateChars(), BYTES_PER_TABLE_CHAR);
+        }
+    }
+
     /** Returns true once a write failed or the output limit was hit: the pipeline must stop. */
     public boolean cancelled() {
         synchronized (lock) {
@@ -216,7 +243,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         if (e instanceof Event.Ping) {
             return emit(line(e), false);
         }
-        if (render && (e instanceof Event.Out || e instanceof Event.Err)) {
+        if (render && (e instanceof Event.Out || e instanceof Event.Err) && serializable(e)) {
             held.add(e);
             heldBytes += size(line(e));
             // errs are held too, so rows and bytes both bound the buffer; the raw flush trips the limit
@@ -230,6 +257,16 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         return flushHeld() && emit(line(e), true);
     }
 
+    /** Whether the codec accepts the event; a refused record is never held, it gets the notice in order. */
+    private boolean serializable(Event e) {
+        try {
+            codec.write(toRecord(e));
+            return true;
+        } catch (IllegalArgumentException | StackOverflowError bad) {
+            return false;
+        }
+    }
+
     /**
      * Adds an out event to the render-size bound and says whether the padded table still fits the remaining
      * budget. Over-estimates: widths count chars (not code points), a nested value counts as its compact JSON
@@ -237,14 +274,24 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
      */
     private boolean fitsTable(Event e) {
         if (!(e instanceof Event.Out o)) {
+            newTable = true; // an err splits the run: the next structured record gets its own header
             return true;
         }
         if (o.record().isText()) {
             textChars = satAdd(textChars, escapedLength(o.record().line()) + 1);
+            newTable = true;
         } else {
+            if (newTable) {
+                tables++;
+                newTable = false;
+            }
             tableRows++;
             for (var f : o.record().fields().entrySet()) {
-                long w = Math.max(escapedLength(f.getKey()), cellLength(f.getValue()));
+                long w = cellLength(f.getValue());
+                if (w < 0) {
+                    return false; // the table render would refuse it
+                }
+                w = Math.max(escapedLength(f.getKey()), w);
                 Long old = colWidth.get(f.getKey());
                 if (old == null || w > old) {
                     colWidth.put(f.getKey(), w);
@@ -255,17 +302,32 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
                 }
             }
         }
-        long perRow = satAdd(satAdd(widthSum, 2L * Math.max(0, colWidth.size() - 1)), 1);
-        long chars = satAdd(satMul(tableRows + 1, perRow), textChars);
-        return satMul(chars, BYTES_PER_TABLE_CHAR) <= budget - total;
+        return satMul(estimateChars(), BYTES_PER_TABLE_CHAR) <= budget - total;
     }
 
+    /**
+     * Upper bound on the chars TableRenderer produces for the held records: (data rows + one header per table)
+     * x one padded row, plus text lines. A padded row is at most 1.5 x the sum of the per-field widest cells
+     * (a cell of c UTF-16 chars and p pairs is padded to the widest code-point count m, so it takes m + p chars,
+     * and m, p <= max chars), plus two gap chars per column and the newline. Per-field maxima span all tables,
+     * so each table's rows fit under them too.
+     */
+    private long estimateChars() {
+        long padded = satAdd(widthSum, widthSum / 2 + 1);
+        long perRow = satAdd(satAdd(padded, 2L * Math.max(0, colWidth.size() - 1)), 1);
+        return satAdd(satMul(satAdd(tableRows, tables), perRow), textChars);
+    }
+
+    /** Escaped width of a cell as TableRenderer renders it, or -1 if its JSON serializer refuses the value. */
     private long cellLength(Object v) {
         boolean plain = v == null || v instanceof String || v instanceof Number || v instanceof Boolean;
-        try {
-            return escapedLength(plain ? String.valueOf(v) : codec.write(Record.of("v", v)));
+        if (plain) {
+            return escapedLength(String.valueOf(v));
+        }
+        try { // the same mapper the table uses; the wrapper adds a few chars, which only over-estimates
+            return escapedLength(JSON.render(List.of(Record.of("v", v))));
         } catch (IllegalArgumentException | StackOverflowError bad) {
-            return 0; // the table render then reports it as unserializable
+            return -1;
         }
     }
 
@@ -295,6 +357,8 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         heldBytes = 0;
         colWidth.clear();
         widthSum = 0;
+        tables = 0;
+        newTable = true;
         tableRows = 0;
         textChars = 0;
         if (!render) { // fell back: the held events go out raw
@@ -331,8 +395,9 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         if (text.isEmpty()) {
             return true;
         }
-        for (String l : text.substring(0, text.length() - 1).split("\n", -1)) {
-            if (!emit(line(new Event.Out(Record.text(l))), true)) {
+        String[] lines = text.split("\n", -1); // the last element is the empty tail after the final newline
+        for (int i = 0; i < lines.length - 1; i++) {
+            if (!emit(line(new Event.Out(Record.text(lines[i]))), true)) {
                 return false;
             }
         }
