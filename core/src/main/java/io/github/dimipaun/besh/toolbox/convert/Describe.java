@@ -12,10 +12,10 @@ import picocli.CommandLine.Command;
 public class Describe implements ShellCommand {
     @Override
     public int run(Input in, Output out, Context ctx) {
-        Map<List<String>, Map<String, TreeSet<String>>> types = new LinkedHashMap<>();
-        Map<List<String>, Integer> counts = new HashMap<>();
+        Map<Set<String>, Map<String, TreeSet<String>>> types = new LinkedHashMap<>();
+        Map<Set<String>, Integer> counts = new HashMap<>();
         for (Record r; (r = in.read()) != null;) {
-            List<String> key = List.copyOf(r.fields().keySet());
+            Set<String> key = Set.copyOf(r.fields().keySet()); // by name set: field order does not split groups
             var t = types.get(key);
             if (t == null) {
                 if (types.size() >= ctx.limits().maxBufferedRows()) {

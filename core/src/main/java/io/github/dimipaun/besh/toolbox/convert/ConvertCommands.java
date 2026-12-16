@@ -5,6 +5,9 @@ import java.util.List;
 
 /** The source and converter built-ins, registered explicitly by the shell builder. */
 public final class ConvertCommands {
+    /** The status of a cancelled or timed-out run, as the filter commands report it. */
+    static final int CANCELLED = 124;
+
     private ConvertCommands() {
     }
 

@@ -3,9 +3,11 @@ package io.github.dimipaun.besh.toolbox.convert;
 import io.github.dimipaun.besh.api.*;
 import io.github.dimipaun.besh.api.Record;
 import java.util.*;
-import java.util.regex.Matcher;
+import io.github.dimipaun.besh.util.RegexBudgetExceeded;
+import io.github.dimipaun.besh.util.RegexGuard;
+import io.github.dimipaun.besh.util.RegexSyntaxException;
+import io.github.dimipaun.besh.util.SafeRegex;
 import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
@@ -35,52 +37,63 @@ public class T2r implements ShellCommand {
             out.err("t2r: the delimiter must not be empty");
             return 2;
         }
-        Pattern re = null;
-        String[] groupNames = null;
+        if (fields != null && hasDuplicates(fields)) {
+            out.err("t2r: duplicate field name in --fields");
+            return 2;
+        }
+        SafeRegex re = null;
+        List<String> groupNames = null;
         if (pattern != null) {
             try {
-                re = Pattern.compile(pattern);
-            } catch (PatternSyntaxException e) {
-                out.err("t2r: bad pattern: " + e.getDescription());
+                re = SafeRegex.compile(pattern, 0);
+            } catch (RegexSyntaxException e) {
+                out.err("t2r: bad pattern (RE2 syntax: no backreferences, lookaround or possessive quantifiers)");
                 return 2;
             }
-            String[] gn = new String[re.matcher("").groupCount()];
-            re.namedGroups().forEach((n, i) -> gn[i - 1] = n);
-            groupNames = gn;
+            groupNames = re.groupNames();
         }
         List<String> names = fields;
         boolean headerPending = header;
         int status = 0;
         for (String line; (line = in.readLine()) != null;) {
-            if (ctx.isCancelled()) return 1;
+            if (ctx.isCancelled()) return ConvertCommands.CANCELLED;
             if (line.isBlank()) continue;
             List<String> values;
-            try {
-                if (json) {
-                    if (!emitJson(line, out)) return 0;
+            if (json) {
+                int st = emitJson(line, out);
+                if (st < 0) return 0;
+                status = Math.max(status, st);
+                continue;
+            } else if (re != null) {
+                try {
+                    values = RegexGuard.groups(re, line, ctx.deadline(), ctx::isCancelled, ctx.limits().maxRegexInputLength());
+                } catch (RegexBudgetExceeded e) {
+                    if (e.deadlineExceeded() || e.cancelled()) {
+                        out.err("t2r: " + (e.cancelled() ? "cancelled" : "deadline exceeded") + " during pattern match");
+                        return ConvertCommands.CANCELLED;
+                    }
+                    out.err(e.tooLong() ? "t2r: line too long for the pattern" : "t2r: pattern too complex for this line");
+                    status = 1;
                     continue;
-                } else if (re != null) {
-                    if (line.length() > ctx.limits().maxRegexInputLength()) {
-                        out.err("t2r: line longer than the regex input limit");
-                        status = 1;
-                        continue;
-                    }
-                    Matcher m = re.matcher(new DeadlineCharSequence(line, ctx.deadline(), ctx::isCancelled));
-                    if (!m.find()) {
-                        out.err("t2r: line does not match the pattern: " + line);
-                        status = 1;
-                        continue;
-                    }
-                    values = new ArrayList<>();
-                    for (int i = 1; i <= m.groupCount(); i++) values.add(m.group(i) == null ? "" : m.group(i));
-                } else {
-                    values = split(line);
                 }
-            } catch (DeadlineCharSequence.Timeout e) {
-                out.err("t2r: " + e.getMessage());
-                return 1;
+                if (values == null) {
+                    out.err("t2r: line does not match the pattern");
+                    status = 1;
+                    continue;
+                }
+            } else {
+                values = split(line);
+                if (values == null) {
+                    out.err("t2r: unterminated quote in CSV line");
+                    status = 1;
+                    continue;
+                }
             }
             if (headerPending) {
+                if (hasDuplicates(values)) {
+                    out.err("t2r: duplicate field name in the header line");
+                    return 2;
+                }
                 names = values;
                 headerPending = false;
                 continue;
@@ -88,12 +101,16 @@ public class T2r implements ShellCommand {
             Map<String, Object> rec = new LinkedHashMap<>();
             for (int i = 0; i < values.size(); i++) {
                 String n = names != null && i < names.size() ? names.get(i)
-                        : groupNames != null && groupNames[i] != null ? groupNames[i] : "f" + (i + 1);
+                        : groupNames != null && groupNames.get(i) != null ? groupNames.get(i) : "f" + (i + 1);
                 rec.put(n, values.get(i));
             }
             if (!out.emit(new OrderedRecord(rec, false))) return 0;
         }
         return status;
+    }
+
+    private static boolean hasDuplicates(List<String> l) {
+        return new HashSet<>(l).size() != l.size();
     }
 
     private List<String> split(String line) {
@@ -102,34 +119,40 @@ public class T2r implements ShellCommand {
         return List.of(line.strip().split("\\s+"));
     }
 
+    /** Returns 0 on success, 1 for a bad line, -1 when downstream stopped. */
     @SuppressWarnings("unchecked")
-    private static boolean emitJson(String line, Output out) {
+    private static int emitJson(String line, Output out) {
         try {
             Object v = R2t.JSON.readValue(line, Object.class);
             for (Object e : v instanceof List<?> l ? l : List.of(v)) {
                 if (!(e instanceof Map)) throw new IllegalArgumentException("not an object");
-                if (!out.emit(new OrderedRecord((Map<String, Object>) e, false))) return false;
+                if (!out.emit(new OrderedRecord((Map<String, Object>) e, false))) return -1;
             }
+            return 0;
         } catch (Exception e) {
-            out.err("t2r: line is not a JSON object or array of objects: " + line);
+            out.err("t2r: line is not a JSON object or array of objects");
+            return 1;
         }
-        return true;
     }
 
+    /** RFC 4180 leniently: a quote opens a quoted cell only at the cell start; elsewhere it is literal. Null if unterminated. */
     private static List<String> csvCells(String line) {
         List<String> cells = new ArrayList<>();
         StringBuilder sb = new StringBuilder();
         boolean quoted = false;
+        boolean start = true;
         for (int i = 0; i < line.length(); i++) {
             char c = line.charAt(i);
             if (quoted) {
                 if (c == '"' && i + 1 < line.length() && line.charAt(i + 1) == '"') { sb.append('"'); i++; }
                 else if (c == '"') quoted = false;
                 else sb.append(c);
-            } else if (c == '"') quoted = true;
-            else if (c == ',') { cells.add(sb.toString()); sb.setLength(0); }
+            } else if (c == '"' && start) quoted = true;
+            else if (c == ',') { cells.add(sb.toString()); sb.setLength(0); start = true; continue; }
             else sb.append(c);
+            start = false;
         }
+        if (quoted) return null;
         cells.add(sb.toString());
         return cells;
     }

@@ -29,13 +29,13 @@ public class R2t implements ShellCommand {
         }
         try {
             if (!csv && !json && template == null) {
-                for (String l; (l = in.readLine()) != null;) if (ctx.isCancelled() || !out.print(l)) break;
+                for (String l; (l = in.readLine()) != null;) { if (ctx.isCancelled()) return ConvertCommands.CANCELLED; if (!out.print(l)) break; }
                 return 0;
             }
             List<Object> all = new ArrayList<>();
             List<String> header = null;
             for (Record r; (r = in.read()) != null;) {
-                if (ctx.isCancelled()) return 1;
+                if (ctx.isCancelled()) return ConvertCommands.CANCELLED;
                 if (json) {
                     if (all.size() >= ctx.limits().maxBufferedRows()) {
                         out.err("r2t: more than " + ctx.limits().maxBufferedRows() + " records for --json");
@@ -82,7 +82,7 @@ public class R2t implements ShellCommand {
         StringJoiner j = new StringJoiner(",");
         for (Object c : cells) {
             String s = c == null ? "" : text(c);
-            j.add(s.matches("(?s).*[\",\r\n].*") ? '"' + s.replace("\"", "\"\"") + '"' : s);
+            j.add(s.indexOf('"') >= 0 || s.indexOf(',') >= 0 || s.indexOf('\n') >= 0 || s.indexOf('\r') >= 0 ? '"' + s.replace("\"", "\"\"") + '"' : s);
         }
         return j.toString();
     }
