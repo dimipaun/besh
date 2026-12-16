@@ -1,0 +1,51 @@
+package io.github.dimipaun.besh.engine.interp;
+
+import io.github.dimipaun.besh.api.Context;
+import io.github.dimipaun.besh.api.Input;
+import io.github.dimipaun.besh.api.Output;
+import io.github.dimipaun.besh.api.ShellCommand;
+import io.github.dimipaun.besh.expr.ExpressionEvaluationException;
+import io.github.dimipaun.besh.lang.Position;
+import io.github.dimipaun.besh.spi.Auditor;
+import io.github.dimipaun.besh.util.RegexBudgetExceeded;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+
+/** Audits each command (D10) and turns unchecked failures into a failed status with fixed text, never the message. */
+final class AuditedCommand implements ShellCommand {
+    private final ShellCommand delegate;
+    private final Auditor auditor;
+    private final String user;
+    private final String name;
+    private final List<Object> args;
+    private final Position pos;
+
+    AuditedCommand(ShellCommand delegate, Auditor auditor, String user, String name, List<Object> args, Position pos) {
+        this.delegate = delegate;
+        this.auditor = auditor;
+        this.user = user;
+        this.name = name;
+        this.args = args;
+        this.pos = pos;
+    }
+
+    @Override
+    public int run(Input in, Output out, Context ctx) {
+        Instant start = Instant.now();
+        long t0 = System.nanoTime();
+        int status = 1;
+        try {
+            status = delegate.run(in, out, ctx);
+        } catch (ExpressionEvaluationException e) {
+            out.err(pos + ": " + name + ": expression limit, deadline or cancellation");
+        } catch (RegexBudgetExceeded e) {
+            out.err(pos + ": " + name + ": regex budget exceeded");
+        } catch (RuntimeException | StackOverflowError e) {
+            out.err(pos + ": " + name + ": command failed");
+        } finally {
+            auditor.command(new Auditor.CommandEntry(start, user, name, args, status, Duration.ofNanos(System.nanoTime() - t0)));
+        }
+        return status;
+    }
+}
