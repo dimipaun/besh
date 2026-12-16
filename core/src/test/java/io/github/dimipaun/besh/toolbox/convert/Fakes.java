@@ -24,13 +24,13 @@ final class Fakes {
         }
     }
 
-    static Limits limits(int maxRegexLen, long maxOut) {
+    static Limits limits(int maxRegexLen, long maxOut, long maxVar) {
         return (Limits) Proxy.newProxyInstance(Fakes.class.getClassLoader(), new Class<?>[] {Limits.class},
                 (p, m, a) -> switch (m.getName()) {
                     case "maxRegexInputLength" -> (Object) maxRegexLen;
                     case "maxBufferedRows" -> (Object) 100;
                     case "maxOutputBytes" -> (Object) maxOut;
-                    case "maxVariableBytes" -> (Object) (1L << 20);
+                    case "maxVariableBytes" -> (Object) maxVar;
                     case "maxVarNestingDepth", "maxLiteralNestingDepth" -> (Object) 32;
                     default -> m.getReturnType() == int.class ? 0 : m.getReturnType() == long.class ? 0L : null;
                 });
@@ -55,8 +55,14 @@ final class Fakes {
             List<Record> input, Instant deadline, java.util.function.BooleanSupplier cancelled, int maxRegexLen,
             long maxOut) {
         // like PicocliAdapter: '@file' arguments are data, never an argument file
+        return run(cmd, argv, rawArgs, staged, input, deadline, cancelled, maxRegexLen, maxOut, 1L << 20);
+    }
+
+    static Result run(ShellCommand cmd, List<String> argv, List<Object> rawArgs, Map<String, String> staged,
+            List<Record> input, Instant deadline, java.util.function.BooleanSupplier cancelled, int maxRegexLen,
+            long maxOut, long maxVar) {
         new CommandLine(cmd).setExpandAtFiles(false).parseArgs(argv.toArray(String[]::new));
-        return exec(cmd, rawArgs, staged, input, deadline, cancelled, maxRegexLen, maxOut);
+        return exec(cmd, rawArgs, staged, input, deadline, cancelled, maxRegexLen, maxOut, maxVar);
     }
 
     /** Binds through the real registry and PicocliAdapter, as a script would. */
@@ -64,12 +70,19 @@ final class Fakes {
         var reg = new io.github.dimipaun.besh.engine.registry.DefaultCommandRegistry();
         ConvertCommands.all().forEach(reg::register);
         return exec(reg.instantiate(name, args), args, staged, input, Instant.now().plusSeconds(60), () -> false,
-                1000, 1_000_000L);
+                1000, 1_000_000L, 1L << 20);
+    }
+
+    /** Runs with a small {@code maxVariableBytes}. */
+    static Result runBounded(ShellCommand cmd, List<String> argv, Map<String, String> staged, List<Record> input,
+            long maxVar) {
+        new CommandLine(cmd).setExpandAtFiles(false).parseArgs(argv.toArray(String[]::new));
+        return exec(cmd, List.of(), staged, input, Instant.now().plusSeconds(60), () -> false, 1000, 1_000_000L, maxVar);
     }
 
     private static Result exec(ShellCommand cmd, List<Object> rawArgs, Map<String, String> staged,
             List<Record> input, Instant deadline, java.util.function.BooleanSupplier cancelled, int maxRegexLen,
-            long maxOut) {
+            long maxOut, long maxVar) {
         Result res = new Result();
         Iterator<Record> it = input.iterator();
         Input in = new Input() {
@@ -113,7 +126,7 @@ final class Fakes {
                 throw new UnsupportedOperationException();
             }
         };
-        Limits lim = limits(maxRegexLen, maxOut);
+        Limits lim = limits(maxRegexLen, maxOut, maxVar);
         Context ctx = new Context() {
             public String user() { return "u"; }
             public Map<String, Object> variables() { return Map.of(); }

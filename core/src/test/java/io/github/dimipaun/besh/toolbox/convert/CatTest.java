@@ -60,4 +60,18 @@ class CatTest {
         assertThat(r.status).isEqualTo(1);
         assertThat(r.errors).containsExactly("cat: read error");
     }
+
+    @Test
+    void lineOverTheBoundFailsCleanly() {
+        var r = Fakes.runBounded(new Cat(), List.of("f"), Map.of("f", "ok\n" + "x".repeat(11) + "\n"), List.of(), 10);
+        assertThat(r.lines()).containsExactly("ok");
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.errors).containsExactly("cat: line exceeds the size limit");
+    }
+
+    @Test
+    void lineEndingsAreLfCrLfAndCr() {
+        var r = Fakes.run(new Cat(), List.of("f"), List.of(), Map.of("f", "a\r\nb\rc\n\nd"), List.of());
+        assertThat(r.lines()).containsExactly("a", "b", "c", "", "d");
+    }
 }

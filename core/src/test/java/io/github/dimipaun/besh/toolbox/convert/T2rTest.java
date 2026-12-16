@@ -63,7 +63,7 @@ class T2rTest {
     void liveDeadlineStopsHugeLine() {
         long t0 = System.nanoTime();
         var r = Fakes.run(new T2r(), List.of("--pattern", "(?:[a-q]{1000}){3}z"), List.of(), Map.of(),
-                Fakes.text("a".repeat(3_000_000)), Instant.now().plusMillis(200), () -> false, 3_000_000);
+                Fakes.text("a".repeat(3_000_000)), Instant.now().plusMillis(200), () -> false, 3_000_000, 1_000_000L, 4_000_000L);
         assertThat(r.status).isEqualTo(124);
         assertThat(System.nanoTime() - t0).isLessThan(5_000_000_000L);
     }
@@ -171,5 +171,46 @@ class T2rTest {
     @Test
     void badPatternMessageNamesTheLimit() {
         assertThat(t2r(List.of("--pattern", "("), "x").errors.get(0)).contains("4096");
+    }
+
+    @Test
+    void lineOverTheBoundIsReportedAndSkipped() {
+        for (var mode : List.of("--json", "--csv")) {
+            var r = Fakes.runBounded(new T2r(), List.of(mode), Map.of(), Fakes.text("{\"a\":\"" + "x".repeat(80) + "\"}", "{\"a\":1}"), 64);
+            assertThat(r.status).as(mode).isEqualTo(1);
+            assertThat(r.errors).as(mode).containsExactly("t2r: line exceeds the size limit");
+            assertThat(r.records).as(mode).hasSize(1);
+        }
+    }
+
+    @Test
+    void oversizeHeaderStopsWithStatus2() {
+        for (var mode : List.of("--csv", "--pattern")) {
+            var argv = mode.equals("--csv") ? List.of(mode, "--header") : List.of(mode, "(a)", "--header");
+            var r = Fakes.runBounded(new T2r(), argv, Map.of(), Fakes.text("a".repeat(20), "a"), 10);
+            assertThat(r.status).as(mode).isEqualTo(2);
+            assertThat(r.errors).as(mode).containsExactly("t2r: line exceeds the size limit");
+            assertThat(r.records).as(mode).isEmpty();
+        }
+    }
+
+    @Test
+    void oversizeLineSkippedInPatternAndWhitespaceModes() {
+        for (var argv : List.of(List.of("--pattern", "(a+)"), List.<String>of())) {
+            var r = Fakes.runBounded(new T2r(), argv, Map.of(), Fakes.text("a".repeat(20), "a"), 10);
+            assertThat(r.status).as(argv.toString()).isEqualTo(1);
+            assertThat(r.errors).as(argv.toString()).containsExactly("t2r: line exceeds the size limit");
+            assertThat(r.records).as(argv.toString()).containsExactly(Record.of("f1", "a"));
+        }
+    }
+
+    @Test
+    void jsonTokenBoundIsReportedAndSkipped() {
+        String many = "[" + "{},".repeat(29) + "{}]"; // 61 chars, 62 tokens; maxVar 160 allows 10 tokens
+        var r = Fakes.runBounded(new T2r(), List.of("--json"), Map.of(), Fakes.text(many, "{\"a\":1}"), 160);
+        assertThat(r.status).isEqualTo(1);
+        assertThat(r.errors).hasSize(1);
+        assertThat(r.errors.get(0)).startsWith("t2r: ").doesNotContain("{}");
+        assertThat(r.records).containsExactly(Record.of("a", 1));
     }
 }
