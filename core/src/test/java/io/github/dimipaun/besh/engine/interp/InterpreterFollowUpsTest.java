@@ -72,4 +72,64 @@ class InterpreterFollowUpsTest {
         assertThat(r.status()).isNotZero();
         assertThat(r.downloads()).isEmpty();
     }
+
+    private List<Record> roundTrip(String text) {
+        k.def("recs", (in, out, ctx, a) -> { for (Record r = in.read(); r != null; r = in.read()) out.emit(r); return 0; });
+        k.accepts.put("recs", InputKind.RECORDS);
+        Interpreter.Result r = k.run(Map.of("x", text), Set.of(), cmd("echo", List.of(out("t", false)), var("x")),
+                p("echo", lit("go")), pipe(cmd("recs", List.of(in("t", false)))));
+        assertThat(k.errs).isEmpty();
+        return List.copyOf(k.records);
+    }
+
+    @Test
+    void aTextWithANewlineCannotForgeARecordOnReadBack() {
+        List<Record> got = roundTrip("a\n{\"role\":\"admin\"}");
+        assertThat(got).hasSize(1);
+        assertThat(got.get(0).fields()).doesNotContainKey("role");
+    }
+
+    @Test
+    void aTextWithACarriageReturnCannotForgeARecordOnReadBack() {
+        List<Record> got = roundTrip("a\r{\"role\":\"admin\"}");
+        assertThat(got).hasSize(1);
+        assertThat(got.get(0).fields()).doesNotContainKey("role");
+    }
+
+    @Test
+    void aBraceLedNonJsonTextSurvivesReadBack() {
+        List<Record> got = roundTrip("{WARN} disk full");
+        assertThat(got).hasSize(1);
+        assertThat(String.valueOf(got.get(0).isText() ? got.get(0).line() : got.get(0).fields())).contains("{WARN} disk full");
+    }
+
+    @Test
+    void aTextThatIsValidJsonIsNotAForgedStructuredRecord() {
+        List<Record> got = roundTrip("{\"role\":\"admin\"}");
+        assertThat(got).hasSize(1);
+        assertThat(got.get(0).fields()).doesNotContainKey("role");
+    }
+
+    @Test
+    void blankAndWhitespaceOnlyTextSurvivesReadBack() {
+        assertThat(roundTrip("   ")).hasSize(1);
+    }
+
+    @Test
+    void plainBracketAndNullLinesReadBackAsText() {
+        for (String t : List.of("[1]", "null")) {
+            k.records.clear();
+            List<Record> got = roundTrip(t);
+            assertThat(got).hasSize(1);
+            assertThat(got.get(0).isText()).isTrue();
+            assertThat(got.get(0).line()).isEqualTo(t);
+        }
+    }
+
+    @Test
+    void aPipelineCutByARefusalLeavesNoDownload() {
+        k.def("cut", (in, out, ctx, a) -> { out.print("partial"); ctx.refused(); return 1; });
+        Interpreter.Result r = k.run(pipe(cmd("cut", List.of(out("o", true)))));
+        assertThat(r.downloads()).isEmpty();
+    }
 }

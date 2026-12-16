@@ -7,7 +7,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
-/** A redirect target: a text record is its plain line, any other record one JSON line through the T5 codec. A null stream discards (the {@code /dev/null} File value). */
+/** A redirect target: a text record is its plain line when that reads back as the same one text record, any other record one JSON line through the T5 codec. A null stream discards (the {@code /dev/null} File value). */
 final class FileOutput implements Output {
     private final Output errTo;
     private final OutputStream os;
@@ -24,12 +24,18 @@ final class FileOutput implements Output {
             return true;
         }
         try {
-            os.write(((r.isText() ? r.line() : RecordJson.toJson(r)) + "\n").getBytes(StandardCharsets.UTF_8));
+            os.write(((plain(r) ? r.line() : RecordJson.toJson(r)) + "\n").getBytes(StandardCharsets.UTF_8));
             return true;
         } catch (IOException | RuntimeException e) {
             failed = true;
             return false;
         }
+    }
+
+    /** Plain only when read-back gives exactly this one text record: not blank, not {@code {}-led (sniffed as JSON), no line break (a forged record). */
+    private static boolean plain(Record r) {
+        String l = r.isText() ? r.line() : null;
+        return l != null && !l.isBlank() && l.charAt(0) != '{' && l.indexOf('\n') < 0 && l.indexOf('\r') < 0;
     }
 
     @Override
