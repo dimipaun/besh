@@ -15,7 +15,8 @@ import java.util.concurrent.TimeUnit;
  * Runnable goes through the {@link ContextPropagator} (D13). A stage that throws fails the run and cancels
  * the others (D14); a time limit, an outside cancel or an interrupt of the calling thread do the same and
  * interrupt every stage. A command that ignores both the interrupt and the flag is abandoned after a
- * grace period (its late output is dropped), so the caller is never held forever.
+ * grace period (its late output is dropped), so the caller waits at most that long; the abandoned
+ * command's thread is not stopped and may keep running.
  * <p>
  * If two stages fail at the same time the run status is always 1, but only the first failure prints its
  * "command failed" text, so which text appears depends on timing.
@@ -27,6 +28,7 @@ public final class VirtualThreadExecutor implements Executor {
     private final ContextPropagator propagator;
     private final int capacity;
     private final long graceMs;
+    private final java.util.function.Function<Runnable, Thread> threadFactory;
 
     public VirtualThreadExecutor() {
         this(task -> task, BoundedPipe.DEFAULT_CAPACITY);
@@ -38,6 +40,13 @@ public final class VirtualThreadExecutor implements Executor {
 
     /** Package-private so tests can shorten the abandon grace. */
     VirtualThreadExecutor(ContextPropagator propagator, int pipeCapacity, long graceMs) {
+        this(propagator, pipeCapacity, graceMs, Thread.ofVirtual()::unstarted);
+    }
+
+    /** Package-private so tests can make thread creation or start fail. */
+    VirtualThreadExecutor(ContextPropagator propagator, int pipeCapacity, long graceMs,
+            java.util.function.Function<Runnable, Thread> threadFactory) {
+        this.threadFactory = threadFactory;
         this.propagator = propagator;
         this.capacity = pipeCapacity;
         this.graceMs = graceMs;
@@ -85,7 +94,7 @@ public final class VirtualThreadExecutor implements Executor {
             };
             Runnable wrapped = propagator.wrap(body);
             // The latch is counted here, outside the propagated Runnable, so a throwing propagator cannot hang the run.
-            threads[k] = Thread.ofVirtual().unstarted(() -> {
+            threads[k] = threadFactory.apply(() -> {
                 try {
                     wrapped.run();
                 } catch (Throwable t) {
@@ -98,8 +107,17 @@ public final class VirtualThreadExecutor implements Executor {
                 }
             });
         }
-        for (Thread t : threads) {
-            t.start();
+        int started = 0;
+        try {
+            for (; started < n; started++) {
+                threads[started].start();
+            }
+        } catch (Throwable t) { // e.g. OutOfMemoryError: fail the run, stop the stages already running
+            Stages.fail(t, guarded, state);
+            abort(pipes, threads, -1);
+            for (int i = started; i < n; i++) {
+                done.countDown(); // these never ran, so nothing else counts them
+            }
         }
         boolean interrupted = false;
         boolean completed = false;

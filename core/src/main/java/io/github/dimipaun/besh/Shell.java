@@ -23,6 +23,7 @@ import io.github.dimipaun.besh.spi.Limits;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -228,7 +229,8 @@ public final class Shell implements ShellService {
             auditor.request(new Auditor.RequestEntry(start, user, script, status, Duration.between(start, Instant.now())));
         } catch (Throwable a) {
             if (failure == null) throw a;
-            if (a != failure) failure.addSuppressed(a); // addSuppressed(self) would throw and mask the original
+            // not self (addSuppressed would throw) and not twice (a rethrown singleton would grow without bound)
+            if (a != failure && Arrays.stream(failure.getSuppressed()).noneMatch(x -> x == a)) failure.addSuppressed(a);
         }
     }
 
@@ -296,7 +298,7 @@ public final class Shell implements ShellService {
     /** Passes everything through until {@code end}, which it calls at most once, even when the first call throws. */
     private static final class OnceEnd implements ResultSink {
         private final ResultSink sink;
-        private boolean ended;
+        private volatile boolean ended;
 
         OnceEnd(ResultSink sink) {
             this.sink = sink;
@@ -323,8 +325,11 @@ public final class Shell implements ShellService {
     /** A host authorizer that throws (on an unknown name, say) denies; the planner must see a boolean, not a 500. */
     private record FailClosed(Authorizer host) implements Authorizer {
         private static boolean deny(Throwable e) { // class only: the message may carry a hidden command
-            System.getLogger("besh.authorizer").log(System.Logger.Level.WARNING,
-                    "authorizer threw " + e.getClass().getName() + "; denying");
+            try {
+                System.getLogger("besh.authorizer").log(System.Logger.Level.WARNING,
+                        "authorizer threw " + e.getClass().getName() + "; denying");
+            } catch (RuntimeException ignored) { // a broken logging setup must not turn a denial into a failure
+            }
             return false;
         }
 
