@@ -300,18 +300,25 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
                 e.addSuppressed(t);
             }
         } finally {
-            if (refuse) {
-                closeQuietly(sink); // not out: closing it would start the 200
-                if (out.started()) { // the sink's close wrote: the 200 is out, so no second response
-                    out.close();
-                    refuse = false;
+            try {
+                if (refuse) {
+                    closeQuietly(sink); // not out: closing it would start the 200
+                    if (out.started()) { // the sink's close wrote: the 200 is out, so no second response
+                        refuse = false; // before the close, so a failed close never leads to a 500 after the 200
+                        out.close();
+                    }
+                } else {
+                    finish(sink, out);
                 }
-            } else {
-                finish(sink, out);
+            } catch (Throwable t) {
+                if (!(failure instanceof Error err)) {
+                    throw t;
+                }
+                err.addSuppressed(t); // the original Error is the one that propagates
             }
         }
         if (failure instanceof Error err) { // the 500 is written here: the Error must propagate, not a Refusal
-            if (refuse) {
+            if (refuse && !out.started()) { // a close that wrote then threw has started the 200
                 Refusal r = Refusal.of(500, "internal error");
                 try {
                     reply(response, r.status, r.body, merge(cors, r.headers));

@@ -192,7 +192,7 @@ class RoundOneFixTest {
                         throw new IllegalStateException("send failed");
                     }
                 }, m -> {
-                    throw new OutOfMemoryError("log");
+                    throw new LinkageError("log");
                 });
         h.service.completion = new Completion(List.of(new Candidate("cat", "d")), false);
         assertThat(h.post("Complete: 2\n\nca").status()).isEqualTo(500);
