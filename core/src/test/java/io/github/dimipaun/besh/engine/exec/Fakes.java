@@ -47,7 +47,10 @@ final class Fakes {
     }
 
     static Context ctx(Duration limit, AtomicBoolean cancelled) {
-        DefaultLimits limits = DefaultLimits.builder().maxExecutionTime(limit).build();
+        return ctx(DefaultLimits.builder().maxExecutionTime(limit).build(), cancelled);
+    }
+
+    static Context ctx(io.github.dimipaun.besh.spi.Limits limits, AtomicBoolean cancelled) {
         return (Context) Proxy.newProxyInstance(Context.class.getClassLoader(), new Class<?>[] {Context.class},
                 (p, m, a) -> switch (m.getName()) {
                     case "isCancelled" -> cancelled.get();
@@ -62,6 +65,23 @@ final class Fakes {
 
     static Stage stage(ShellCommand c) {
         return new Stage(c, ctx(Duration.ofSeconds(30), new AtomicBoolean()));
+    }
+
+    static Stage stage(ShellCommand c, AtomicBoolean cancelled) {
+        return new Stage(c, ctx(Duration.ofSeconds(30), cancelled));
+    }
+
+    static Stage stage(ShellCommand c, AtomicBoolean cancelled, Duration limit) {
+        return new Stage(c, ctx(limit, cancelled));
+    }
+
+    /** A custom Limits (not DefaultLimits) whose max execution time is too big for Instant arithmetic. */
+    static Stage hugeLimitStage(ShellCommand c) {
+        var base = DefaultLimits.builder().build();
+        var limits = (io.github.dimipaun.besh.spi.Limits) Proxy.newProxyInstance(Fakes.class.getClassLoader(),
+                new Class<?>[] {io.github.dimipaun.besh.spi.Limits.class}, (p, m, a) ->
+                        m.getName().equals("maxExecutionTime") ? Duration.ofSeconds(Long.MAX_VALUE) : m.invoke(base, a));
+        return new Stage(c, ctx(limits, new AtomicBoolean()));
     }
 
     static Stage stage(ShellCommand c, Duration limit) {

@@ -83,4 +83,41 @@ class SyncExecutorTest {
                 base.getClass().getClassLoader(), new Class<?>[] {io.github.dimipaun.besh.api.Context.class},
                 (p, m, a) -> m.getName().equals("limits") ? limits : m.invoke(base, a));
     }
+
+    @Test
+    void firstCauseWinsBetweenDeadlineAndCancel() {
+        var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        Sink out = new Sink();
+        int status = new SyncExecutor().execute(List.of(stage((in, o, c) -> {
+            java.util.concurrent.locks.LockSupport.parkNanos(150_000_000L);
+            cancelled.set(true);
+            c.isCancelled();
+            return 0;
+        }, cancelled, Duration.ofMillis(50))), out, false);
+        assertThat(status).isEqualTo(124);
+        assertThat(out.errors()).containsExactly("execution time limit exceeded");
+        out = new Sink();
+        status = new SyncExecutor().execute(List.of(stage(source(0, "a"), new java.util.concurrent.atomic.AtomicBoolean(true))), out, false);
+        assertThat(status).isEqualTo(124);
+        assertThat(out.errors()).containsExactly("cancelled");
+    }
+
+    @Test
+    void lastStageCutShortBySinkIsNotAnError() {
+        var sink = new Sink() {
+            @Override
+            public boolean print(String line) {
+                return false;
+            }
+        };
+        assertThat(new SyncExecutor().execute(List.of(stage((in, o, c) -> o.print("x") ? 0 : 124)), sink, false)).isZero();
+    }
+
+    @Test
+    void hugeTimeLimitIsACleanFailure() {
+        Sink out = new Sink();
+        int status = new SyncExecutor().execute(List.of(hugeLimitStage(source(0, "a"))), out, false);
+        assertThat(status).isEqualTo(1);
+        assertThat(out.events).containsExactly("E:command failed: internal error");
+    }
 }

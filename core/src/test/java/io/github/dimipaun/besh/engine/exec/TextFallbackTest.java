@@ -32,4 +32,22 @@ class TextFallbackTest {
             assertThat(seen).containsExactly("{\"name\":\"a b\",\"n\":1,\"tags\":[\"x\",\"y\"]}", "plain text");
         }
     }
+
+    @Test
+    void recordJsonFailureFailsTheStageWithFixedText() {
+        var producer = (io.github.dimipaun.besh.api.ShellCommand) (in, out, c) -> {
+            out.emit(Record.of("x", Double.NaN));
+            return 0;
+        };
+        var reader = (io.github.dimipaun.besh.api.ShellCommand) (in, out, c) -> {
+            in.readLine();
+            return 0;
+        };
+        for (var exec : List.of(new SyncExecutor(), new VirtualThreadExecutor())) {
+            Sink out = new Sink();
+            int status = exec.execute(List.of(stage(producer), stage(reader)), out, false);
+            assertThat(status).isEqualTo(1);
+            assertThat(out.errors()).containsExactly("command failed: internal error");
+        }
+    }
 }

@@ -23,6 +23,9 @@ public final class SyncExecutor implements Executor {
             return 0;
         }
         RunState state = new RunState(stages);
+        if (state.failedToStart(out)) {
+            return RunState.FAILED_STATUS;
+        }
         Stages.Guarded guarded = new Stages.Guarded(out, state);
         int max = stages.get(0).context().limits().maxBufferedRows();
         int[] status = new int[n];
@@ -35,7 +38,9 @@ public final class SyncExecutor implements Executor {
             prev = buffer;
         }
         guarded.close();
-        return state.finish(out, status, new boolean[n], pipefail);
+        boolean[] cut = new boolean[n];
+        cut[n - 1] = guarded.cutShort;
+        return state.finish(out, status, cut, pipefail);
     }
 
     private record Buffer(List<Record> into, int max, RunState state, Output errors) implements Output {

@@ -29,10 +29,26 @@ final class RunState {
 
     RunState(List<Stage> stages) {
         this.stages = stages;
-        Context first = stages.get(0).context();
-        Instant d = Instant.now().plus(first.limits().maxExecutionTime());
-        Instant own = first.deadline();
-        this.deadline = own != null && own.isBefore(d) ? own : d;
+        Instant dl;
+        try {
+            Context first = stages.get(0).context();
+            Instant d = Instant.now().plus(first.limits().maxExecutionTime());
+            Instant own = first.deadline();
+            dl = own != null && own.isBefore(d) ? own : d;
+        } catch (RuntimeException e) { // e.g. a custom Limits whose maxExecutionTime overflows Instant
+            cause.set(Cause.FAILED);
+            dl = Instant.MAX;
+        }
+        this.deadline = dl;
+    }
+
+    /** True if the run could not even start (bad limits); the failure text has then been reported. */
+    boolean failedToStart(Output out) {
+        if (cause.get() == Cause.FAILED) {
+            out.err("command failed: internal error");
+            return true;
+        }
+        return false;
     }
 
     Cause cause() {
@@ -103,7 +119,8 @@ final class RunState {
                     }
                     return 0;
                 }
-                return status[status.length - 1];
+                int last = status.length - 1;
+                return cutShort[last] ? 0 : status[last];
             }
         }
     }

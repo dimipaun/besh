@@ -22,16 +22,21 @@ final class Stages {
         try {
             return stage.command().run(in, out, state.wrap(stage.context()));
         } catch (Throwable t) {
-            boolean already = state.cancelled();
-            state.cancel(RunState.Cause.FAILED);
-            if (!already) {
-                out.err(t instanceof ExpressionEvaluationException || t instanceof RegexBudgetExceeded
-                        ? "command failed: expression or pattern limit exceeded"
-                        : t instanceof StackOverflowError || t instanceof OutOfMemoryError
-                                ? "command failed: out of resources" : "command failed: internal error");
-            }
-            return RunState.FAILED_STATUS;
+            return fail(t, out, state);
         }
+    }
+
+    /** Marks the run failed; only the first failure or cancellation prints its fixed text. */
+    static int fail(Throwable t, Output out, RunState state) {
+        boolean already = state.cancelled();
+        state.cancel(RunState.Cause.FAILED);
+        if (!already) {
+            out.err(t instanceof ExpressionEvaluationException || t instanceof RegexBudgetExceeded
+                    ? "command failed: expression or pattern limit exceeded"
+                    : t instanceof StackOverflowError || t instanceof OutOfMemoryError
+                            ? "command failed: out of resources" : "command failed: internal error");
+        }
+        return RunState.FAILED_STATUS;
     }
 
     /** The two views of a stage's input over one record supplier; null from the supplier is the end. */
@@ -62,7 +67,10 @@ final class Stages {
     static final class Guarded implements Output {
         private final Output target;
         private final RunState state;
-        private boolean closed;
+        // volatile, not under the monitor: an abandoned stage stuck in target.emit holds the monitor
+        private volatile boolean closed;
+        /** True once the target said it is done (emit returned false): downstream finished, not an error. */
+        volatile boolean cutShort;
 
         Guarded(Output target, RunState state) {
             this.target = target;
@@ -71,12 +79,12 @@ final class Stages {
 
         @Override
         public synchronized boolean emit(Record record) {
-            return !closed && !state.cancelled() && target.emit(record);
+            return !closed && !state.cancelled() && accepted(target.emit(record));
         }
 
         @Override
         public synchronized boolean print(String line) {
-            return !closed && !state.cancelled() && target.print(line);
+            return !closed && !state.cancelled() && accepted(target.print(line));
         }
 
         @Override
@@ -86,7 +94,12 @@ final class Stages {
             }
         }
 
-        synchronized void close() {
+        private boolean accepted(boolean ok) {
+            cutShort |= !ok;
+            return ok;
+        }
+
+        void close() {
             closed = true;
         }
     }
