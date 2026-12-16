@@ -1,6 +1,7 @@
 package io.github.dimipaun.besh.http.jdk;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -160,7 +161,12 @@ class JdkHttpTransportTest {
             try (var s = new java.net.ServerSocket(port, 0, java.net.InetAddress.getLoopbackAddress())) {
                 assertEquals(port, s.getLocalPort()); // not leaked
             }
+            var field = JdkHttpTransport.class.getDeclaredField("executor");
+            field.setAccessible(true);
+            var failed = (java.util.concurrent.ExecutorService) field.get(t);
+            assertTrue(failed.isShutdown(), "the failed start's executor is released");
             assertThrows(IllegalArgumentException.class, t::start); // not "already started"
+            assertNotSame(failed, field.get(t), "the retry makes a fresh executor");
         }
     }
 }

@@ -275,9 +275,11 @@ public final class JdkHttpTransport implements AutoCloseable {
             return;
         }
         var response = new JdkResponse(ex);
+        boolean returned = false;
         try {
             handler.handle(ex.getRequestMethod(), ProtocolHandler.headers(ex.getRequestHeaders()),
                     new Bounded(ex.getRequestBody(), config.maxBodyBytes()), response);
+            returned = true;
             if (!response.started) { // a handler that returns without a response would leave the client hanging
                 fail(ex, 500, TEXT, ERROR_500);
             }
@@ -286,7 +288,7 @@ public final class JdkHttpTransport implements AutoCloseable {
                 fail(ex, 413, JSON, ERROR_413);
             }
         } catch (IOException e) {
-            if (!response.started) {
+            if (!response.started && !returned) { // returned: the 500 above failed to write; headers are sent, never retry
                 fail(ex, 500, TEXT, ERROR_500); // header validation or a failed header write; no detail to the client
             } // else the client went away: the cancellation has been delivered through the write
         } catch (Exception | Error e) { // Exception: a sneaky checked throwable too
