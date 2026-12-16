@@ -31,14 +31,15 @@ import java.util.*;
 final class Kit {
     interface Body { int run(Input in, Output out, Context ctx, List<Object> args); }
 
-    final List<String> lines = new ArrayList<>();
-    final List<Record> records = new ArrayList<>();
-    final List<String> errs = new ArrayList<>();
-    final List<String> ran = new ArrayList<>();          // "name args" per executed command
-    final List<String> authChecks = new ArrayList<>();   // "user:name args" per run-time check
+    // the engine appends from several threads (concurrent blocks, each, pipeline stages): plain ArrayLists lose or throw
+    final List<String> lines = Collections.synchronizedList(new ArrayList<>());
+    final List<Record> records = Collections.synchronizedList(new ArrayList<>());
+    final List<String> errs = Collections.synchronizedList(new ArrayList<>());
+    final List<String> ran = Collections.synchronizedList(new ArrayList<>());          // "name args" per executed command
+    final List<String> authChecks = Collections.synchronizedList(new ArrayList<>());   // "user:name args" per run-time check
     final Set<String> denied = new HashSet<>();
-    final List<Auditor.CommandEntry> audit = new ArrayList<>();
-    final List<String> stagerCalls = new ArrayList<>();
+    final List<Auditor.CommandEntry> audit = Collections.synchronizedList(new ArrayList<>());
+    final List<String> stagerCalls = Collections.synchronizedList(new ArrayList<>());
     final Map<String, Body> bodies = new HashMap<>();
     final Map<String, InputKind> accepts = new HashMap<>();
     volatile java.util.concurrent.CountDownLatch gate; // a test holds openForReading here
