@@ -106,15 +106,17 @@ public final class Shell implements ShellService {
             Set<String> flags, boolean confirmed) {
         Instant start = Instant.now();
         int[] status = {-1}; // stays -1 for Ready; an escaping throwable is audited as a failure
+        Throwable failure = null;
         try {
             Planned p = onEngine(() -> plan(user, script, vars, files, flags, confirmed), new AtomicBoolean());
             status[0] = p.prepared instanceof Prepared.Ready ? -1 : refusalStatus(p.prepared);
             return p.prepared;
         } catch (Throwable t) {
             status[0] = MISSING_STATUS;
+            failure = t;
             throw t;
         } finally {
-            if (status[0] != -1) audit(user, script, start, status[0]);
+            if (status[0] != -1) audit(user, script, start, status[0], failure);
         }
     }
 
@@ -125,13 +127,17 @@ public final class Shell implements ShellService {
         ResultSink sink = new OnceEnd(rawSink);
         AtomicBoolean cancelled = new AtomicBoolean();
         int[] status = {1};
+        Throwable failure = null;
         try {
             onEngine(() -> {
-                status[0] = execute(user, script, vars, files, flags, confirmed, sink, cancelled);
+                status[0] = execute(user, script, vars, files, flags, confirmed, sink, cancelled, status);
                 return null;
             }, cancelled);
+        } catch (Throwable t) {
+            failure = t;
+            throw t;
         } finally {
-            audit(user, script, start, status[0]);
+            audit(user, script, start, status[0], failure);
         }
     }
 
@@ -178,11 +184,12 @@ public final class Shell implements ShellService {
     }
 
     private int execute(String user, String script, Map<String, Object> vars, Map<String, String> files, Set<String> flags,
-            boolean confirmed, ResultSink sink, AtomicBoolean cancelled) {
+            boolean confirmed, ResultSink sink, AtomicBoolean cancelled, int[] refusal) {
         Map<String, Object> echo = validVars(vars);
         try {
             Planned p = plan(user, script, vars, files, flags, confirmed);
             if (!(p.prepared instanceof Prepared.Ready)) {
+                refusal[0] = refusalStatus(p.prepared); // audited as refused even if the sink throws
                 sink.error(refusal(p.prepared));
                 sink.end(refusalStatus(p.prepared), echo);
                 return refusalStatus(p.prepared);
@@ -197,8 +204,8 @@ public final class Shell implements ShellService {
             return r.status();
         } catch (RuntimeException | StackOverflowError e) { // never echo the message: it may carry a hidden command
             sink.error("internal error");
-            sink.end(1, echo);
-            return 1;
+            sink.end(refusal[0], echo); // 1 on the Ready path; the refusal status when a refusal's sink threw
+            return refusal[0];
         }
     }
 
@@ -215,8 +222,14 @@ public final class Shell implements ShellService {
         return p instanceof Prepared.Denied ? DENIED_STATUS : p instanceof Prepared.Invalid ? INVALID_STATUS : MISSING_STATUS;
     }
 
-    private void audit(String user, String script, Instant start, int status) {
-        auditor.request(new Auditor.RequestEntry(start, user, script, status, Duration.between(start, Instant.now())));
+    /** An auditor failure surfaces unless another throwable is already escaping; then it rides along suppressed. */
+    private void audit(String user, String script, Instant start, int status, Throwable failure) {
+        try {
+            auditor.request(new Auditor.RequestEntry(start, user, script, status, Duration.between(start, Instant.now())));
+        } catch (Throwable a) {
+            if (failure == null) throw a;
+            if (a != failure) failure.addSuppressed(a); // addSuppressed(self) would throw and mask the original
+        }
     }
 
     /** Variables pass through unchanged, except values that are not plain JSON (a block): the wire layer cannot carry them. */
@@ -269,14 +282,18 @@ public final class Shell implements ShellService {
             }
         }
         if (interrupted) Thread.currentThread().interrupt();
-        if (box[1] instanceof RuntimeException e) throw e;
-        if (box[1] instanceof Error e) throw e;
+        if (box[1] != null) Shell.<RuntimeException>sneakyThrow((Throwable) box[1]); // a checked one too: never swallow
         @SuppressWarnings("unchecked")
         T result = (T) box[0];
         return result;
     }
 
-    /** Passes everything through but calls {@code end} at most once, even when the first call throws. */
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> void sneakyThrow(Throwable t) throws E {
+        throw (E) t;
+    }
+
+    /** Passes everything through until {@code end}, which it calls at most once, even when the first call throws. */
     private static final class OnceEnd implements ResultSink {
         private final ResultSink sink;
         private boolean ended;
@@ -285,9 +302,9 @@ public final class Shell implements ShellService {
             this.sink = sink;
         }
 
-        @Override public boolean record(Record r) { return sink.record(r); }
-        @Override public void error(String message) { sink.error(message); }
-        @Override public void file(String name, String url) { sink.file(name, url); }
+        @Override public boolean record(Record r) { return !ended && sink.record(r); }
+        @Override public void error(String message) { if (!ended) sink.error(message); } // nothing after end, even a failed one
+        @Override public void file(String name, String url) { if (!ended) sink.file(name, url); }
 
         @Override
         public void end(int status, Map<String, Object> vars) {
@@ -305,6 +322,12 @@ public final class Shell implements ShellService {
 
     /** A host authorizer that throws (on an unknown name, say) denies; the planner must see a boolean, not a 500. */
     private record FailClosed(Authorizer host) implements Authorizer {
+        private static boolean deny(Throwable e) { // class only: the message may carry a hidden command
+            System.getLogger("besh.authorizer").log(System.Logger.Level.WARNING,
+                    "authorizer threw " + e.getClass().getName() + "; denying");
+            return false;
+        }
+
         @Override
         public boolean mayRun(String user, String command) {
             try {
@@ -312,7 +335,7 @@ public final class Shell implements ShellService {
             } catch (VirtualMachineError e) {
                 throw e;
             } catch (Throwable e) { // an Error from a host check (AssertionError...) denies too
-                return false;
+                return deny(e);
             }
         }
 
@@ -323,7 +346,7 @@ public final class Shell implements ShellService {
             } catch (VirtualMachineError e) {
                 throw e;
             } catch (Throwable e) { // an Error from a host check (AssertionError...) denies too
-                return false;
+                return deny(e);
             }
         }
     }
