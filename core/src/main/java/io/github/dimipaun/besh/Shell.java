@@ -105,17 +105,24 @@ public final class Shell implements ShellService {
     public Prepared prepare(String user, String script, Map<String, Object> vars, Map<String, String> files,
             Set<String> flags, boolean confirmed) {
         Instant start = Instant.now();
-        Planned p = onEngine(() -> plan(user, script, vars, files, flags, confirmed), new AtomicBoolean());
-        if (!(p.prepared instanceof Prepared.Ready)) {
-            audit(user, script, start, refusalStatus(p.prepared));
+        int[] status = {-1}; // stays -1 for Ready; an escaping throwable is audited as a failure
+        try {
+            Planned p = onEngine(() -> plan(user, script, vars, files, flags, confirmed), new AtomicBoolean());
+            status[0] = p.prepared instanceof Prepared.Ready ? -1 : refusalStatus(p.prepared);
+            return p.prepared;
+        } catch (Throwable t) {
+            status[0] = MISSING_STATUS;
+            throw t;
+        } finally {
+            if (status[0] != -1) audit(user, script, start, status[0]);
         }
-        return p.prepared;
     }
 
     @Override
     public void run(String user, String script, Map<String, Object> vars, Map<String, String> files, Set<String> flags,
-            boolean confirmed, ResultSink sink) {
+            boolean confirmed, ResultSink rawSink) {
         Instant start = Instant.now();
+        ResultSink sink = new OnceEnd(rawSink);
         AtomicBoolean cancelled = new AtomicBoolean();
         int[] status = {1};
         try {
@@ -197,7 +204,7 @@ public final class Shell implements ShellService {
 
     private static String refusal(Prepared p) {
         return switch (p) {
-            case Prepared.Denied d -> "unknown or not permitted: " + String.join(", ", d.commands());
+            case Prepared.Denied d -> "not available: " + String.join(", ", d.commands());
             case Prepared.Invalid i -> i.line() + ":" + i.column() + ": " + i.message();
             case Prepared.Missing m -> "missing " + m.items().stream().map(Item::name).toList();
             case Prepared.Ready r -> "";
@@ -269,6 +276,27 @@ public final class Shell implements ShellService {
         return result;
     }
 
+    /** Passes everything through but calls {@code end} at most once, even when the first call throws. */
+    private static final class OnceEnd implements ResultSink {
+        private final ResultSink sink;
+        private boolean ended;
+
+        OnceEnd(ResultSink sink) {
+            this.sink = sink;
+        }
+
+        @Override public boolean record(Record r) { return sink.record(r); }
+        @Override public void error(String message) { sink.error(message); }
+        @Override public void file(String name, String url) { sink.file(name, url); }
+
+        @Override
+        public void end(int status, Map<String, Object> vars) {
+            if (ended) return;
+            ended = true;
+            sink.end(status, vars);
+        }
+    }
+
     private record SinkOutput(ResultSink sink) implements Output {
         @Override public boolean emit(Record r) { return sink.record(r); }
         @Override public boolean print(String line) { return sink.record(Record.text(line)); }
@@ -281,7 +309,9 @@ public final class Shell implements ShellService {
         public boolean mayRun(String user, String command) {
             try {
                 return host.mayRun(user, command);
-            } catch (RuntimeException e) {
+            } catch (VirtualMachineError e) {
+                throw e;
+            } catch (Throwable e) { // an Error from a host check (AssertionError...) denies too
                 return false;
             }
         }
@@ -290,7 +320,9 @@ public final class Shell implements ShellService {
         public boolean mayRun(String user, String command, List<Object> args) {
             try {
                 return host.mayRun(user, command, args);
-            } catch (RuntimeException e) {
+            } catch (VirtualMachineError e) {
+                throw e;
+            } catch (Throwable e) { // an Error from a host check (AssertionError...) denies too
                 return false;
             }
         }
