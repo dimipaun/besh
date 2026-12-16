@@ -21,12 +21,11 @@ import org.junit.jupiter.api.Test;
  */
 class NodeClientE2ETest {
     /**
-     * Fixtures the Node client cannot replay against the real engine: 02 and 04 (their scripts and a one-row upload
-     * cannot give alice and bob; the fixtures still say {@code t2r --csv} without {@code --header}) and 07 (the engine
-     * lists commands without descriptions); 15 and 16 need a 64-byte body limit and a held request. FixtureReplayTest
+     * Fixtures the Node client skips against the real server: 15 needs a 64-byte body limit and 16 a held request,
+     * which the shared demo server (default limits) cannot give. FixtureReplayTest
      * replays all 17. (--test-skip-pattern needs Node 22.1.)
      */
-    private static final String SKIP = "02-missing-file|04-confirm|07-complete|15-too-large|16-too-many";
+    private static final String SKIP = "15-too-large|16-too-many";
 
     @Test
     void nodeClientPassesAgainstTheRealServer() throws Exception {

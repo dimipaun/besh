@@ -9,7 +9,7 @@ ca
 <<< 200
 Content-Type: application/x-ndjson
 
-{"type":"candidate","text":"cat","description":"Read a staged file"}
+{"type":"candidate","text":"cat","description":""}
 {"type":"end","status":0,"vars":{}}
 >>> POST /besh
 Content-Type: application/x-besh

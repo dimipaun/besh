@@ -113,9 +113,9 @@ async function env(t, exchanges, fopts, copts = {}) {
 // Per fixture: how a user would drive the client to produce the fixture's requests.
 const CASES = {
   '01-run': { client: { render: false }, run: (c) => c.run('users | head -n $limit', { set: 'errexit nounset' }), pre: (c) => { c.vars = { env: 'staging', limit: 2 }; } },
-  '02-missing-file': { client: { render: false }, run: (c) => c.run('cat @./users.csv | t2r --csv'), files: { 'users.csv': 'name,role\nalice,admin\n' } },
+  '02-missing-file': { client: { render: false }, run: (c) => c.run('cat @./users.csv | t2r --csv --header'), files: { 'users.csv': 'name,role\nalice,admin\nbob,viewer\n' } },
   '03-missing-var': { client: { render: false, ask: async () => '1' }, run: (c) => c.run('users | head -n $limit', { set: 'nounset' }) },
-  '04-confirm': { client: { render: false, ask: async () => 'y' }, run: (c) => c.run('cat @./old.csv | t2r --csv | purge'), files: { 'old.csv': 'a\n' } },
+  '04-confirm': { client: { render: false, ask: async () => 'y' }, run: (c) => c.run('cat @./old.csv | t2r --csv --header | purge'), files: { 'old.csv': 'name,role\nalice,admin\nbob,viewer\n' } },
   '05-syntax-error': { client: { render: false }, run: (c) => c.run("users | grep 'oops") },
   '06-render-text': { run: (c) => c.run('users | head -n 2') },
   '07-complete': { client: { render: false }, run: async (c) => { await c.complete('ca', 2); await c.complete('cat @', 5); } },
@@ -137,7 +137,7 @@ const CASES = {
     c.headers = { Authorization: 'Bearer test-token-not-secret', 'Content-Type': 'text/plain' };
     await c.run('users');
   } },
-  '14-invalid-handle': { client: { render: false }, run: (c) => c.run('cat @./users.csv | t2r --csv', { files: { './users.csv': 'https://host/stage/not-minted-here' }, maxPosts: 2 }), files: { 'users.csv': 'x\n' } },
+  '14-invalid-handle': { client: { render: false }, run: (c) => c.run('cat @./users.csv | t2r --csv --header', { files: { './users.csv': 'https://host/stage/not-minted-here' }, maxPosts: 2 }), files: { 'users.csv': 'x\n' } },
   '15-too-large': { client: { render: false }, run: (c) => c.run('users | head -n 1 # xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx') },
   '16-too-many': { client: { render: false }, run: (c) => c.run('users') },
   '17-ping': { client: { render: false }, run: (c) => c.run('slow-count') },
@@ -1038,15 +1038,17 @@ describe('round 6: request failed sink and the error-body cancel', () => {
     assert.match(e.err.join(''), /request failed: boom/);
     assert.ok(!dirty(e.err), JSON.stringify(e.err));
   });
-  test('an oversized error body cancels the response body', async (t) => {
+  test('an oversized error body cancels the response body', { timeout: 5000 }, async (t) => { // bounded: an endless body must not hang the suite
     const real = globalThis.fetch;
     t.after(() => { globalThis.fetch = real; });
     let cancelled = false;
-    // A bare async iterator without return(): only an explicit cancel() can release the stream.
-    const body = { cancel: async () => { cancelled = true; }, [Symbol.asyncIterator]: () => ({ next: async () => ({ value: Buffer.alloc(100), done: false }) }) };
+    let reads = 0;
+    // no return() on the iterator: only the explicit cancel() can signal the stop
+    const body = { cancel: async () => { cancelled = true; }, [Symbol.asyncIterator]: () => ({ next: async () => (reads++, { value: Buffer.alloc(100) }) }) };
     globalThis.fetch = async () => ({ status: 400, headers: new Headers(), body });
     const e = await env(t, [], undefined, { maxLine: 10 });
     await e.client.run('x');
     assert.equal(cancelled, true, 'the body was cancelled');
+    assert.ok(reads <= 2, `read stopped at the bound (${reads} reads)`);
   });
 });
