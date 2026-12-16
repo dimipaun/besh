@@ -116,7 +116,7 @@ final class E2e {
         return s;
     }
 
-    static final class Sink implements ResultSink {
+    static class Sink implements ResultSink {
         final List<Record> records = new ArrayList<>();
         final List<String> errors = new ArrayList<>();
         final List<String> files = new ArrayList<>();
