@@ -280,6 +280,12 @@ final class Statements extends TokenCursor {
     private Redirect redirect() {
         Token op = next();
         boolean in = op.type() == Type.REDIRECT_IN;
+        // The spec parks file descriptors (spec.md: out of scope), so bash's 'N>' must not parse as argument N plus '>'.
+        Token before = p >= 2 ? toks.get(p - 2) : null;
+        if (before != null && before.type() == Type.WORD && before.text().chars().allMatch(Character::isDigit)
+                && adjacent(before, op)) {
+            throw err(before, "file descriptor redirects are not supported");
+        }
         if (in && peek().type() == Type.REDIRECT_IN && adjacent(op, peek())) {
             throw err(op, "here documents are not supported in v1");
         }
@@ -289,7 +295,10 @@ final class Statements extends TokenCursor {
         Word target = word();
         boolean local = target.parts().size() == 1 && target.parts().get(0) instanceof PathRef;
         if (!local) {
-            literalText(target, "redirect target (a literal server-object name, or @path)");
+            String text = literalText(target, "redirect target (a literal server-object name, or @path)");
+            if (!text.isEmpty() && "(<>".indexOf(text.charAt(0)) >= 0 && target.parts().get(0) instanceof Literal) {
+                throw new ParseException(target.position(), "redirect target must be an object name, not '" + text.charAt(0) + "...'");
+            }
         }
         return new Redirect(in ? RedirectKind.IN : RedirectKind.OUT, local, target, at(op));
     }
