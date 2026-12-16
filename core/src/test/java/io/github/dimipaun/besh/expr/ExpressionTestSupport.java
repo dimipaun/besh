@@ -12,7 +12,11 @@ final class ExpressionTestSupport {
 
     static Limits limits(int maxRegexInput) {
         return (Limits) Proxy.newProxyInstance(Limits.class.getClassLoader(), new Class<?>[] {Limits.class},
-                (p, m, a) -> m.getName().equals("maxRegexInputLength") ? (Object) maxRegexInput : null);
+                (p, m, a) -> switch (m.getName()) {
+                    case "maxRegexInputLength" -> (Object) maxRegexInput;
+                    case "maxScriptLength" -> (Object) 1_000_000;
+                    default -> null;
+                });
     }
 
     static SimpleExpressionEngine engine() {

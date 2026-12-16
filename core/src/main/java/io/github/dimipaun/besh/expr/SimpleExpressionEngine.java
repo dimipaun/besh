@@ -3,6 +3,10 @@ package io.github.dimipaun.besh.expr;
 import io.github.dimipaun.besh.api.ExpressionEngine;
 import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.spi.Limits;
+import io.github.dimipaun.besh.util.RegexBudgetExceeded;
+import io.github.dimipaun.besh.util.RegexGuard;
+import io.github.dimipaun.besh.util.RegexSyntaxException;
+import io.github.dimipaun.besh.util.SafeRegex;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -10,27 +14,53 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Predicate;
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
+import java.util.function.BooleanSupplier;
 
 /**
  * The built-in filter expression language: fields, {@code == != < <= > >=}, {@code and or not}, parentheses,
  * {@code contains}, {@code matches} (a regex "find") and string, number, boolean and null literals.
  * {@code $name} and {@code $name.field} are resolved from the variables when compiling, so values are data and
  * never expression text. One engine is made per Context with that Context's limits and deadline.
- * Positions in error messages are 0-based offsets into the expression.
+ *
+ * <p>Semantics: {@code matches} is a regex <em>find</em> (not a full match) in the RE2 dialect (linear time; no
+ * backreferences, lookaround or possessive quantifiers; repeat counts up to 1000). Comparing values of different
+ * types ({@code 1 < "a"}, a number with {@code matches}) yields false without error. String literals have no
+ * escape for their own quote: use the other quote character. A pattern that is a literal or a {@code $variable}
+ * is compiled once, at expression compile time; a field-valued pattern is compiled per row.
+ *
+ * <p>Errors, for the executor (T8) to map to clean failures; none carries a pattern or input value:
+ * <ul>
+ *   <li>{@link IllegalArgumentException} from {@link #compile}: bad expression, or bad constant regex, with a
+ *       1-based column; also nesting deeper than {@value #MAX_DEPTH} or an expression longer than
+ *       {@code Limits.maxScriptLength()}.
+ *   <li>{@link ExpressionEvaluationException} from {@code Predicate.test}: deadline, cancellation, input over
+ *       {@code Limits.maxRegexInputLength()}, a too-complex regex, or a bad field-valued pattern.
+ * </ul>
+ * The deadline must be a real instant (not null); cancellation defaults to never.
  */
 public final class SimpleExpressionEngine implements ExpressionEngine {
     private final Limits limits;
     private final Instant deadline;
+    private final BooleanSupplier cancelled;
+
+    /** Longest allowed nesting of parentheses and {@code not}. */
+    static final int MAX_DEPTH = 64;
 
     public SimpleExpressionEngine(Limits limits, Instant deadline) {
-        this.limits = limits;
-        this.deadline = deadline;
+        this(limits, deadline, () -> false);
+    }
+
+    public SimpleExpressionEngine(Limits limits, Instant deadline, BooleanSupplier cancelled) {
+        this.limits = java.util.Objects.requireNonNull(limits, "limits");
+        this.deadline = java.util.Objects.requireNonNull(deadline, "deadline");
+        this.cancelled = java.util.Objects.requireNonNull(cancelled, "cancelled");
     }
 
     @Override
     public Predicate<Record> compile(String expression, Map<String, Object> variables) {
+        if (expression.length() > limits.maxScriptLength()) {
+            throw new IllegalArgumentException("Expression error at position 1: expression too long");
+        }
         Function<Record, Object> root = new Parser(expression, variables).parse();
         return r -> root.apply(r) == Boolean.TRUE;
     }
@@ -42,6 +72,7 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
         private final Map<String, Object> vars;
         private final List<Tok> toks = new ArrayList<>();
         private int i;
+        private int depth;
 
         Parser(String src, Map<String, Object> vars) {
             this.src = src;
@@ -49,7 +80,7 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
         }
 
         IllegalArgumentException err(int pos, String msg) {
-            return new IllegalArgumentException("Expression error at position " + pos + ": " + msg);
+            return new IllegalArgumentException("Expression error at position " + (pos + 1) + ": " + msg);
         }
 
         Function<Record, Object> parse() {
@@ -112,30 +143,59 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
             return t != null && !t.kind().equals("str") && t.text().equals(text);
         }
 
+        // Chains are flattened into lists so evaluation depth does not grow with `a or b or ...`.
         Function<Record, Object> or() {
-            Function<Record, Object> l = and();
+            List<Function<Record, Object>> parts = new ArrayList<>();
+            parts.add(and());
             while (at("or")) {
                 i++;
-                Function<Record, Object> a = l, b = and();
-                l = r -> a.apply(r) == Boolean.TRUE || b.apply(r) == Boolean.TRUE;
+                parts.add(and());
             }
-            return l;
+            if (parts.size() == 1) {
+                return parts.get(0);
+            }
+            return r -> {
+                for (var f : parts) {
+                    if (f.apply(r) == Boolean.TRUE) {
+                        return true;
+                    }
+                }
+                return false;
+            };
         }
 
         Function<Record, Object> and() {
-            Function<Record, Object> l = not();
+            List<Function<Record, Object>> parts = new ArrayList<>();
+            parts.add(not());
             while (at("and")) {
                 i++;
-                Function<Record, Object> a = l, b = not();
-                l = r -> a.apply(r) == Boolean.TRUE && b.apply(r) == Boolean.TRUE;
+                parts.add(not());
             }
-            return l;
+            if (parts.size() == 1) {
+                return parts.get(0);
+            }
+            return r -> {
+                for (var f : parts) {
+                    if (f.apply(r) != Boolean.TRUE) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+        }
+
+        void enter(Tok t) {
+            if (++depth > MAX_DEPTH) {
+                throw err(t.pos(), "expression nested too deeply");
+            }
         }
 
         Function<Record, Object> not() {
             if (at("not")) {
+                enter(peek());
                 i++;
                 Function<Record, Object> a = not();
+                depth--;
                 return r -> a.apply(r) != Boolean.TRUE;
             }
             return comparison();
@@ -153,11 +213,16 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
             Tok rt = peek();
             Function<Record, Object> r = operand();
             if (op.equals("matches")) {
-                if (rt.kind().equals("str")) { // a literal pattern is validated at compile time
-                    try {
-                        Pattern.compile(rt.text());
-                    } catch (PatternSyntaxException e) {
-                        throw err(rt.pos(), "bad regex: " + e.getDescription());
+                if (rt.kind().equals("str") || rt.kind().equals("var")) { // constant pattern: compile once
+                    Object pv = r.apply(null);
+                    if (pv instanceof String ps) {
+                        SafeRegex re;
+                        try {
+                            re = SafeRegex.compile(ps, 0);
+                        } catch (RegexSyntaxException e) {
+                            throw err(rt.pos(), "bad regex: " + e.getMessage());
+                        }
+                        return rec -> matches(l.apply(rec), re);
                     }
                 }
                 return rec -> matches(l.apply(rec), r.apply(rec));
@@ -198,11 +263,13 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
                     }
                 default: // op
                     if (t.text().equals("(")) {
+                        enter(t);
                         Function<Record, Object> f = or();
                         if (!at(")")) {
                             throw err(peek() == null ? src.length() : peek().pos(), "expected ')'");
                         }
                         i++;
+                        depth--;
                         return f;
                     }
                     throw err(t.pos(), "unexpected '" + t.text() + "'");
@@ -257,17 +324,24 @@ public final class SimpleExpressionEngine implements ExpressionEngine {
     }
 
     private Object matches(Object input, Object pattern) {
-        if (!(input instanceof String s) || !(pattern instanceof String p)) {
+        if (!(input instanceof String) || !(pattern instanceof String p)) {
             return false;
         }
-        if (s.length() > limits.maxRegexInputLength()) {
-            throw new IllegalArgumentException(
-                    "regex input is " + s.length() + " characters, over the limit of " + limits.maxRegexInputLength());
+        try {
+            return matches(input, SafeRegex.compile(p, 0));
+        } catch (RegexSyntaxException e) {
+            throw new ExpressionEvaluationException("bad regex: " + e.getMessage(), e);
+        }
+    }
+
+    private Object matches(Object input, SafeRegex re) {
+        if (!(input instanceof String s)) {
+            return false;
         }
         try {
-            return Pattern.compile(p).matcher(new DeadlineCharSequence(s, deadline)).find();
-        } catch (PatternSyntaxException e) {
-            throw new IllegalArgumentException("bad regex: " + e.getDescription());
+            return RegexGuard.find(re, s, deadline, cancelled, limits.maxRegexInputLength());
+        } catch (RegexBudgetExceeded e) {
+            throw new ExpressionEvaluationException(e.getMessage(), e);
         }
     }
 }

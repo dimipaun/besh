@@ -14,36 +14,68 @@ class ExpressionErrorTest {
 
     @Test
     void missingOperand() {
-        fails("age >", "position 5");
+        fails("age >", "position 6");
     }
 
     @Test
     void unbalancedParen() {
-        fails("(age > 3", "position 8");
+        fails("(age > 3", "position 9");
     }
 
     @Test
     void unterminatedString() {
-        fails("a == 'x", "position 5");
+        fails("a == 'x", "position 6");
     }
 
     @Test
     void trailingTokens() {
-        fails("a == 1 b", "position 7");
+        fails("a == 1 b", "position 8");
     }
 
     @Test
     void unknownVariable() {
-        fails("a == $nope", "position 5");
+        fails("a == $nope", "position 6");
     }
 
     @Test
     void badRegex() {
-        fails("a matches '('", "position 10");
+        fails("a matches '('", "position 11");
     }
 
     @Test
     void badCharacter() {
-        fails("a # 1", "position 2");
+        fails("a # 1", "position 3");
+    }
+
+    @Test
+    void nestedErrorPosition() {
+        fails("a == 1 and (b == 2 or c >)", "position 26");
+    }
+
+    @Test
+    void notChainErrorPosition() {
+        fails("not not", "position 8");
+    }
+
+    @Test
+    void deepParensRejectedWithPosition() {
+        fails("(".repeat(20_000) + "a" + ")".repeat(20_000), "position 65");
+    }
+
+    @Test
+    void deepNotRejected() {
+        fails("not ".repeat(20_000) + "a", "nested too deeply");
+    }
+
+    @Test
+    void overLongExpressionRejected() {
+        fails("a or ".repeat(300_000) + "b", "too long");
+    }
+
+    @Test
+    void badRegexMessageHasNoPatternEcho() {
+        assertThatThrownBy(() -> engine().compile("a matches 'sEcReT('", Map.of()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("position 11")
+                .message().doesNotContain("sEcReT");
     }
 }

@@ -50,4 +50,51 @@ class ExpressionTest {
         assertThat(eval("name matches '^al.*e$'", r)).isTrue();
         assertThat(eval("addr.city == 'Oslo'", r)).isTrue();
     }
+
+    @Test
+    void notChains() {
+        var r = Record.of("a", true);
+        assertThat(eval("not a", r)).isFalse();
+        assertThat(eval("not not a", r)).isTrue();
+        assertThat(eval("not not not a", r)).isFalse();
+    }
+
+    @Test
+    void longOrChainEvaluates() {
+        var expr = "x == 1 or ".repeat(50_000) + "x == 2";
+        assertThat(eval(expr, Record.of("x", 2))).isTrue();
+        assertThat(eval(expr, Record.of("x", 3))).isFalse();
+    }
+
+    @Test
+    void deepPathThroughNonMapIsNull() {
+        assertThat(eval("a.b.c == null", Record.of("a", "str"))).isTrue();
+    }
+
+    @Test
+    void containsOnNonStringIsFalse() {
+        assertThat(eval("n contains 1", Record.of("n", 12))).isFalse();
+    }
+
+    @Test
+    void booleanVsStringEquality() {
+        assertThat(eval("a == 'true'", Record.of("a", true))).isFalse();
+        assertThat(eval("a == true", Record.of("a", "true"))).isFalse();
+    }
+
+    @Test
+    void mixedTypeComparisonsAreFalse() {
+        assertThat(eval("a < 5", Record.of("a", "3"))).isFalse();
+        assertThat(eval("a matches 'x'", Record.of("a", 5))).isFalse();
+    }
+
+    @Test
+    void matchesIsAFindNotFullMatch() {
+        assertThat(eval("a matches 'bc'", Record.of("a", "abcd"))).isTrue();
+    }
+
+    @Test
+    void stringLiteralHasNoQuoteEscape() {
+        assertThat(eval("a == \"it's\"", Record.of("a", "it's"))).isTrue();
+    }
 }
