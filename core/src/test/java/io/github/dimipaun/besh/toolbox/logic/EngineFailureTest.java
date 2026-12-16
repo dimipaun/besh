@@ -7,8 +7,6 @@ import io.github.dimipaun.besh.api.Context;
 import io.github.dimipaun.besh.api.ExpressionEngine;
 import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.expr.ExpressionEvaluationException;
-import io.github.dimipaun.besh.util.RegexBudgetExceeded;
-import java.lang.reflect.Constructor;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -23,13 +21,13 @@ class EngineFailureTest {
     private static final String SECRET = "s3cret-pattern";
 
     enum Case {
-        DEADLINE(124, "deadline", () -> failure("deadline exceeded", null)),
-        CANCELLED(124, "cancel", () -> failure("cancelled", null)),
-        BUDGET_DEADLINE(124, "deadline", () -> failure(SECRET, budget("DEADLINE"))),
-        BUDGET_CANCELLED(124, "cancel", () -> failure(SECRET, budget("CANCELLED"))),
-        TOO_LONG(2, "too long", () -> failure(SECRET, budget("TOO_LONG"))),
-        TOO_COMPLEX(2, "too complex", () -> failure(SECRET, budget("TOO_COMPLEX"))),
-        BAD_PATTERN(2, "pattern", () -> failure("bad regex: " + SECRET, null));
+        DEADLINE(124, "deadline", () -> failure(ExpressionEvaluationException.Reason.DEADLINE, "deadline exceeded")),
+        CANCELLED(124, "cancel", () -> failure(ExpressionEvaluationException.Reason.CANCELLED, "cancelled")),
+        BUDGET_DEADLINE(124, "deadline", () -> failure(ExpressionEvaluationException.Reason.DEADLINE, SECRET)),
+        BUDGET_CANCELLED(124, "cancel", () -> failure(ExpressionEvaluationException.Reason.CANCELLED, SECRET)),
+        TOO_LONG(2, "too long", () -> failure(ExpressionEvaluationException.Reason.TOO_LONG, SECRET)),
+        TOO_COMPLEX(2, "too complex", () -> failure(ExpressionEvaluationException.Reason.TOO_COMPLEX, SECRET)),
+        BAD_PATTERN(2, "pattern", () -> failure(ExpressionEvaluationException.Reason.BAD_PATTERN, "bad regex: " + SECRET));
 
         final int status;
         final String word;
@@ -42,26 +40,8 @@ class EngineFailureTest {
         }
     }
 
-    private static RegexBudgetExceeded budget(String reason) {
-        try {
-            Constructor<RegexBudgetExceeded> k = RegexBudgetExceeded.class.getDeclaredConstructor(
-                    RegexBudgetExceeded.Reason.class);
-            k.setAccessible(true);
-            return k.newInstance(RegexBudgetExceeded.Reason.valueOf(reason));
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError(e);
-        }
-    }
-
-    private static ExpressionEvaluationException failure(String message, Throwable cause) {
-        try {
-            Constructor<ExpressionEvaluationException> k = ExpressionEvaluationException.class
-                    .getDeclaredConstructor(String.class, Throwable.class);
-            k.setAccessible(true);
-            return k.newInstance(message, cause);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError(e);
-        }
+    private static ExpressionEvaluationException failure(ExpressionEvaluationException.Reason reason, String message) {
+        return ExpressionEvaluationException.of(reason, message);
     }
 
     private static Context throwing(Case c) {

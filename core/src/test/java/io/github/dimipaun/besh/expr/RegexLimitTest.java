@@ -158,4 +158,77 @@ class RegexLimitTest {
                 .hasMessageContaining("pattern too long")
                 .satisfies(x -> assertThat(x.getMessage()).doesNotContain("qqqq"));
     }
+
+    private static void assertReason(org.assertj.core.api.ThrowableAssert.ThrowingCallable c,
+            ExpressionEvaluationException.Reason r) {
+        assertThatThrownBy(c).isInstanceOfSatisfying(ExpressionEvaluationException.class,
+                e -> assertThat(e.reason()).isEqualTo(r));
+    }
+
+    @Test
+    void reasonDeadlineBeforeCompile() {
+        var e = new SimpleExpressionEngine(limits(100), Instant.now().minusSeconds(1));
+        assertReason(() -> e.compile("s matches pat", Map.of()).test(Record.of("s", "a", "pat", "a")),
+                ExpressionEvaluationException.Reason.DEADLINE);
+    }
+
+    @Test
+    void reasonDeadlineDuringMatch() {
+        var e = new SimpleExpressionEngine(limits(100), Instant.now().minusSeconds(1));
+        assertReason(() -> e.compile("s matches 'a'", Map.of()).test(Record.of("s", "a")),
+                ExpressionEvaluationException.Reason.DEADLINE);
+    }
+
+    @Test
+    void reasonCancelledBeforeCompile() {
+        var e = new SimpleExpressionEngine(limits(100), Instant.now().plusSeconds(60), () -> true);
+        assertReason(() -> e.compile("s matches pat", Map.of()).test(Record.of("s", "a", "pat", "a")),
+                ExpressionEvaluationException.Reason.CANCELLED);
+    }
+
+    @Test
+    void reasonCancelledDuringMatch() {
+        var e = new SimpleExpressionEngine(limits(100), Instant.now().plusSeconds(60), () -> true);
+        assertReason(() -> e.compile("s matches 'a'", Map.of()).test(Record.of("s", "a")),
+                ExpressionEvaluationException.Reason.CANCELLED);
+    }
+
+    @Test
+    void reasonTooLong() {
+        var e = new SimpleExpressionEngine(limits(5), Instant.now().plusSeconds(60));
+        assertReason(() -> e.compile("s matches 'a+'", Map.of()).test(Record.of("s", "aaaaaa")),
+                ExpressionEvaluationException.Reason.TOO_LONG);
+    }
+
+    @Test
+    void reasonTooComplex() {
+        // Same pattern as RegexGuardTest: it overflows the matcher's stack on a small-stack thread.
+        var p = engine().compile("s matches pat", Map.of());
+        var rec = Record.of("s", "a".repeat(10), "pat", "(?:a?){1000}".repeat(240) + "b");
+        var seen = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        var t = new Thread(null, () -> {
+            try {
+                p.test(rec);
+            } catch (Throwable x) {
+                seen.set(x);
+            }
+        }, "small-stack", 64 * 1024);
+        t.start();
+        try {
+            t.join();
+        } catch (InterruptedException ie) {
+            throw new AssertionError(ie);
+        }
+        assertThat(seen.get()).isInstanceOfSatisfying(ExpressionEvaluationException.class,
+                e -> assertThat(e.reason()).isEqualTo(ExpressionEvaluationException.Reason.TOO_COMPLEX));
+    }
+
+    @Test
+    void reasonBadFieldPattern() {
+        var p = engine().compile("s matches pat", Map.of());
+        assertReason(() -> p.test(Record.of("s", "abc", "pat", "(")),
+                ExpressionEvaluationException.Reason.BAD_PATTERN);
+        assertReason(() -> p.test(Record.of("s", "abc", "pat", "q".repeat(5000))),
+                ExpressionEvaluationException.Reason.BAD_PATTERN);
+    }
 }

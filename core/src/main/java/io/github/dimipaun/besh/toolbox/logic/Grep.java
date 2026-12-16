@@ -67,19 +67,17 @@ public class Grep implements ShellCommand {
         } catch (RegexBudgetExceeded e) {
             return budget(name, out, e.reason());
         } catch (ExpressionEvaluationException e) {
-            // Fixed text only: the engine's message may carry regex detail. Only the budget cause or its two
-            // fixed messages tell the reasons apart; anything else is a bad field-valued pattern.
-            if (e.getCause() instanceof RegexBudgetExceeded b) {
-                return budget(name, out, b.reason());
-            }
-            if ("cancelled".equals(e.getMessage())) {
-                return budget(name, out, RegexBudgetExceeded.Reason.CANCELLED);
-            }
-            if ("deadline exceeded".equals(e.getMessage())) {
-                return budget(name, out, RegexBudgetExceeded.Reason.DEADLINE);
-            }
-            out.err(name + ": invalid pattern in expression");
-            return 2;
+            // Fixed text only: the engine's message may carry regex detail.
+            return switch (e.reason()) {
+                case DEADLINE -> budget(name, out, RegexBudgetExceeded.Reason.DEADLINE);
+                case CANCELLED -> budget(name, out, RegexBudgetExceeded.Reason.CANCELLED);
+                case TOO_LONG -> budget(name, out, RegexBudgetExceeded.Reason.TOO_LONG);
+                case TOO_COMPLEX -> budget(name, out, RegexBudgetExceeded.Reason.TOO_COMPLEX);
+                case BAD_PATTERN -> {
+                    out.err(name + ": invalid pattern in expression");
+                    yield 2;
+                }
+            };
         } catch (IllegalStateException | IllegalArgumentException e) {
             out.err(name + ": " + e.getMessage());
             return 2;
