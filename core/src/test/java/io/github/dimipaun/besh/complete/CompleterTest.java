@@ -149,4 +149,46 @@ class CompleterTest {
         assertThat(completer.complete("u", null, 0, null).candidates()).isEmpty();
         assertThat(completer.complete("u", "echo $", 6, null).candidates()).isEmpty();
     }
+
+    private static DefaultCompleter completerOver(List<CommandInfo> cmds, AllowListAuthorizer auth) {
+        Map<String, CommandInfo> m = new LinkedHashMap<>();
+        cmds.forEach(c -> m.put(c.name(), c));
+        CommandRegistry r = new CommandRegistry() {
+            public Collection<CommandInfo> commands() { return m.values(); }
+            public Optional<CommandInfo> find(String n) { return Optional.ofNullable(m.get(n)); }
+            public ShellCommand instantiate(String n, List<Object> a) { throw new UnsupportedOperationException(); }
+        };
+        return new DefaultCompleter(r, auth, DefaultLimits.defaults());
+    }
+
+    @Test
+    void eachIsACommandWithOptionsAndItsBlockBodyIsACommandPosition() {
+        DefaultCompleter c = completerOver(List.of(
+                info("each", new OptionInfo(List.of("-v", "--var"), "loop variable", List.of())), info("echo")),
+                AllowListAuthorizer.of("each", "echo"));
+        List<String> opts = c.complete("u", "each -", 6, vars).candidates().stream().map(Candidate::text).toList();
+        assertThat(opts).containsExactly("--var", "-v");
+        assertThat(c.complete("u", "each { ec", 9, vars).candidates()).extracting(Candidate::text)
+                .containsExactly("echo");
+        assertThat(c.complete("u", "each { ", 7, vars).candidates()).extracting(Candidate::text)
+                .containsExactly("each", "echo");
+    }
+
+    @Test
+    void authorizesBeforeSortingAndCapping() {
+        List<CommandInfo> cmds = new java.util.ArrayList<>();
+        for (int i = 0; i < 250; i++) cmds.add(info(String.format("a%03d", i)));
+        cmds.add(info("zallowed"));
+        DefaultCompleter c = completerOver(cmds, AllowListAuthorizer.of("zallowed"));
+        assertThat(c.complete("u", "", 0, vars).candidates()).extracting(Candidate::text)
+                .containsExactly("zallowed");
+        assertThat(c.complete("u", "a", 1, vars).candidates()).isEmpty();
+    }
+
+    @Test
+    void unknownAndDeniedCommandsGiveIdenticalCompletions() {
+        for (String tail : List.of(" ", " --", " --secret ")) {
+            assertThat(at("nosuch" + tail)).as(tail).isEqualTo(at("audit-log" + tail));
+        }
+    }
 }

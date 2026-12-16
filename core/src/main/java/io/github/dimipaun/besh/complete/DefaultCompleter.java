@@ -33,7 +33,7 @@ public final class DefaultCompleter implements Completer {
     static final int MAX_CANDIDATES = 200;
     /** Deepest {@code $a.b.c} field path followed. */
     private static final int MAX_FIELD_DEPTH = 32;
-    private static final Set<String> KEYWORDS = Set.of("if", "then", "else", "elif", "do", "while", "each", "for");
+    private static final Set<String> KEYWORDS = Set.of("if", "then", "else", "elif", "do", "while", "for");
     private static final Set<Type> SEPARATORS =
             Set.of(Type.PIPE, Type.SEMICOLON, Type.AND_IF, Type.OR_IF, Type.NEWLINE, Type.BLOCK_OPEN);
     private static final Completion NONE = new Completion(List.of(), false);
