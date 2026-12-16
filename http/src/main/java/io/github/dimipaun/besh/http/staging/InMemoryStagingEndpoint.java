@@ -20,12 +20,21 @@ import java.util.regex.Pattern;
  * with a handle of {@code [A-Za-z0-9._-]} (extra segments, percent escapes, {@code ..}, an empty or
  * overlong handle) gets the same 404 as an unknown, expired, foreign or wrong-direction handle, so the
  * endpoint is no oracle. Error bodies are fixed text and never echo input. Handles are never logged:
- * this class does no logging at all.
+ * this class does no logging at all, but the JDK server's own debug logging records request lines, which
+ * contain the handle. A legitimate handle can exceed the 2048-character path bound when the user id is over
+ * about 1356 UTF-8 bytes (a 128-character name with a 255-byte user mints 579 characters, so the bound is
+ * reached only by such long user ids); those handles get 404.
+ *
+ * <p>Mounting: the host must set an executor and timeouts on the server, and pass the same
+ * {@link Limits} object to the stager and to this endpoint. Download responses also carry
+ * {@code Content-Disposition: attachment} and {@code Content-Security-Policy: sandbox}.
  *
  * <p>An upload is write-once: the stager burns the handle on the first attempt, even a failed or
  * oversized one (F44), so a second {@code PUT} is a 409. The endpoint refuses a {@code Content-Length}
- * above {@link Limits#maxStagedObjectBytes()} with 413 before reading (that refusal leaves the handle unspent), and never reads more than cap+1
- * bytes. Every response carries {@code Cache-Control: no-store}, {@code Referrer-Policy: no-referrer} and
+ * above {@link Limits#maxStagedObjectBytes()} with 413 (that refusal leaves the handle unspent), and never reads more than cap+1 bytes. The cap
+ * is clamped to {@code Integer.MAX_VALUE - 9}, as the in-memory stager does. The JDK server sends
+ * {@code 100 Continue} before this handler runs and holds the 413 until it has drained the body, so a client
+ * that sends only headers waits; the 413 is not "before any read" on the wire. Every response carries {@code Cache-Control: no-store}, {@code Referrer-Policy: no-referrer} and
  * {@code X-Content-Type-Options: nosniff}. No CORS headers are sent: docs/protocol.md defines CORS for
  * the script endpoint only, so a browser cannot upload cross-origin through this endpoint.
  */
@@ -86,7 +95,8 @@ public final class InMemoryStagingEndpoint implements HttpHandler {
     }
 
     private void put(HttpExchange ex, String handle) throws IOException {
-        long cap = limits.maxStagedObjectBytes();
+        // the in-memory stager clamps its cap to this much (it buffers in one array); decide 413 the same way
+        long cap = Math.min(limits.maxStagedObjectBytes(), Integer.MAX_VALUE - 9);
         String cl = ex.getRequestHeaders().getFirst("Content-Length");
         try {
             if (cl != null && Long.parseLong(cl.trim()) > cap) {
@@ -127,6 +137,8 @@ public final class InMemoryStagingEndpoint implements HttpHandler {
             return;
         }
         ex.getResponseHeaders().set("Content-Type", "application/octet-stream");
+        ex.getResponseHeaders().set("Content-Disposition", "attachment");
+        ex.getResponseHeaders().set("Content-Security-Policy", "sandbox");
         send(ex, 200, data);
     }
 
@@ -160,7 +172,7 @@ public final class InMemoryStagingEndpoint implements HttpHandler {
 
         Bounded(InputStream in, long cap) {
             this.in = in;
-            this.limit = cap < 0 ? 0 : cap + 1;
+            this.limit = cap < 0 ? 0 : cap + 1; // cap is at most Integer.MAX_VALUE - 9, so no overflow
             if (cap < 0) {
                 total = 1; // a negative limit refuses every body
             }

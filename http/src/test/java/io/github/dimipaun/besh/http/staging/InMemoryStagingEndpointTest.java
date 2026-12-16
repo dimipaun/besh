@@ -110,6 +110,8 @@ class InMemoryStagingEndpointTest {
         assertThat(r.body()).isEqualTo("payload");
         assertThat(r.headers().firstValue("Content-Type")).hasValue("application/octet-stream");
         assertThat(r.headers().firstValue("Content-Length")).hasValue("7");
+        assertThat(r.headers().firstValue("Content-Disposition")).hasValue("attachment");
+        assertThat(r.headers().firstValue("Content-Security-Policy")).hasValue("sandbox");
     }
 
     @Test
@@ -225,6 +227,40 @@ class InMemoryStagingEndpointTest {
             assertThat(r.headers().map().keySet()).noneMatch(k -> k.toLowerCase().startsWith("access-control"));
         }
         assertThat(all).extracting(HttpResponse::statusCode).containsExactly(204, 409, 200, 404, 405);
+    }
+
+    /** A second server on its own context, with custom limits, sharing this test's clock and key. */
+    private String serveWith(long cap, long perUserBytes) throws IOException {
+        Limits l = (Limits) Proxy.newProxyInstance(Limits.class.getClassLoader(), new Class<?>[] {Limits.class},
+            (p, m, a) -> switch (m.getName()) {
+                case "maxStagedObjectBytes" -> cap;
+                case "maxStagedObjectsPerUser" -> 100;
+                case "maxStagedBytesPerUser" -> perUserBytes;
+                default -> throw new UnsupportedOperationException(m.getName());
+            });
+        String b = base.replace("/staging", "/other");
+        stager = new InMemoryFileStager(KEY, l, b, Duration.ofMinutes(10), clock);
+        server.createContext("/other", new InMemoryStagingEndpoint(stager, l));
+        return b;
+    }
+
+    @Test
+    void unlimitedCapRoundTrips() throws Exception {
+        serveWith(Long.MAX_VALUE, Long.MAX_VALUE);
+        var t = stager.mintUpload("alice");
+        assertThat(send("PUT", t.url(), bytes("hello")).statusCode()).isEqualTo(204);
+        assertThat(new String(stager.openForReading("alice", t.handle()).readAllBytes(), StandardCharsets.UTF_8))
+            .isEqualTo("hello");
+        stageObject("alice", "f", "hello");
+        assertThat(send("GET", stager.mintDownload("alice", "f").url(), null).body()).isEqualTo("hello");
+    }
+
+    @Test
+    void perUserQuotaRefusalIs403() throws Exception {
+        serveWith(CAP, 3);
+        var r = send("PUT", stager.mintUpload("alice").url(), bytes("hello"));
+        assertThat(r.statusCode()).isEqualTo(403);
+        assertThat(r.body()).isEqualTo("refused");
     }
 
     @Test
