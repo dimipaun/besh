@@ -102,7 +102,7 @@ class RequestFixturesTest {
             for (Fixture.Header h : rq.bodyHeaders()) {
                 body.append(h.name()).append(": ").append(substitute(h.value())).append('\n');
             }
-            body.append('\n').append(Demo.script(rq.script()));
+            body.append('\n').append(rq.script());
             int[] status = {0};
             Map<String, String> resHeaders = new LinkedHashMap<>();
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -117,7 +117,7 @@ class RequestFixturesTest {
             assertThat(status[0]).isEqualTo(want.status());
             want.headers().forEach((k, v) -> assertThat(resHeaders).containsEntry(k, v));
             List<String> got = out.toString(StandardCharsets.UTF_8).lines().filter(l -> !l.isBlank()).toList();
-            List<String> expected = want.lines().stream().filter(l -> !l.contains("\"type\":\"ping\"")).map(Demo::expected).toList();
+            List<String> expected = want.lines().stream().filter(l -> !l.contains("\"type\":\"ping\"")).toList();
             assertThat(got).hasSameSizeAs(expected);
             for (int i = 0; i < got.size(); i++) {
                 match(MAPPER.readTree(expected.get(i)), MAPPER.readTree(got.get(i)));

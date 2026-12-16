@@ -4,7 +4,7 @@ Content-Type: application/x-besh
 Authorization: Bearer test-token-not-secret
 
 
-cat @./old.csv | t2r --csv | purge
+cat @./old.csv | t2r --csv --header | purge
 <<< 428
 Content-Type: application/json
 
@@ -15,7 +15,7 @@ Authorization: Bearer test-token-not-secret
 
 File: ./old.csv=<upload-url>
 
-cat @./old.csv | t2r --csv | purge
+cat @./old.csv | t2r --csv --header | purge
 <<< 428
 Content-Type: application/json
 
@@ -27,7 +27,7 @@ Authorization: Bearer test-token-not-secret
 Confirm: <token>
 File: ./old.csv=<upload-url>
 
-cat @./old.csv | t2r --csv | purge
+cat @./old.csv | t2r --csv --header | purge
 <<< 200
 Content-Type: application/x-ndjson
 

@@ -73,7 +73,7 @@ class FixtureReplayTest {
         for (Fixture.Header h : rq.bodyHeaders()) {
             body.append(h.name()).append(": ").append(substitute(h.value(), bound)).append('\n');
         }
-        body.append('\n').append(Demo.script(rq.script()));
+        body.append('\n').append(rq.script());
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(demo.base() + rq.path()))
                 .method(rq.method(), HttpRequest.BodyPublishers.ofString(body.toString()));
         rq.headers().forEach(b::header);
@@ -83,7 +83,7 @@ class FixtureReplayTest {
         assertThat(res.statusCode()).as(f.name() + " status: " + res.body()).isEqualTo(want.status());
         want.headers().forEach((k, v) -> assertThat(res.headers().firstValue(k)).as(k).hasValue(v));
         List<String> got = res.body().lines().filter(l -> !l.isBlank() && !l.contains("\"type\":\"ping\"")).toList();
-        List<String> expected = want.lines().stream().filter(l -> !l.contains("\"type\":\"ping\"")).map(Demo::expected).toList();
+        List<String> expected = want.lines().stream().filter(l -> !l.contains("\"type\":\"ping\"")).toList();
         assertThat(got).as(f.name() + " lines " + res.body()).hasSameSizeAs(expected);
         for (int i = 0; i < got.size(); i++) {
             match(MAPPER.readTree(expected.get(i)), MAPPER.readTree(got.get(i)), bound);

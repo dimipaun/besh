@@ -219,20 +219,6 @@ public final class Demo implements AutoCloseable {
         besh.close();
     }
 
-    /**
-     * Two fixture texts are stale against the engine (reported to the owner; the fixtures are ask-first): scripts say
-     * {@code t2r --csv} but the spec's example, and the engine, need {@code --header} to name fields, and the engine
-     * lists commands without a description. The replays apply these two rewrites and nothing else.
-     */
-    public static String script(String script) {
-        return script.replace("t2r --csv", "t2r --csv --header");
-    }
-
-    /** See {@link #script}: the expected candidate description is empty in the engine. */
-    public static String expected(String line) {
-        return line.replace("\"description\":\"Read a staged file\"", "\"description\":\"\"");
-    }
-
     /** A raw streaming POST, to read some events and then drop the connection. */
     public static final class Stream implements AutoCloseable {
         private final Socket socket;

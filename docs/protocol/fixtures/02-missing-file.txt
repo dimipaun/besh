@@ -4,7 +4,7 @@ Content-Type: application/x-besh
 Authorization: Bearer test-token-not-secret
 
 
-cat @./users.csv | t2r --csv
+cat @./users.csv | t2r --csv --header
 <<< 428
 Content-Type: application/json
 
@@ -15,7 +15,7 @@ Authorization: Bearer test-token-not-secret
 
 File: ./users.csv=<upload-url>
 
-cat @./users.csv | t2r --csv
+cat @./users.csv | t2r --csv --header
 <<< 200
 Content-Type: application/x-ndjson
 
