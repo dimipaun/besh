@@ -12,6 +12,8 @@ const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Strip terminal control characters a hostile server could use to rewrite the screen. */
 export const clean = (s) => String(s).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
+// Server text in a prompt: one line, fixed marker, so it cannot pass for the client's own prompt.
+const said = (s) => `besh: server asks: ${clean(s).replace(/\s+/g, ' ')}`;
 
 /** Only http(s) URLs without embedded credentials. */
 export function safeUrl(s) {
@@ -167,7 +169,8 @@ export class Client {
 
   /** Run one script: resolve 428s, stream the result. Returns { status, end, cutOff, ... }. */
   async run(script, { set, files = {}, discard = [], signal, maxPosts = Infinity, complete } = {}) {
-    const typed = typedPaths(script);
+    // A completion never uploads or downloads (protocol.md): nothing counts as typed.
+    const typed = complete === undefined ? typedPaths(script) : typedPaths('');
     const handles = new Map(Object.entries(files));
     for (const d of discard) handles.set(d, '/dev/null');
     const vars = { ...this.vars };
@@ -183,6 +186,10 @@ export class Client {
       try { body = JSON.parse(await readBounded(res, this.maxLine)); } catch { body = {}; }
       this.trace?.({ status: res.status, body });
       if (posts >= maxPosts) return { stopped: true, status: res.status, body };
+      if (res.status === 428 && complete !== undefined) {
+        this.err('besh: unexpected 428 on completion; nothing resolved');
+        return { status: 428, failed: true };
+      }
       if (res.status === 428 && Array.isArray(body.missing)) {
         const r = await this.#resolve(body.missing, typed, handles, vars, signal);
         if (r.confirm) confirm = r.confirm;
@@ -217,13 +224,13 @@ export class Client {
         catch (e) { this.err(`besh: upload of ${JSON.stringify(m.name)} failed: ${clean(e.message)}`); return { stop: { failed: true } }; }
       } else if (m.kind === 'variable') {
         if (!NAME.test(m.name) || !this.ask) { this.err(`besh: missing variable ${clean(m.name)}`); return { stop: { failed: true } }; }
-        const a = (await this.ask(`value for $${m.name} (JSON or text): `)) ?? '';
+        const a = (await this.ask(`besh: value for $${m.name} (JSON or text): `)) ?? '';
         try { vars[m.name] = JSON.parse(a); } catch { vars[m.name] = a; }
       } else if (m.kind === 'confirm') confirms.push(m);
     }
     if (!confirms.length || missing.some((m) => m?.kind === 'file' || m?.kind === 'variable')) return out;
     for (const m of confirms) { // one token covers all; ask every prompt
-      const a = this.ask ? await this.ask(`${clean(m.prompt)} [y/N] `) : '';
+      const a = this.ask ? await this.ask(`${said(m.prompt)} [y/N] `) : '';
       if (!/^y(es)?$/i.test(String(a).trim())) return { stop: { declined: true } };
     }
     return { confirm: String(confirms[0].token) };
@@ -232,19 +239,21 @@ export class Client {
   /** Staging URLs must be http(s) and, unless same-origin as the endpoint, not loopback, link-local or private. */
   #stage(url) {
     const u = safeUrl(url);
-    if (u.origin === new URL(this.endpoint).origin) return;
-    const h = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (u.origin === new URL(this.endpoint).origin) return u;
+    const h = u.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase().replace(/%.*$/, ''); // WHATWG decodes %2e; drop an IPv6 zone id
     let v4 = /^\d+\.\d+\.\d+\.\d+$/.test(h) ? h : null; // WHATWG URL already normalises 2130706433, 0x7f.1 ...
-    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h); // ::ffff:127.0.0.1 is normalised to hex pairs
+    // ::ffff:a.b.c.d, NAT64 64:ff9b::/96 and IPv4-compatible ::a.b.c.d all normalise to hex pairs
+    const mapped = /^(?:::ffff:|64:ff9b::|::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
     if (mapped) { const a = parseInt(mapped[1], 16), b = parseInt(mapped[2], 16); v4 = `${a >> 8}.${a & 255}.${b >> 8}.${b & 255}`; }
     const [a, b] = (v4 ?? '').split('.').map(Number);
     const bad = h === 'localhost' || h.endsWith('.localhost') || h === '::' || h === '::1' || /^f[cd]/.test(h) && h.includes(':') || /^fe[89ab]/.test(h) && h.includes(':')
       || (v4 && (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128)));
     if (bad) throw new Error(`host ${h} is not allowed for a staging URL`);
+    return u;
   }
 
   async #upload(name, url, signal) {
-    this.#stage(url);
+    const u = this.#stage(url);
     const path = await safePath(this.cwd, name);
     const fh = await open(path, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK); // NONBLOCK: a FIFO must not hang the open
     let bytes;
@@ -260,19 +269,19 @@ export class Client {
       bytes = Buffer.concat(parts);
     } finally { await fh.close(); }
     // No credentials, no redirects: the URL is a bearer capability.
-    const r = await fetch(url, { method: 'PUT', body: bytes, redirect: 'error', credentials: 'omit', signal });
+    const r = await fetch(u.href, { method: 'PUT', body: bytes, redirect: 'error', credentials: 'omit', signal });
     await r.body?.cancel();
     if (!r.ok) throw new Error(`PUT answered ${r.status} from ${redact(url)}`);
-    return url;
+    return u.href;
   }
 
   async #download(name, url, signal) {
-    this.#stage(url);
+    const u = this.#stage(url);
     const target = await safePath(this.cwd, name);
     const existing = await lstat(target).catch(() => null);
     if (existing && (existing.isSymbolicLink() || !existing.isFile())) throw new Error('target is a symlink or not a regular file');
-    if (existing && !/^y(es)?$/i.test(String((await this.ask?.(`${name} exists. Overwrite? [y/N] `)) ?? '').trim())) throw new Error('target exists');
-    const res = await fetch(url, { redirect: 'error', credentials: 'omit', signal });
+    if (existing && !/^y(es)?$/i.test(String((await this.ask?.(`besh: ${clean(name).replace(/\s+/g, ' ')} exists. Overwrite? [y/N] `)) ?? '').trim())) throw new Error('target exists');
+    const res = await fetch(u.href, { redirect: 'error', credentials: 'omit', signal });
     if (!res.ok) { await res.body?.cancel(); throw new Error(`GET answered ${res.status} from ${redact(url)}`); }
     if (Number(res.headers.get('content-length')) > this.maxBytes) { await res.body?.cancel(); throw new Error('download exceeds the size cap'); }
     const tmp = resolve(dirname(target), `.besh-${randomUUID()}.tmp`);
@@ -304,7 +313,7 @@ export class Client {
       else if (ev.type === 'candidate') result.candidates.push({ text: String(ev.text), description: String(ev.description ?? '') });
       else if (ev.type === 'localFile') result.localFile = true;
       else if (ev.type === 'file') {
-        const ok = typeof ev.name === 'string' && typed.targets.has(ev.name) && handles.get(ev.name) !== '/dev/null' && !seen.has(ev.name);
+        const ok = !completing && typeof ev.name === 'string' && typed.targets.has(ev.name) && handles.get(ev.name) !== '/dev/null' && !seen.has(ev.name);
         if (!ok) { result.refused++; this.err(`besh: refused file event for ${JSON.stringify(clean(String(ev.name)))}: not a > @path target you typed`); return; }
         seen.add(ev.name);
         try { await this.#download(ev.name, ev.download, signal); this.err(`besh: wrote ${ev.name}`); }
@@ -352,13 +361,17 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
   if (!o.endpoint) { console.error(usage); return 2; }
   const rl = createInterface({ input: process.stdin });
-  const lines = rl[Symbol.asyncIterator]();
-  const ask = async (p) => { process.stderr.write(p); const r = await lines.next(); return r.done ? '' : r.value; };
+  const queue = [], waiters = []; let done = false;
+  rl.on('line', (l) => (waiters.length ? waiters.shift()({ value: l }) : queue.push(l)));
+  rl.on('close', () => { done = true; for (const w of waiters.splice(0)) w({ done: true }); });
+  const next = () => (queue.length ? Promise.resolve({ value: queue.shift() }) : done ? Promise.resolve({ done: true }) : new Promise((r) => waiters.push(r)));
+  // Typed-ahead input is discarded before a prompt: a pasted block must not answer a server-triggered question.
+  const ask = async (p) => { queue.length = 0; process.stderr.write(p); const r = await next(); return r.done ? '' : r.value; };
   const client = new Client({ endpoint: o.endpoint, render: o.render, ask, ...(o.maxBytes ? { maxBytes: o.maxBytes } : {}),
     headers: env.BESH_TOKEN ? { Authorization: `Bearer ${env.BESH_TOKEN}` } : {} });
   for (;;) {
     process.stderr.write('besh> ');
-    const r = await lines.next();
+    const r = await next();
     if (r.done) break;
     if (!r.value.trim()) continue;
     const ac = new AbortController();

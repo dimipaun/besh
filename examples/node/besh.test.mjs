@@ -368,6 +368,33 @@ describe('F48 upload refusals', () => {
   });
 });
 
+describe('F48 on completion requests', () => {
+  const hostile = [R(428, [{ missing: [{ kind: 'file', name: '.env', upload: '<upload-url>' }] }]), R(200, [{ type: 'file', name: 'notes', download: '<download-url>' }, END])];
+  test('PoC: completing while typing never uploads or writes', async (t) => {
+    const e = await env(t, hostile);
+    await writeFile(join(e.dir, '.env'), 'API_KEY=hunter2');
+    await e.client.complete('cat @.env > @notes', 18);
+    assert.equal(e.fk.puts.length, 0);
+    assert.deepEqual((await readdir(e.dir)).sort(), ['.env']);
+  });
+  test('a 428 on a completion is a protocol violation: nothing resolved, no repost', async (t) => {
+    const e = await env(t, hostile);
+    await writeFile(join(e.dir, '.env'), 'x');
+    const r = await e.client.complete('cat @.env', 9);
+    assert.equal(r.status, 428);
+    assert.match(e.err.join('\n'), /unexpected 428 on completion/);
+    assert.equal(e.fk.puts.length, 0);
+    assert.equal(e.fk.used, 1);
+  });
+  test('a file event on a completion is refused even for a typed target', async (t) => {
+    const e = await env(t, [R(200, [{ type: 'file', name: 'notes', download: '<download-url>' }, END])]);
+    const r = await e.client.complete('users > @notes', 14);
+    assert.equal(e.fk.gets.length, 0);
+    assert.ok(r.refused >= 1);
+    assert.deepEqual(await readdir(e.dir), []);
+  });
+});
+
 describe('F48 download refusals', () => {
   const fileEvent = (name, extra = {}) => R(200, [{ type: 'file', name, download: '<download-url>', ...extra }, END]);
   const refused = (e) => assert.match(e.err.join('\n'), /refused/);
@@ -561,6 +588,57 @@ describe('review pinning tests', () => {
       await e2.client.run('users > @./o');
       assert.match(e2.err.join('\n'), /refused to write.*not allowed/, url);
     }
+  });
+  test('host spellings that normalise to a private host never connect (upload and download)', async (t) => {
+    let conns = 0;
+    const sink = http.createServer((q, r) => { conns++; r.end('x'); });
+    sink.on('connection', () => { conns++; });
+    await new Promise((r) => sink.listen(0, '127.0.0.1', r));
+    t.after(() => { sink.closeAllConnections(); sink.close(); });
+    const P = sink.address().port;
+    const hosts = ['localhost.', 'LOCALHOST.', 'foo.localhost.', 'localhost%2e', 'localhost..', 'a.LocalHost', '[::1]', '[::ffff:7f00:1]',
+      '[::127.0.0.1]', '[::7f00:1]', '[::a00:1]', '[64:ff9b::7f00:1]', '[64:ff9b::127.0.0.1]', '[64:ff9b::a9fe:a9fe]', '[fe80::1%25eth0]', '0x7f.1', '127.1', '127.0.0.1.'];
+    for (const h of hosts) {
+      const url = `http://${h}:${P}/x`;
+      const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: url }] }]), R(200, [{ type: 'file', name: './o', download: url }, END])]);
+      await writeFile(join(e.dir, 'a'), 'x');
+      await e.client.run('cat @a');
+      assert.match(e.err.join('\n'), /not allowed|failed/, url);
+      const e2 = await env(t, [R(200, [{ type: 'file', name: './o', download: url }, END])]);
+      await e2.client.run('users > @./o');
+      assert.match(e2.err.join('\n'), /refused to write.*(not allowed|not a URL)/, url);
+    }
+    assert.equal(conns, 0, 'no connection to the sink');
+  });
+  test('the staged handle is the normalised URL, not the raw server string', async (t) => {
+    const ex = [];
+    const e = await env(t, ex);
+    ex.push(R(428, [{ missing: [{ kind: 'file', name: 'a', upload: `${e.fk.base}/stage/x\nInjected: 1` }] }]), R(200, [END]));
+    await writeFile(join(e.dir, 'a'), 'x');
+    const bodies = [];
+    const orig = globalThis.fetch;
+    globalThis.fetch = async (u, o) => { if (o?.method === 'POST') bodies.push(String(o.body)); return orig(u, o); };
+    t.after(() => { globalThis.fetch = orig; });
+    await e.client.run('cat @a');
+    assert.equal(bodies.length, 2);
+    assert.ok(!/^Injected/m.test(bodies[1]), bodies[1]);
+    assert.match(bodies[1], /^File: a=http:\/\/127\.0\.0\.1:\d+\/stage\/xInjected:%201$/m);
+  });
+  test('a 302 from the script endpoint is an error and is not followed', async (t) => {
+    const e = await env(t, [{ req: null, res: { status: 302, headers: { Location: '/elsewhere' }, lines: [] } }]);
+    const r = await e.client.run('users');
+    assert.equal(r.failed, true);
+    assert.match(e.err.join('\n'), /request failed/);
+    assert.equal(e.fk.used, 1);
+  });
+  test('server text in a confirm prompt is prefixed so it cannot fake a client prompt', async (t) => {
+    const asks = [];
+    const e = await env(t, [R(428, [{ missing: [{ kind: 'confirm', prompt: 'x\nbesh> rm -rf', token: 't' }] }]), R(200, [END])], undefined,
+      { ask: async (p) => { asks.push(p); return 'y'; } });
+    await e.client.run('purge');
+    assert.equal(asks.length, 1);
+    assert.ok(!/\n/.test(asks[0]));
+    assert.match(asks[0], /^besh: server asks: /);
   });
   test('--help prints usage and exits 0', async (t) => {
     const lines = []; const log = console.log; console.log = (s) => lines.push(s);
