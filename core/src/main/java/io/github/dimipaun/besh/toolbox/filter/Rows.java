@@ -3,6 +3,8 @@ package io.github.dimipaun.besh.toolbox.filter;
 import io.github.dimipaun.besh.api.Context;
 import io.github.dimipaun.besh.api.Output;
 import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.record.RecordSize;
+import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.util.Comparator;
 import java.util.Map;
 
@@ -59,6 +61,26 @@ final class Rows {
         if (size <= max) return false;
         out.err(cmd + ": more than " + max + " rows to buffer (limit maxBufferedRows)");
         return true;
+    }
+
+    /** A row a command keeps, with what it holds of the memory budget. */
+    record Kept(Record row, long cost) {
+    }
+
+    /**
+     * Reserves the budget for keeping {@code v} past the current row and returns the cost to give back with
+     * {@code ctx.release}. If the budget refuses, the run fails (status 1, fixed text) through {@link SizeBudgetExceeded};
+     * callers release what they hold in a {@code finally}.
+     */
+    static long keep(Object v, Context ctx) {
+        return keep(v, 0, ctx);
+    }
+
+    /** As {@link #keep(Object, Context)}, for a value kept together with {@code extra} bytes of bookkeeping. */
+    static long keep(Object v, long extra, Context ctx) {
+        long cost = RecordSize.cost(v, ctx.limits()) + extra;
+        if (!ctx.charge(cost)) throw new SizeBudgetExceeded();
+        return cost;
     }
 
     static Object get(Map<String, Object> fields, String dotted) {

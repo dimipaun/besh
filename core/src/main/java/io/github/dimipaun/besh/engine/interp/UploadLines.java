@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.dimipaun.besh.api.OrderedRecord;
 import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.spi.Limits;
+import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.io.IOException;
 import java.io.Reader;
 import java.util.Collection;
@@ -22,7 +23,7 @@ import java.util.Map;
  * token, depth, string and number bounds derived from {@code maxVariableBytes}.
  */
 final class UploadLines {
-    /** The line (or its parsed record) is over the bound. */
+    /** The line (or its parsed record) is itself over the bound; a full budget is {@link SizeBudgetExceeded}, not this. */
     static final class TooBig extends Exception {
         TooBig() {
             super(null, null, false, false);
@@ -41,9 +42,17 @@ final class UploadLines {
     long held;
     private long reserved;
 
+    /** True while a refused charge is worth waiting for: records this source queued are still draining. */
+    private final java.util.function.BooleanSupplier mayWait;
+
     UploadLines(Reader rd, Budget budget, Limits lim) {
+        this(rd, budget, lim, () -> false);
+    }
+
+    UploadLines(Reader rd, Budget budget, Limits lim, java.util.function.BooleanSupplier mayWait) {
         this.rd = rd;
         this.budget = budget;
+        this.mayWait = mayWait;
         this.max = lim.maxVariableBytes();
         this.depth = Math.max(lim.maxVarNestingDepth(), lim.maxLiteralNestingDepth());
         int cap = (int) Math.min(max, Integer.MAX_VALUE);
@@ -65,7 +74,14 @@ final class UploadLines {
         }
         for (; c != -1 && c != '\n'; c = rd.read()) {
             if (sb.length() == reserved) {
-                reserve();
+                try {
+                    reserve();
+                } catch (SizeBudgetExceeded e) {
+                    if (overMax(sb.length(), c)) { // a line that is itself too long is TooBig whatever else the budget holds
+                        throw new TooBig();
+                    }
+                    throw e;
+                }
             }
             sb.append((char) c);
         }
@@ -77,16 +93,45 @@ final class UploadLines {
         return sb.toString();
     }
 
+    /** Counts the rest of the line without keeping it: true if it ends up longer than the bound. */
+    private boolean overMax(long n, int c) throws IOException {
+        for (; c != -1 && c != '\n'; c = rd.read()) {
+            if (++n > max) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void reserve() throws TooBig {
-        long step = BLOCK;
-        while (!budget.tryCharge(step)) {
+        if (reserved >= max) { // the line itself is over the bound, whatever the budget holds
+            throw new TooBig();
+        }
+        long step = Math.min(BLOCK, max - reserved);
+        while (!charge(step)) {
             if (step == 1) {
-                throw new TooBig();
+                throw new SizeBudgetExceeded();
             }
             step = 1;
         }
         reserved += step;
         held += step;
+    }
+
+    /** Charges, waiting for the consumers to drain what this source queued; false once nothing more can drain (or on interrupt, which the flag tells). */
+    private boolean charge(long n) {
+        while (!budget.tryCharge(n)) {
+            if (!mayWait.getAsBoolean()) {
+                return false;
+            }
+            try {
+                Thread.sleep(1);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
     }
 
     private void give(long n) {
@@ -116,12 +161,12 @@ final class UploadLines {
     }
 
     private void chargeExtra(long n) throws TooBig {
-        if (n < 0 || n > max) { // negative: nested too deeply
+        if (n < 0 || held + n > max) { // negative: nested too deeply; else the line and its record alone are over the bound
             throw new TooBig();
         }
         if (n > 0) {
-            if (!budget.tryCharge(n)) {
-                throw new TooBig();
+            if (!charge(n)) {
+                throw new SizeBudgetExceeded();
             }
             held += n;
         }

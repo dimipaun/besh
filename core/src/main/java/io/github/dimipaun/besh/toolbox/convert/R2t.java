@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.dimipaun.besh.api.*;
 import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.record.RecordSize;
+import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.util.*;
 import java.util.regex.Pattern;
 import picocli.CommandLine.Command;
@@ -33,6 +35,8 @@ public class R2t implements ShellCommand {
                 return 0;
             }
             List<Object> all = new ArrayList<>();
+            long held = 0; // --json keeps every row until the end
+            try {
             List<String> header = null;
             for (Record r; (r = in.read()) != null;) {
                 if (ctx.isCancelled()) return ConvertCommands.CANCELLED;
@@ -41,6 +45,9 @@ public class R2t implements ShellCommand {
                         out.err("r2t: more than " + ctx.limits().maxBufferedRows() + " records for --json");
                         return 1;
                     }
+                    long cost = RecordSize.cost(r, ctx.limits());
+                    if (!ctx.charge(cost)) throw new SizeBudgetExceeded();
+                    held += cost;
                     all.add(r.fields());
                 } else if (csv) {
                     if (header == null) {
@@ -59,8 +66,15 @@ public class R2t implements ShellCommand {
                     if (!out.print(line)) return 0;
                 }
             }
-            if (json) out.print(JSON.writeValueAsString(all));
+            if (json) {
+                if (!ctx.charge(held)) throw new SizeBudgetExceeded(); // the text built below is about as big as the rows it renders
+                held *= 2;
+                out.print(JSON.writeValueAsString(all));
+            }
             return 0;
+            } finally {
+                ctx.release(held);
+            }
         } catch (JsonProcessingException e) {
             out.err("r2t: a value cannot be written as JSON");
             return 1;

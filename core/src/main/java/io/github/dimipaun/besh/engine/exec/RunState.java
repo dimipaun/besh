@@ -55,8 +55,9 @@ final class RunState {
         return cause.get();
     }
 
-    void cancel(Cause c) {
-        cause.compareAndSet(Cause.NONE, c);
+    /** True if this call set the cause (it was the first); false if another cause already won. */
+    boolean cancel(Cause c) {
+        return cause.compareAndSet(Cause.NONE, c);
     }
 
     /** True once cancelled for any reason; also notices a passed deadline, a cancelled caller context or an interrupted caller. */

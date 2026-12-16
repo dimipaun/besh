@@ -8,6 +8,7 @@ import io.github.dimipaun.besh.expr.ExpressionEvaluationException;
 import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.spi.Auditor;
 import io.github.dimipaun.besh.util.RegexBudgetExceeded;
+import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -41,6 +42,8 @@ final class AuditedCommand implements ShellCommand {
             out.err(pos + ": " + name + ": expression limit, deadline or cancellation");
         } catch (RegexBudgetExceeded e) {
             out.err(pos + ": " + name + ": regex budget exceeded");
+        } catch (SizeBudgetExceeded e) {
+            throw e; // audited (status 1) in the finally; the executor fails the run with the fixed size text
         } catch (RuntimeException | StackOverflowError e) {
             out.err(pos + ": " + name + ": command failed");
         } finally {

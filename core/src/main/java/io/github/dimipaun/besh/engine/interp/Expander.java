@@ -1,5 +1,6 @@
 package io.github.dimipaun.besh.engine.interp;
 
+import io.github.dimipaun.besh.record.RecordSize;
 import io.github.dimipaun.besh.api.OrderedRecord;
 import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.lang.Position;
@@ -25,12 +26,9 @@ final class Expander {
     private static final Object MISSING = new Object();
     private static final Pattern BRACED = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*");
 
-    /** Test hook: how many sizes were computed by walking (a cached size does not count). */
-    static final java.util.concurrent.atomic.AtomicLong WALKS = new java.util.concurrent.atomic.AtomicLong();
-
     /** Physical overhead charged per record, map or list (a text record is ~250 bytes in memory), and floor per element or String. */
-    static final int CONTAINER = 64;
-    static final int ELEMENT = 16;
+    static final int CONTAINER = RecordSize.CONTAINER;
+    static final int ELEMENT = RecordSize.ELEMENT;
 
     private final Run run;
     /**
@@ -163,24 +161,12 @@ final class Expander {
 
     /** Logical size of a value, counting past {@code cap} no further; Long.MAX_VALUE if it nests deeper than {@code maxDepth}. */
     static long size(Object v, long cap, int maxDepth) {
-        long[] n = {0};
-        try {
-            walk(v, n, cap, 0, maxDepth);
-        } catch (TooDeep e) {
-            return Long.MAX_VALUE;
-        }
-        return n[0];
+        return RecordSize.size(v, cap, maxDepth, o -> o instanceof BlockHandle h ? h.store().used + h.store().copyCost() : -1);
     }
 
     /** Values nest as deep as a literal may be written (the parser's bound), so the walk's recursion is bounded too. */
     private int depthLimit() {
         return Math.max(run.s.cfg.limits.maxVarNestingDepth(), run.s.cfg.limits.maxLiteralNestingDepth());
-    }
-
-    private static final class TooDeep extends RuntimeException {
-        TooDeep() {
-            super(null, null, false, false);
-        }
     }
 
     /** A lone unquoted literal in a record or list literal is a JSON scalar; anything else stays text. */
@@ -211,52 +197,6 @@ final class Expander {
             // falls through to the same refusal
         }
         throw new ScriptError(l.position(), "number is not finite", true);
-    }
-
-    /** Logical byte size of a value; stops counting once it passes {@code cap} and refuses nesting past {@code maxDepth}. */
-    private static void walk(Object v, long[] n, long cap, int depth, int maxDepth) {
-        WALKS.incrementAndGet();
-        if (n[0] > cap) {
-            return;
-        }
-        if (v instanceof BlockHandle h) { // a block keeps its variables alive: it costs what its snapshot holds
-            n[0] += h.store().used + h.store().copyCost();
-            return;
-        }
-        if ((v instanceof Map || v instanceof Iterable || v instanceof Record) && depth >= maxDepth) {
-            throw new TooDeep();
-        }
-        if (v instanceof String s) {
-            n[0] += ELEMENT + (s.length() > cap ? cap + 1 : s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
-        } else if (v instanceof Record r) {
-            n[0] += CONTAINER;
-            walk(r.isText() ? r.line() : r.fields(), n, cap, depth, maxDepth);
-        } else if (v instanceof Map<?, ?> m) {
-            n[0] += CONTAINER;
-            for (Map.Entry<?, ?> e : m.entrySet()) {
-                n[0] += 2 * ELEMENT;
-                walk(e.getKey(), n, cap, depth + 1, maxDepth);
-                walk(e.getValue(), n, cap, depth + 1, maxDepth);
-                if (n[0] > cap) {
-                    return;
-                }
-            }
-        } else if (v instanceof Iterable<?> it) {
-            n[0] += CONTAINER;
-            for (Object o : it) {
-                n[0] += ELEMENT;
-                walk(o, n, cap, depth + 1, maxDepth);
-                if (n[0] > cap) {
-                    return;
-                }
-            }
-        } else if (v instanceof BigInteger b) { // a 999-digit number is ~470 bytes, not 16
-            n[0] += 32 + b.bitLength() / 8;
-        } else if (v instanceof java.math.BigDecimal d) {
-            n[0] += 64 + d.unscaledValue().bitLength() / 8;
-        } else {
-            n[0] += ELEMENT;
-        }
     }
 
     private Object part(WordPart p) {
@@ -344,6 +284,9 @@ final class Expander {
         }
         if (cap.budgetOut) {
             throw tooBig(c.position());
+        }
+        if (child.refusals.get() > 0) {
+            throw tooBig(c.position()); // any final refusal inside the capture: fatal, never a truncated value
         }
         if (cap.overflow) {
             throw new ScriptError(c.position(), "command substitution output exceeds the capture limit", true);

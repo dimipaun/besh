@@ -1,5 +1,6 @@
 package io.github.dimipaun.besh.engine.exec;
 
+import io.github.dimipaun.besh.Meter;
 import io.github.dimipaun.besh.api.Context;
 import io.github.dimipaun.besh.api.Executor.Stage;
 import io.github.dimipaun.besh.api.Output;
@@ -51,6 +52,11 @@ final class Fakes {
     }
 
     static Context ctx(io.github.dimipaun.besh.spi.Limits limits, AtomicBoolean cancelled) {
+        return ctx(limits, cancelled, Meter.unlimited());
+    }
+
+    /** A stage context whose Context.charge/release go to {@code meter}. */
+    static Context ctx(io.github.dimipaun.besh.spi.Limits limits, AtomicBoolean cancelled, Meter meter) {
         return (Context) Proxy.newProxyInstance(Context.class.getClassLoader(), new Class<?>[] {Context.class},
                 (p, m, a) -> switch (m.getName()) {
                     case "isCancelled" -> cancelled.get();
@@ -59,6 +65,9 @@ final class Fakes {
                     case "rawArgs" -> List.of();
                     case "variables" -> Map.of();
                     case "user" -> "tester";
+                    case "charge" -> meter.charge((Long) a[0]);
+                    case "release" -> { meter.release((Long) a[0]); yield null; }
+                    case "refused" -> { meter.refused(); yield null; }
                     default -> throw new UnsupportedOperationException(m.getName());
                 });
     }

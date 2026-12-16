@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +39,8 @@ final class Run {
     int last;
     boolean stop;
     boolean fatal;
+    /** Final budget refusals of the stages of THIS run's pipelines: a condition or capture compares it, so no sibling run can blame it. */
+    final java.util.concurrent.atomic.AtomicLong refusals = new java.util.concurrent.atomic.AtomicLong();
 
     Run(Session s, Store store, Output out, int depth, int last) {
         this.s = s;
@@ -154,7 +157,9 @@ final class Run {
                 return 0;
             }
             case If i -> {
+                long refused = refusals.get();
                 int c = exec(i.condition(), true);
+                failIfRefused(c, refused, i.position());
                 if (stop) {
                     return c;
                 }
@@ -170,8 +175,13 @@ final class Run {
             case While w -> {
                 int st = 0;
                 while (!stop) {
+                    long refused = refusals.get();
                     int c = exec(w.condition(), true);
+                    failIfRefused(c, refused, w.position());
                     if (stop || c != 0) {
+                        if (stop) {
+                            st = c; // a fatal condition ends the loop with its own status, as `if` does
+                        }
                         break;
                     }
                     s.step(w.position());
@@ -207,10 +217,18 @@ final class Run {
     }
 
     /** Resolves, authorizes and binds each stage in order, then executes; a denied or unknown command runs nothing. */
+    /** A condition the budget cut reads as neither true nor false: the run ends (its pipeline already said why). */
+    private void failIfRefused(int status, long refusalsBefore, Position pos) {
+        if (!fatal && refusals.get() > refusalsBefore) { // a fatal condition already said why
+            throw Expander.tooBig(pos); // the fixed line, positioned: a refused condition is never a silent end
+        }
+    }
+
     private int pipeline(List<Node> els, boolean checked) {
         if (els.size() > s.cfg.limits.maxPipelineDepth()) {
             throw new ScriptError(els.get(0).position(), "pipeline has too many stages", true);
         }
+        long refusedBefore = refusals.get();
         List<Executor.Stage> stages = new ArrayList<>();
         Output finalOut = out;
         FileOutput file = null;
@@ -261,7 +279,8 @@ final class Run {
                         if (!first) {
                             throw new ScriptError(r.position(), "input redirect is only allowed on the first command", false);
                         }
-                        stages.add(stage(inputSource(r, info.get().accepts() == InputKind.RECORDS), List.of(), r.position()));
+                        boolean recs = info.get().accepts() == InputKind.RECORDS;
+                        stages.add(source(sc -> inputSource(r, recs, sc), r.position()));
                     } else {
                         if (!lastStage) {
                             throw new ScriptError(r.position(), "output redirect is only allowed on the last command", false);
@@ -281,6 +300,12 @@ final class Run {
                 out.err(els.get(0).position() + ": command failed");
                 st = 1;
                 crashed = true;
+            } finally {
+                for (Executor.Stage sg : stages) { // settle what the stages kept; an abandoned stage can no longer charge
+                    if (sg.context() instanceof StageContext sc) {
+                        sc.close();
+                    }
+                }
             }
             if (s.dead) { // a block died of a fatal error: the run ends with status 1
                 stop = fatal = true;
@@ -296,6 +321,9 @@ final class Run {
                         s.dropDownload(downloadPath);
                     }
                 }
+            }
+            if (st == 0 && refusals.get() > refusedBefore) {
+                st = 1; // a refused block cut its data: a later stage must not turn that into success
             }
             return finish(st, checked);
         } finally {
@@ -322,12 +350,22 @@ final class Run {
         return status;
     }
 
+    /** A stage whose command needs its own context (an input redirect's source waits on what its pipe holds). */
+    private Executor.Stage source(java.util.function.Function<StageContext, ShellCommand> make, Position pos) {
+        Map<String, Object> snap = store.snapshot();
+        if (snap == null) {
+            throw Expander.tooBig(pos);
+        }
+        StageContext sc = new StageContext(s, snap, List.of(), depth, refusals);
+        return new Executor.Stage(make.apply(sc), sc);
+    }
+
     private Executor.Stage stage(ShellCommand c, List<Object> args, Position pos) {
         Map<String, Object> snap = store.snapshot(); // one copy per store version, shared by every stage
         if (snap == null) {
             throw Expander.tooBig(pos);
         }
-        return new Executor.Stage(c, new StageContext(s, snap, args, depth));
+        return new Executor.Stage(c, new StageContext(s, snap, args, depth, refusals));
     }
 
     private ShellCommand source(Object v, Position pos) {
@@ -362,7 +400,7 @@ final class Run {
         throw new ScriptError(r.position(), "a local redirect needs a literal @path", false);
     }
 
-    private ShellCommand inputSource(Redirect r, boolean records) {
+    private ShellCommand inputSource(Redirect r, boolean records, StageContext sc) {
         String name = r.local() ? s.stageInput(localPath(r), r.position())
                 : ex.text(ex.single(r.target(), "a redirect source"), r.position());
         try {
@@ -373,7 +411,7 @@ final class Run {
         Position pos = r.position();
         return (in, o, ctx) -> {
             try (BufferedReader rd = new BufferedReader(new InputStreamReader(s.staged.open(name), StandardCharsets.UTF_8))) {
-                UploadLines lines = new UploadLines(rd, s.budget, s.cfg.limits);
+                UploadLines lines = new UploadLines(rd, s.budget, s.cfg.limits, () -> !ctx.isCancelled() && sc.held() > 0);
                 try {
                     for (String line; !ctx.isCancelled() && (line = lines.next()) != null; lines.release()) {
                         if (records) {
@@ -382,11 +420,13 @@ final class Run {
                             }
                             Record rec = lines.parse(line);
                             line = null; // the line is dropped once parsed
+                            lines.release(); // hand over: whoever queues or keeps the record charges it from here, no double count
                             if (!o.emit(rec)) {
                                 break;
                             }
                         } else {
                             lines.chargeText(line);
+                            lines.release(); // hand over, as above
                             if (!o.print(line)) {
                                 break;
                             }
@@ -396,6 +436,12 @@ final class Run {
                     lines.release(); // whatever the current line still holds, however the loop ended
                 }
                 return 0;
+            } catch (SizeBudgetExceeded e) {
+                ctx.refused(); // counted first: the sync executor cancels the stage on its own refusal
+                if (ctx.isCancelled() || Thread.currentThread().isInterrupted()) {
+                    return 1; // another stage failed first and said so: stop quietly
+                }
+                throw e; // the budget refused: this pipeline fails with the fixed text, the script goes on
             } catch (UploadLines.TooBig | StreamConstraintsException e) {
                 s.dead = true; // a limit, like the others, is fatal: the run ends with status 1
                 o.err(pos + ": " + UploadLines.TOO_BIG);
