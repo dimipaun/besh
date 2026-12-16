@@ -17,11 +17,16 @@ import io.github.dimipaun.besh.api.Record;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Compact JSON and NDJSON codec for {@link Record}. A text record renders as {@code {"line":...}}.
@@ -132,11 +137,13 @@ public final class RecordJson {
      * @throws IllegalArgumentException if a field is not serialisable or is a non-finite number
      */
     public String write(Record record) {
-        checkFinite(record.fields(), 1);
+        checkFinite(record.fields());
         try {
             return mapper.writeValueAsString(record.fields());
         } catch (JsonProcessingException e) {
             throw new IllegalArgumentException("record is not JSON-serialisable: " + e.getOriginalMessage(), e);
+        } catch (StackOverflowError e) { // backstop: checkFinite already bounds depth, but Jackson's own walk recurses
+            throw new IllegalArgumentException("record is not JSON-serialisable: nesting too deep");
         }
     }
 
@@ -158,7 +165,7 @@ public final class RecordJson {
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> m = mapper.treeToValue(node, LinkedHashMap.class);
-            checkFinite(m, 1);
+            checkFinite(m);
             return new OrderedRecord(m, false);
         } catch (JsonProcessingException e) {
             throw new IllegalArgumentException("invalid JSON: " + e.getOriginalMessage(), e);
@@ -210,16 +217,35 @@ public final class RecordJson {
         return out;
     }
 
-    private void checkFinite(Object v, int depth) {
-        if (v instanceof Double d && !Double.isFinite(d) || v instanceof Float f && !Float.isFinite(f)) {
-            throw new IllegalArgumentException("non-finite number is not valid JSON: " + v);
+    /**
+     * Walks the value without recursion, so the verdict never depends on the stack size: a non-finite number,
+     * nesting deeper than {@code maxDepth}, or a container reachable from itself fails. A shared (non-cyclic)
+     * container is fine. Messages never echo the values.
+     */
+    private void checkFinite(Object root) {
+        Set<Object> open = Collections.newSetFromMap(new IdentityHashMap<>());
+        Deque<Object[]> todo = new ArrayDeque<>();
+        todo.push(new Object[] {root, 1});
+        while (!todo.isEmpty()) {
+            Object[] f = todo.pop();
+            Object v = f[0];
+            int depth = (Integer) f[1];
+            if (depth < 0) { // leaving a container
+                open.remove(v);
+                continue;
+            }
+            if (v instanceof Double d && !Double.isFinite(d) || v instanceof Float x && !Float.isFinite(x)) {
+                throw new IllegalArgumentException("non-finite number is not valid JSON: " + v);
+            }
+            if (!(v instanceof Map || v instanceof Collection || v instanceof Record)) continue;
+            if (depth > maxDepth) {
+                throw new IllegalArgumentException("record is not JSON-serialisable: nesting deeper than " + maxDepth);
+            }
+            if (!open.add(v)) throw new IllegalArgumentException("record is not JSON-serialisable: cycle");
+            todo.push(new Object[] {v, -1});
+            if (v instanceof Record r) todo.push(new Object[] {r.fields(), depth}); // a Record and its fields are one JSON level
+            else if (v instanceof Map<?, ?> m) m.values().forEach(c -> todo.push(new Object[] {c, depth + 1}));
+            else ((Collection<?>) v).forEach(c -> todo.push(new Object[] {c, depth + 1}));
         }
-        boolean container = v instanceof Map || v instanceof Collection || v instanceof Record;
-        if (container && depth > maxDepth) {
-            throw new IllegalArgumentException("record is not JSON-serialisable: nesting deeper than " + maxDepth);
-        }
-        if (v instanceof Record r) checkFinite(r.fields(), depth); // a Record and its fields are one JSON level
-        else if (v instanceof Map<?, ?> m) m.values().forEach(x -> checkFinite(x, depth + 1));
-        else if (v instanceof Collection<?> c) c.forEach(x -> checkFinite(x, depth + 1));
     }
 }
