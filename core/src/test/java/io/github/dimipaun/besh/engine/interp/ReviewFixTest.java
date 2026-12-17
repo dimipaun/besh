@@ -221,6 +221,16 @@ class ReviewFixTest {
     }
 
     @Test
+    void aHostCommandThatOverflowsTheStackIsTheFixedNestedTooDeeplyRefusal() {
+        k.def("so", (in, out, ctx, a) -> { throw new StackOverflowError(); });
+        var r = k.run(p("so"));
+        assertThat(r.status()).isEqualTo(1);
+        assertThat(k.errs).hasSize(1).allMatch(e -> e.endsWith(": so: nested too deeply"));
+        assertThat(k.audit).hasSize(1);
+        assertThat(k.audit.get(0).status()).isEqualTo(1);
+    }
+
+    @Test
     void veryDeepListChainStopsCleanly() {
         Node cur = p("true");
         for (int i = 0; i < 20_000; i++) {
