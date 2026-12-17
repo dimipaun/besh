@@ -52,7 +52,7 @@ curl -N -H 'Content-Type: application/x-besh' -H 'Authorization: Bearer change-m
 Notes, honestly:
 
 - `Besh.http(...).authenticator(...)` is **required**: there is no default, and `start()` throws without one, so a server never starts unauthenticated. Replace the token check above with your real authentication.
-- Without a configured authorizer the shell denies every command (including the built-ins). Unknown and denied commands look the same to the caller.
+- Without a configured authorizer the shell denies every command (including the built-ins). Unknown and denied commands look the same to the caller, apart from the echoed command name.
 - By default the server binds to loopback on an ephemeral port at `/besh`; `start()` returns the port. Use `.transport(...)` to change that.
 - The staging endpoint (`/staging`, for `@file` uploads and `> @file` downloads) serves an in-memory stager and is **test-grade**. For real file transfer, give the shell your own `FileStager`. See [docs/embedding.md](docs/embedding.md).
 - The body is a header block, a blank line (mandatory), then the script, hence the leading `\n` above.

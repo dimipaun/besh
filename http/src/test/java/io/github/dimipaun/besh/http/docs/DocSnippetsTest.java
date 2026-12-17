@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -112,9 +113,13 @@ class DocSnippetsTest {
     private static final byte[] KEY = "doc-snippet-key-not-secret-0123456789".getBytes(StandardCharsets.UTF_8);
 
     private static String post(int port, String script) throws Exception {
+        return postBody(port, "\n" + script);
+    }
+
+    private static String postBody(int port, String body) throws Exception {
         HttpRequest r = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/besh"))
                 .header("Content-Type", "application/x-besh").header("Authorization", "Bearer change-me")
-                .POST(HttpRequest.BodyPublishers.ofString("\n" + script)).build();
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
         return HttpClient.newHttpClient().send(r, HttpResponse.BodyHandlers.ofString()).body();
     }
 
@@ -228,16 +233,27 @@ class DocSnippetsTest {
             }
         }
 
-        /** Run-time: the resolved arguments, after expansion. */
+        /**
+         * Run-time: the RAW tokens after expansion, options included (`head -n 2` arrives as ["-n", "2"], and a
+         * value from a variable may be a Number, not a String). A command's own options are its contract; this
+         * is where you enforce per-user limits. A command with no rule here is denied.
+         */
         @Override
         public boolean mayRun(String user, String command, List<Object> args) {
-            return args != null && mayRun(user, command) && args.stream().allMatch(RoleAuthorizer::argumentOk);
+            if (args == null || !mayRun(user, command)) {
+                return false;
+            }
+            try {
+                return ARGS.getOrDefault(command, a -> false).test(args);
+            } catch (RuntimeException e) {
+                return false;
+            }
         }
 
-        // Example policy: plain values only, none that look like an option. Write the rule each command needs.
-        private static boolean argumentOk(Object arg) {
-            return arg instanceof String s && s.length() <= 200 && s.matches("[\\w@./:][\\w@./:-]*");
-        }
+        // One rule per command; write the rule each command needs. Here: greet takes one plain word, head takes -n and 1-2 digits.
+        private static final Map<String, Predicate<List<Object>>> ARGS = Map.of(
+                "greet", a -> a.size() <= 1 && a.stream().allMatch(x -> x instanceof String s && s.matches("\\w{1,64}")),
+                "head", a -> a.size() == 2 && "-n".equals(a.get(0)) && String.valueOf(a.get(1)).matches("\\d{1,2}"));
     }
     // end snippet
 
@@ -246,10 +262,13 @@ class DocSnippetsTest {
         assertThat(javaBlocks("docs/agents.md")).contains(snippets().get("roleauthorizer"), snippets().get("agentwiring"),
                 snippets().get("authorizertest"));
         // snippet: authorizertest
-        Authorizer authorizer = new RoleAuthorizer(user -> "alice".equals(user) ? Set.of("greet") : Set.of());
+        Authorizer authorizer = new RoleAuthorizer(user -> "alice".equals(user) ? Set.of("greet", "echo") : Set.of());
         assertThat(authorizer.mayRun("alice", "greet")).isTrue();
+        assertThat(authorizer.mayRun("alice", "echo", List.of("hi"))).isFalse(); // allowed by name, but no argument rule
         assertThat(authorizer.mayRun("alice", "report")).isFalse(); // not granted
-        assertThat(authorizer.mayRun("alice", "greet", List.of("-rf"))).isFalse(); // option-like value
+        assertThat(authorizer.mayRun("alice", "greet", List.of("-rf"))).isFalse(); // fails greet's rule
+        assertThat(authorizer.mayRun("alice", "greet", List.of("there"))).isTrue();
+        assertThat(authorizer.mayRun("alice", "greet", null)).isFalse(); // null arguments
         assertThat(authorizer.mayRun(null, "greet")).isFalse(); // no user
         assertThat(authorizer.mayRun("mallory", "greet")).isFalse(); // unknown user
         Authorizer broken = new RoleAuthorizer(user -> {
@@ -272,6 +291,28 @@ class DocSnippetsTest {
             assertThat(denied).doesNotContain("\"status\":0");
             assertThat(denied.replace("greet", "X")).as("denied looks like unknown")
                     .isEqualTo(post(port, "nosuchcmd").replace("nosuchcmd", "X"));
+        }
+    }
+
+
+    @Test
+    void agentGuideAuthorizerThroughTheRealShell() throws Exception {
+        PermissionDirectory directory = user -> "alice".equals(user) ? Set.of("greet", "head", "echo") : Set.of();
+        Shell shell = Shell.builder().command(Greet.class).authorizer(new RoleAuthorizer(directory)).build();
+        try (Besh besh = Besh.http(shell).authenticator(h -> Optional.of("alice"))) {
+            int port = besh.start();
+            String ok = post(port, "greet there | head -n 2");
+            assertThat(ok).as(ok).contains("hello there").contains("\"status\":0");
+            String word = post(port, "greet \"hello world\"");
+            assertThat(word).as(word).doesNotContain("\"status\":0").contains("not available");
+            String noRule = post(port, "echo hi");
+            assertThat(noRule).as(noRule).doesNotContain("\"status\":0").contains("not available");
+            String tooMany = post(port, "greet there | head -n 200");
+            assertThat(tooMany).as(tooMany).doesNotContain("\"status\":0").contains("not available");
+            String num = postBody(port, "Var: limit=2\n\ngreet there | head -n $limit"); // a JSON number: not a String
+            assertThat(num).as(num).contains("hello there").contains("\"status\":0");
+            String big = postBody(port, "Var: limit=200\n\ngreet there | head -n $limit");
+            assertThat(big).as(big).doesNotContain("\"status\":0").contains("not available");
         }
     }
 

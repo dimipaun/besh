@@ -1,6 +1,6 @@
 # Integrating besh into a project (instructions for an AI coding agent)
 
-You were told to "integrate besh into this project". Follow this page. Read it, then [README.md](../README.md) and [embedding.md](embedding.md) (read these first); consult [api.md](api.md) for what each interface guarantees and [protocol.md](protocol.md) only if you write a client. The first release is 0.1.0; its coordinates resolve once that release is published.
+You were told to "integrate besh into this project". Follow this page. Read it, then read [README.md](../README.md) and [embedding.md](embedding.md) before you write code; consult [api.md](api.md) for what each interface guarantees and [protocol.md](protocol.md) only if you write a client. The first release is 0.1.0; its coordinates resolve once that release is published.
 
 ## 1. What besh is
 
@@ -13,7 +13,7 @@ Do not use it if the project is not on Java 21, if callers cannot be authenticat
 Ask these and wait for answers. Never guess them.
 
 1. **Which commands to expose.** List the candidates you found in the codebase and ask which, with what arguments. Start with the fewest.
-2. **How callers authenticate.** Which existing mechanism (session cookie, bearer token, mTLS header...) identifies the user?
+2. **How callers authenticate.** Which existing mechanism (session cookie, bearer token, mTLS header...) identifies the user? If browsers will call it with cookies, list only origins you own in the CORS allow-list (`RequestOptions.withOrigins(origins, credentials)`, exact origins, no wildcard) and pass `credentials` true only if you need it.
 3. **The permission model.** Which existing roles, ACLs or scopes decide who may do what? The `Authorizer` you write will consult it.
 4. **Where the audit log goes.** The default writes to the `besh.audit` logger; ask whether that is enough.
 
@@ -50,16 +50,16 @@ A command is a picocli `@Command` class that implements `ShellCommand` (or exten
 Do **not** ship `AllowListAuthorizer` for a real host. It allows commands by name for every authenticated user and ignores the `user` argument. Use it only for demos, tests, or when every authenticated user is meant to have the same powers. Implement the `Authorizer` interface instead. It has two methods:
 
 - `mayRun(user, command)`: the **plan-time** check by name. It runs for every command in a script (including inside blocks and substitutions) and also filters completion.
-- `mayRun(user, command, args)`: the **run-time** check, just before the command executes, with the **resolved** arguments (after expansion). A variable value starting with `-` reaches the command as an option, so validate the arguments here.
+- `mayRun(user, command, args)`: the **run-time** check, just before the command executes, with the **resolved** arguments (after expansion). The caller writes both the script and the variables, so an option smuggled in a variable gives them nothing they could not type directly. This check exists for per-user ARGUMENT rules (for example "bob may run `users` only with `-n <= 10`"); a host that must forbid a given option refuses it here. The arguments are the raw tokens, options included (`head -n 2` arrives as `["-n", "2"]`), and a value from a variable may be a number, not a String. A command's own declared options and values are its contract; the rule you write per command is where a host narrows it.
 
 Rules for your implementation:
 
 - Deny by default: return true only on a positive match.
 - Null-safe: `user`, `command` and `args` may be null; deny.
 - Never throw. (An exception from an `Authorizer` is treated as a deny by the shell, but do not rely on that.)
-- Never block. There is no plan-time deadline and the same check serves completion; a slow or hung lookup pins one of the user's request permits. Answer from a local cache, not a remote call.
+- Never block. There is no plan-time deadline and the same check serves completion; a slow or hung lookup pins one of the user's request permits. Answer from a local cache, not a remote call. The cost: a cached grant outlives a revocation until the cache refreshes, so keep the TTL short; a revocation takes effect at the next command after the refresh. Many request threads call the directory at once, so it must be thread-safe.
 - The `user` is whatever your `Authenticator` returned; it never comes from script variables.
-- Unknown and denied commands look identical to the caller. Do not add messages that tell them apart.
+- Unknown and denied commands look identical to the caller, apart from the echoed command name, at plan time (status 126, HTTP 403). Do not add messages that tell them apart. A run-time denial looks different (status 127, `not available`, with the script position): it only happens for a command the user is already allowed by name, so it reveals nothing about which commands exist.
 
 A complete example. `PermissionDirectory` stands for the host's existing permission model; replace it with the real thing:
 
@@ -89,16 +89,27 @@ static final class RoleAuthorizer implements Authorizer {
         }
     }
 
-    /** Run-time: the resolved arguments, after expansion. */
+    /**
+     * Run-time: the RAW tokens after expansion, options included (`head -n 2` arrives as ["-n", "2"], and a
+     * value from a variable may be a Number, not a String). A command's own options are its contract; this
+     * is where you enforce per-user limits. A command with no rule here is denied.
+     */
     @Override
     public boolean mayRun(String user, String command, List<Object> args) {
-        return args != null && mayRun(user, command) && args.stream().allMatch(RoleAuthorizer::argumentOk);
+        if (args == null || !mayRun(user, command)) {
+            return false;
+        }
+        try {
+            return ARGS.getOrDefault(command, a -> false).test(args);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
-    // Example policy: plain values only, none that look like an option. Write the rule each command needs.
-    private static boolean argumentOk(Object arg) {
-        return arg instanceof String s && s.length() <= 200 && s.matches("[\\w@./:][\\w@./:-]*");
-    }
+    // One rule per command; write the rule each command needs. Here: greet takes one plain word, head takes -n and 1-2 digits.
+    private static final Map<String, Predicate<List<Object>>> ARGS = Map.of(
+            "greet", a -> a.size() <= 1 && a.stream().allMatch(x -> x instanceof String s && s.matches("\\w{1,64}")),
+            "head", a -> a.size() == 2 && "-n".equals(a.get(0)) && String.valueOf(a.get(1)).matches("\\d{1,2}"));
 }
 ```
 
@@ -120,9 +131,11 @@ int port = besh.start();
 ## 7. NEVER
 
 - Never start the server unauthenticated.
+- Never expose the built-in transport beyond loopback directly: it is plain HTTP (the JDK `HttpServer`, no TLS), so bearer tokens and data would travel in cleartext. Put a TLS-terminating proxy in front.
 - Never bind beyond loopback, or put besh behind a reverse proxy, without reading [embedding.md "Proxies and buffering"](embedding.md#proxies-and-buffering-u5). The default binds to loopback; `.transport(...)` changes that.
 - Never expose a command that shells out, reads or writes files, or runs queries built from its arguments, unless the arguments are validated against a bounded set.
 - Never use the in-memory file stager for real file transfer; it is test-grade. Supply a `FileStager` over real storage ([embedding.md](embedding.md#files-and-the-staging-endpoint)).
+- Never run several nodes with a random confirmation key: behind a load balancer give every node the same `RequestOptions.withConfirmKey(key)` (32+ bytes, from your secret store; [embedding.md](embedding.md#confirmation-key-on-several-nodes-o1)).
 - Never raise a limit without a reason you can state to the user ([embedding.md](embedding.md#limits)).
 - Never log or audit secrets. Scripts are logged as typed and resolved arguments verbatim by the default `LoggingAuditor`; supply your own `Auditor` if arguments may carry secrets.
 - Never allow-list a command because it looks harmless. Allow the minimum.
@@ -140,10 +153,13 @@ int port = besh.start();
 2. **Authorizer unit tests.** Test the authorizer on its own:
 
 ```java
-Authorizer authorizer = new RoleAuthorizer(user -> "alice".equals(user) ? Set.of("greet") : Set.of());
+Authorizer authorizer = new RoleAuthorizer(user -> "alice".equals(user) ? Set.of("greet", "echo") : Set.of());
 assertThat(authorizer.mayRun("alice", "greet")).isTrue();
+assertThat(authorizer.mayRun("alice", "echo", List.of("hi"))).isFalse(); // allowed by name, but no argument rule
 assertThat(authorizer.mayRun("alice", "report")).isFalse(); // not granted
-assertThat(authorizer.mayRun("alice", "greet", List.of("-rf"))).isFalse(); // option-like value
+assertThat(authorizer.mayRun("alice", "greet", List.of("-rf"))).isFalse(); // fails greet's rule
+assertThat(authorizer.mayRun("alice", "greet", List.of("there"))).isTrue();
+assertThat(authorizer.mayRun("alice", "greet", null)).isFalse(); // null arguments
 assertThat(authorizer.mayRun(null, "greet")).isFalse(); // no user
 assertThat(authorizer.mayRun("mallory", "greet")).isFalse(); // unknown user
 Authorizer broken = new RoleAuthorizer(user -> {
@@ -152,7 +168,7 @@ Authorizer broken = new RoleAuthorizer(user -> {
 assertThat(broken.mayRun("alice", "greet")).isFalse(); // a failing lookup denies
 ```
 
-   Then, against the running endpoint, send a command the user is not granted and a command that does not exist, and assert the two responses are the same apart from the command name echoed back.
+   Then, against the running endpoint, send a command the user is not granted and a command that does not exist, and assert the two responses are the same apart from the command name echoed back. Also run real scripts (`greet there | head -n 2`, a quoted string, a number from a `Var:` header) and assert the argument rules allow what they should.
 3. **Audit.** The default `LoggingAuditor` writes one request entry per request and one command entry per executed command through `System.Logger` named `besh.audit` at INFO (entries vanish if that logger is set above INFO). A throwing authorizer logs a WARNING on `besh.authorizer` (exception class only). See [embedding.md](embedding.md#audit).
 
 ## 9. Reference
