@@ -17,18 +17,20 @@
 
 ## Authorization
 
-The shipped authorizer denies everything. `AllowListAuthorizer` allows commands by name, for every user, and can narrow one with a predicate over its resolved arguments:
+The shipped authorizer denies everything. A real host implements the `Authorizer` interface against its own roles, ACLs or scopes; it has two methods and should deny by default. `mayRun(user, command)` runs at plan time for every command in a script, including inside blocks and substitutions, and also filters completion. `mayRun(user, command, args)` runs just before each command with the resolved arguments. An authorizer that throws denies. The user comes from your `Authenticator`, never from script variables. [agents.md](agents.md) has a complete, compiling example.
+
+`AllowListAuthorizer` is the simple case, for a quickstart, tests, or a host where every authenticated user has the same powers: it allows commands by name, for every user (it ignores the `user`), and can narrow one with a predicate over its resolved arguments:
 
 ```java
 AllowListAuthorizer authorizer = AllowListAuthorizer.of("greet")
         .allowing("report", args -> args.isEmpty());
 ```
 
-`Authorizer.mayRun(user, command)` runs at plan time for every command in a script, including inside blocks and substitutions, and also filters completion. `mayRun(user, command, args)` runs just before each command with the resolved arguments. The allow-list's predicate is consulted at run time only, never at plan time, so a command it would refuse still plans and is offered in completion; an authorizer that throws denies. For per-user rules, implement `Authorizer` yourself (its plan-time `mayRun(user, command)` sees the user, the predicate does not). The user comes from your `Authenticator`, never from script variables.
+Its predicate is consulted at run time only, never at plan time, so a command it would refuse still plans and is offered in completion. For per-user rules, implement `Authorizer` yourself.
 
 **Keep the authorizer fast.** There is no deadline on `mayRun`. The plan-time check runs on the `besh-engine` thread (in `prepare` and again in `run`), the run-time check runs on the thread executing the command, and completion calls the plan-time check on the caller's thread. An authorizer that hangs holds that thread and one of the user's request permits (4 per user and 64 in total by default) until the request ends; if it also ignores interruption (non-interruptible), cancelling or a deadline cannot free it and the permit stays pinned indefinitely. Make it non-blocking: no remote call without its own timeout, ideally a local cache.
 
-**Option-like variable values.** A variable value that starts with `-` reaches the command's option parser (picocli) as an option, as in bash (`x=-rf` then `cmd $x`); besh adds no `--` boundary. A host that must forbid it refuses in the `AllowListAuthorizer` predicate, which receives the command's resolved arguments (`List<Object>`, after expansion), or validates in the command.
+**Option-like variable values.** A variable value that starts with `-` reaches the command's option parser (picocli) as an option, as in bash (`x=-rf` then `cmd $x`); besh adds no `--` boundary. A host that must forbid it refuses in the run-time `mayRun(user, command, args)` (or the `AllowListAuthorizer` predicate), which receives the command's resolved arguments (`List<Object>`, after expansion), or validates in the command.
 
 ## Audit
 

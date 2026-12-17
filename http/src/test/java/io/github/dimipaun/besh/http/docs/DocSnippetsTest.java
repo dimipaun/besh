@@ -19,6 +19,8 @@ import io.github.dimipaun.besh.http.protocol.request.RequestOptions;
 import io.github.dimipaun.besh.security.AllowListAuthorizer;
 import io.github.dimipaun.besh.security.DefaultLimits;
 import io.github.dimipaun.besh.spi.Auditor;
+import io.github.dimipaun.besh.spi.Authenticator;
+import io.github.dimipaun.besh.spi.Authorizer;
 import io.github.dimipaun.besh.spi.ContextPropagator;
 import java.io.IOException;
 import java.net.URI;
@@ -34,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
@@ -41,9 +44,9 @@ import picocli.CommandLine.Command;
 import picocli.CommandLine.Parameters;
 
 /**
- * Compiles and runs the Java shown in README.md and docs/embedding.md. A snippet is the code between
+ * Compiles and runs the Java shown in README.md, docs/embedding.md and docs/agents.md. A snippet is the code between
  * {@code // snippet: name} and {@code // end snippet} lines in this file (dedented); every fenced java block in the
- * two docs must equal one snippet, and every snippet must appear in a doc, so neither side drifts.
+ * three docs must equal one snippet, and every snippet must appear in a doc, so neither side drifts.
  */
 class DocSnippetsTest {
     private static final Path ROOT = Path.of(System.getProperty("besh.repoRoot"));
@@ -199,6 +202,79 @@ class DocSnippetsTest {
         }
     }
 
+    // snippet: roleauthorizer
+    /** Your existing permission model, seen through one method. It must answer from memory (a cache), not a remote call. */
+    interface PermissionDirectory {
+        Set<String> commandsFor(String user); // the command names this user's roles grant; empty if unknown
+    }
+
+    static final class RoleAuthorizer implements Authorizer {
+        private final PermissionDirectory directory;
+
+        RoleAuthorizer(PermissionDirectory directory) {
+            this.directory = directory;
+        }
+
+        /** Plan-time: is the command allowed for this user at all? Also filters completion. */
+        @Override
+        public boolean mayRun(String user, String command) {
+            if (user == null || command == null) {
+                return false;
+            }
+            try {
+                return directory.commandsFor(user).contains(command);
+            } catch (RuntimeException e) {
+                return false; // deny by default
+            }
+        }
+
+        /** Run-time: the resolved arguments, after expansion. */
+        @Override
+        public boolean mayRun(String user, String command, List<Object> args) {
+            return args != null && mayRun(user, command) && args.stream().allMatch(RoleAuthorizer::argumentOk);
+        }
+
+        // Example policy: plain values only, none that look like an option. Write the rule each command needs.
+        private static boolean argumentOk(Object arg) {
+            return arg instanceof String s && s.length() <= 200 && s.matches("[\\w@./:][\\w@./:-]*");
+        }
+    }
+    // end snippet
+
+    @Test
+    void agentGuideAuthorizer() throws Exception {
+        assertThat(javaBlocks("docs/agents.md")).contains(snippets().get("roleauthorizer"), snippets().get("agentwiring"),
+                snippets().get("authorizertest"));
+        // snippet: authorizertest
+        Authorizer authorizer = new RoleAuthorizer(user -> "alice".equals(user) ? Set.of("greet") : Set.of());
+        assertThat(authorizer.mayRun("alice", "greet")).isTrue();
+        assertThat(authorizer.mayRun("alice", "report")).isFalse(); // not granted
+        assertThat(authorizer.mayRun("alice", "greet", List.of("-rf"))).isFalse(); // option-like value
+        assertThat(authorizer.mayRun(null, "greet")).isFalse(); // no user
+        assertThat(authorizer.mayRun("mallory", "greet")).isFalse(); // unknown user
+        Authorizer broken = new RoleAuthorizer(user -> {
+            throw new IllegalStateException("directory down");
+        });
+        assertThat(broken.mayRun("alice", "greet")).isFalse(); // a failing lookup denies
+        // end snippet
+        PermissionDirectory directory = user -> "alice".equals(user) ? Set.of("report") : Set.of();
+        Authenticator hostAuth = h -> Optional.of("alice"); // stands in for your real authentication
+        // snippet: agentwiring
+        Shell shell = Shell.builder()
+                .command(Greet.class)
+                .authorizer(new RoleAuthorizer(directory))
+                .build();
+        Besh besh = Besh.http(shell).authenticator(hostAuth);
+        int port = besh.start();
+        // end snippet
+        try (besh) {
+            String denied = post(port, "greet");
+            assertThat(denied).doesNotContain("\"status\":0");
+            assertThat(denied.replace("greet", "X")).as("denied looks like unknown")
+                    .isEqualTo(post(port, "nosuchcmd").replace("nosuchcmd", "X"));
+        }
+    }
+
     // ---- extraction ----
 
     private static final Pattern MARK = Pattern.compile("^\\s*// snippet: (\\w+)\\s*$");
@@ -238,7 +314,7 @@ class DocSnippetsTest {
     void everyJavaBlockInTheDocsIsASnippetAndEverySnippetIsShown() throws Exception {
         Map<String, String> snippets = snippets();
         List<String> shown = new ArrayList<>();
-        for (String doc : List.of("README.md", "docs/embedding.md")) {
+        for (String doc : List.of("README.md", "docs/embedding.md", "docs/agents.md")) {
             List<String> blocks = javaBlocks(doc);
             assertThat(blocks).as(doc + " has java blocks").isNotEmpty();
             for (String b : blocks) {

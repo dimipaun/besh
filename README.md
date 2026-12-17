@@ -29,7 +29,7 @@ public static class Greet implements ShellCommand {
 }
 ```
 
-Allow it and start serving:
+Allow it and start serving. `AllowListAuthorizer` allows commands by name for every authenticated user (it ignores the user); it is the quickstart and simple case. A real host implements the `Authorizer` interface against its own permission model: see [docs/agents.md](docs/agents.md) or [docs/embedding.md](docs/embedding.md#authorization).
 
 ```java
 Shell shell = Shell.builder()
@@ -59,6 +59,7 @@ Notes, honestly:
 
 ## Where next
 
+- Integrating with an AI coding agent: hand it [docs/agents.md](docs/agents.md).
 - [docs/embedding.md](docs/embedding.md): host interfaces, authorization, audit, limits, thread context, multi-node, proxies, migrating a picocli REPL.
 - [docs/protocol.md](docs/protocol.md): the wire protocol and its conformance fixtures.
 - [docs/api.md](docs/api.md): what each public interface guarantees.
