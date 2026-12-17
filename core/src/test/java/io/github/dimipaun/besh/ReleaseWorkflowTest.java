@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -50,7 +51,12 @@ class ReleaseWorkflowTest {
     @Test
     void publishIsGatedAndFailsClosedWithoutASigningKey() throws IOException {
         String yml = live();
-        assertThat(yml).contains("environment: release");
+        List<String> lines = yml.lines().toList();
+        int publish = lines.indexOf("  publish:"), release = lines.indexOf("  release:");
+        assertThat(publish).as("the publish job key").isNotNegative();
+        assertThat(release).as("the release job key, after publish").isGreaterThan(publish);
+        assertThat(lines.subList(publish, release).stream().map(l -> l.strip().replaceAll("\\s+#.*$", "")))
+                .as("the publish job's own environment line, comment aside").contains("environment: release");
         // whole lines starting at the command, so a neutered guard (`|| true`, a comment) is noticed
         assertThat(yml.lines().map(String::strip)).contains(
                 "git merge-base --is-ancestor \"$GITHUB_SHA\" origin/main || "
@@ -70,7 +76,10 @@ class ReleaseWorkflowTest {
         String yml = live();
         int node = yml.indexOf("actions/setup-node@");
         assertThat(node).as("a setup-node step").isPositive();
-        assertThat(yml.substring(node)).startsWith("actions/setup-node@").contains("node-version: '22'");
+        List<String> lines = yml.lines().toList();
+        int step = IntStream.range(0, lines.size()).filter(i -> lines.get(i).contains("actions/setup-node@")).findFirst().orElseThrow();
+        assertThat(lines.subList(step + 1, step + 3).stream().map(String::strip)).as("the step's own with-block")
+                .containsExactly("with:", "node-version: '22'");
         assertThat(node).as("before the build").isLessThan(yml.indexOf("./gradlew build"));
     }
 

@@ -105,8 +105,9 @@ final class StageContext implements Context {
             output.err(h.node().position() + ": variable exceeds the size limit");
             return 1;
         }
-        Store v = h.store().copy();
+        Store v = null;
         try {
+            v = h.store().copy();
             for (Map.Entry<String, Object> b : bindings.entrySet()) { // host bindings are variables too
                 long size = Expander.size(b.getValue(), max, Math.max(s.cfg.limits.maxVarNestingDepth(), s.cfg.limits.maxLiteralNestingDepth()));
                 if (size > max || !v.fits(b.getKey(), size, max)) {
@@ -134,7 +135,7 @@ final class StageContext implements Context {
             output.err(h.node().position() + ": block is nested too deeply");
             return 1;
         } finally {
-            v.close();
+            if (v != null) v.close();
             s.budget.release(cost);
         }
     }

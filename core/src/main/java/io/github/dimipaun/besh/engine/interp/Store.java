@@ -15,7 +15,7 @@ import java.util.Map;
  * caller charges the cost of a {@link #copy()} ({@link #copyCost()}) and releases it; {@link #close()} releases
  * the rest.
  */
-final class Store {
+class Store { // not final: tests inject a throwing copy()
     final Map<String, Object> vars = new LinkedHashMap<>();
     private final Budget budget;
     private final Map<String, Long> sizes = new HashMap<>();

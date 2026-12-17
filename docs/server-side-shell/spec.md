@@ -167,7 +167,7 @@ The pipe carries records in-process and supports both structured and unstructure
 | --- | --- |
 | echo | Injects input into a pipe. Takes a quoted string, which becomes a text record, or a record literal, which becomes a structured record. |
 | cat | Reads a file or staged object as text lines. Always emits text. |
-| t2r | Text to record. The format is an option: CSV, JSON, a delimiter, or a pattern. With no option it splits each line on whitespace, as awk does, into fields named f1, f2, f3. An option names the fields or takes the names from a header line. |
+| t2r | Text to record. The format is an option: CSV, JSON, a delimiter, or a pattern. A quoted CSV cell with a line break inside a staged file (`< @f`, `cat @f`) is cut at that break by the line reader before `t2r --csv` sees it (a bogus record and "unterminated quote"); multi-line quoted cells survive only inside one text record. With no option it splits each line on whitespace, as awk does, into fields named f1, f2, f3. An option names the fields or takes the names from a header line. |
 | r2t | Record to text. The format is an option: CSV, JSON, or a template. With no option it writes one compact JSON line per record, matching the default rendering. |
 
 Example: cat a CSV file, pipe it to t2r with the CSV option, then pipe the records into any record-aware command. Because each stage declares its input and output, the planner can verify the whole chain first.
@@ -294,6 +294,7 @@ Background jobs, process substitution, arrays and associative arrays, arithmetic
 
 - **Single quotes:** fully literal, nothing expands, exactly as in bash.
 - **Double quotes:** group text into one argument and expand variables, the dollar-brace forms, and command substitution. Backslash escapes work inside them.
+- **Known difference from bash:** a backslash-newline (`\<LF>`, `\<CR>`, `\<CR><LF>`) continues a line only between words. Inside an unquoted word it does not join the word: `echo a\<LF>b` is `echo a\` followed by a command `b` (bash prints `ab`). Fixing it means changing the lexer's word scan and its escape handling together, so it is documented, not fixed.
 - **No implicit word splitting:** a variable expands to exactly one argument. This deliberately removes a whole class of bash quoting accidents.
 - **Explicit spread:** three dots before a value turn a list into separate arguments, as in Java varargs.
 - **Explicit split:** a split operator chops a single string on whitespace or a delimiter, and can be sugar for the `parse` converter so there is one mechanism underneath.

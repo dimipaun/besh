@@ -136,7 +136,7 @@ A completion request never gets 400 for a script that is partial or does not par
 
 A candidate's `text` replaces the word that starts after the last whitespace character (space, tab, CR or LF), `|`, `;` or `&` before the cursor; text after the cursor is ignored. For a `$` completion the `text` is the whole word including the `$` (for example `$owner.role`). Offsets are UTF-16 units; an offset between the two halves of a surrogate pair is a 400 (see Values).
 
-When the word before the cursor starts with `@` (the cursor directly after `@` or inside a longer `@` word), the stream has no `candidate` events and carries one `{"type":"localFile"}` event, then `end`. The server cannot list the client's files, so the client completes the path on its own disk. A `localFile` event carries no candidates.
+When the word before the cursor starts with `@` (the cursor directly after `@` or inside a longer `@` word, including a redirect target), and the cursor is not inside an open single or double quote or an unclosed `$(` or `[`, the stream has no `candidate` events and carries one `{"type":"localFile"}` event, then `end`. The server cannot list the client's files, so the client completes the path on its own disk. A `localFile` event carries no candidates.
 
 ## Cancellation
 
