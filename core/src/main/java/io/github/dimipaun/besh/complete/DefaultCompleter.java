@@ -67,8 +67,6 @@ public final class DefaultCompleter implements Completer {
         int start = end;
         while (start > 0 && !isBreak(line.charAt(start - 1))) start--;
         String word = line.substring(start, end);
-        if (word.startsWith("@")) return new Completion(List.of(), true);
-        if (word.startsWith("$")) return new Completion(variables(word, vars), false);
 
         List<Token> head;
         try {
@@ -78,6 +76,13 @@ public final class DefaultCompleter implements Completer {
         }
         head.removeIf(t -> t.type() == Type.EOF || t.type() == Type.COMMENT);
         if (!word.isEmpty() && "\"'".indexOf(word.charAt(0)) >= 0) return NONE; // inside a quote
+        boolean afterRedirect = !head.isEmpty() && switch (head.get(head.size() - 1).type()) {
+            case REDIRECT_OUT, REDIRECT_IN, REDIRECT_APPEND -> true;
+            default -> false;
+        };
+        if (word.startsWith("@")) return new Completion(List.of(), true);
+        if (afterRedirect) return NONE; // a target is a literal name or @path; $x is refused by the parser
+        if (word.startsWith("$")) return new Completion(variables(word, vars), false);
         return new Completion(inContext(user, head, word), false);
     }
 
@@ -95,6 +100,10 @@ public final class DefaultCompleter implements Completer {
         if (info == null) return List.of();
 
         Token prev = args.size() > 1 ? args.get(args.size() - 1) : null;
+        if (prev != null && (prev.type() == Type.REDIRECT_OUT || prev.type() == Type.REDIRECT_IN
+                || prev.type() == Type.REDIRECT_APPEND)) {
+            return List.of(); // a redirect target is a literal name or @path, never completed here
+        }
         if (prev != null) {
             for (OptionInfo o : info.options()) {
                 if (o.names().contains(prev.text()) && !o.values().isEmpty()) {
@@ -161,6 +170,6 @@ public final class DefaultCompleter implements Completer {
     }
 
     private static boolean isBreak(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '|' || c == ';' || c == '&';
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '|' || c == ';' || c == '&' || c == '<' || c == '>';
     }
 }

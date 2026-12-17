@@ -145,6 +145,37 @@ class CompleterTest {
     }
 
     @Test
+    void singleQuotedWordsOfferNothingLikeDoubleQuotedOnes() {
+        assertThat(texts("echo 'abc")).isEmpty();
+        assertThat(texts("echo 'a b ")).isEmpty();
+        assertThat(texts("echo '$")).isEmpty(); // '$' is a literal inside single quotes
+        assertThat(texts("list-users --role 'ad")).isEmpty();
+        assertThat(texts("list-users --role \"ad")).isEmpty();
+    }
+
+    @Test
+    void nothingInsideAnOpenQuoteOrAfterARedirectOperatorExceptAtFiles() {
+        for (String l : new String[] {"echo 'a $o", "echo 'a @f", "echo 'a>$o", "echo hi >$o"}) {
+            assertThat(at(l).candidates()).as(l).isEmpty();
+            assertThat(at(l).localFile()).as(l).isFalse();
+        }
+        assertThat(at("echo hi >@f").localFile()).isTrue();
+        assertThat(texts("echo $o")).containsExactly("$other", "$owner");
+    }
+
+    @Test
+    void angleBracketsBreakWordsAndATargetGetsNoCandidates() {
+        assertThat(at("echo hi >@f").localFile()).isTrue();
+        assertThat(at("cat <@f").localFile()).isTrue();
+        assertThat(at("echo hi >>@f").localFile()).isTrue();
+        assertThat(texts("echo hi >e")).isEmpty(); // a target is not a command position
+        assertThat(texts("list-users >-")).isEmpty(); // nor an option position
+        assertThat(texts("list-users > -")).isEmpty();
+        assertThat(texts("list-users --role >a")).isEmpty(); // nor an option value
+        assertThat(texts("echo a|g")).containsExactly("grep");
+    }
+
+    @Test
     void nullsNeverThrow() {
         assertThat(completer.complete("u", null, 0, null).candidates()).isEmpty();
         assertThat(completer.complete("u", "echo $", 6, null).candidates()).isEmpty();
