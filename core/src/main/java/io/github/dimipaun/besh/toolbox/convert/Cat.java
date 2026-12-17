@@ -37,17 +37,11 @@ public class Cat implements ShellCommand {
                 out.err("cat: " + name + ": no such staged object");
                 return 1;
             }
-            try (var r = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            try (var r = new BufferedReader(new io.github.dimipaun.besh.util.LineEndReader(new InputStreamReader(is, StandardCharsets.UTF_8)))) {
                 long max = ctx.limits().maxVariableBytes();
                 var sb = new StringBuilder();
-                boolean skipLf = false; // a line ends at \n, \r or \r\n, as BufferedReader.readLine does
-                for (int c = r.read(); c != -1; c = r.read()) {
-                    if (skipLf && c == '\n') {
-                        skipLf = false;
-                        continue;
-                    }
-                    skipLf = false;
-                    if (c != '\n' && c != '\r') {
+                for (int c = r.read(); c != -1; c = r.read()) { // LineEndReader: \n, \r and \r\n all arrive as \n
+                    if (c != '\n') {
                         if (sb.length() >= max) {
                             out.err("cat: line exceeds the size limit");
                             return 1;
@@ -55,7 +49,6 @@ public class Cat implements ShellCommand {
                         sb.append((char) c);
                         continue;
                     }
-                    skipLf = c == '\r';
                     if (ctx.isCancelled()) return ConvertCommands.CANCELLED;
                     if (!out.print(sb.toString())) return 0;
                     sb.setLength(0);

@@ -14,6 +14,7 @@ import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import io.github.dimipaun.besh.api.OrderedRecord;
 import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.util.LineEndReader;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
@@ -187,7 +188,7 @@ public final class RecordJson {
     }
 
     /**
-     * Reads NDJSON, skipping blank lines; a line ends at {@code \n} or {@code \r\n}.
+     * Reads NDJSON, skipping blank lines; a line ends at {@code \n}, {@code \r\n} or a lone {@code \r}.
      *
      * @param in the source
      * @return the records in order
@@ -196,17 +197,16 @@ public final class RecordJson {
      */
     public List<Record> read(Reader in) throws IOException {
         List<Record> out = new ArrayList<>();
+        Reader src = new LineEndReader(in);
         StringBuilder sb = new StringBuilder();
         for (int c = 0; c != -1; ) {
             sb.setLength(0);
-            while ((c = in.read()) != -1 && c != '\n') {
+            while ((c = src.read()) != -1 && c != '\n') {
                 if (sb.length() >= maxLineChars) {
                     throw new IllegalArgumentException("invalid JSON: line exceeds " + maxLineChars + " characters");
                 }
                 sb.append((char) c);
             }
-            int n = sb.length();
-            if (n > 0 && sb.charAt(n - 1) == '\r') sb.setLength(n - 1);
             String line = sb.toString();
             if (line.isBlank()) continue;
             if (out.size() >= maxRecords) {

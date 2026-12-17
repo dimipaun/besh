@@ -22,7 +22,7 @@ import picocli.CommandLine.Option;
 @Accepts(InputKind.TEXT)
 @Emits(OutputKind.RECORDS)
 public class T2r implements ShellCommand {
-    @Option(names = "--csv", description = "Split each line as CSV (no quoted line breaks)") boolean csv;
+    @Option(names = "--csv", description = "Split each line as CSV (quoted cells may contain line breaks)") boolean csv;
     @Option(names = "--json", description = "Each line is a JSON object, or an array of objects") boolean json;
     @Option(names = {"-d", "--delimiter"}, description = "Split on this literal delimiter") String delimiter;
     @Option(names = "--pattern", description = "Regex; capture groups become fields, named groups give names") String pattern;
@@ -72,7 +72,8 @@ public class T2r implements ShellCommand {
         List<String> names = fields;
         boolean headerPending = header;
         int status = 0;
-        for (String line; (line = in.readLine()) != null;) {
+        java.util.ArrayDeque<String> pending = new java.util.ArrayDeque<>(); // an input line may hold \r or \n: each part is a line
+        for (String line; (line = nextLine(in, pending, csv)) != null;) {
             if (ctx.isCancelled()) return ConvertCommands.CANCELLED;
             if (line.isBlank()) continue;
             if (line.length() > ctx.limits().maxVariableBytes()) {
@@ -140,6 +141,40 @@ public class T2r implements ShellCommand {
 
     private static boolean hasDuplicates(List<String> l) {
         return new HashSet<>(l).size() != l.size();
+    }
+
+    private static String nextLine(io.github.dimipaun.besh.api.Input in, java.util.ArrayDeque<String> pending, boolean csv) {
+        while (pending.isEmpty()) {
+            String l = in.readLine();
+            if (l == null) return null;
+            if (csv) csvRows(l, pending); // r2t quotes cells holding a line break: split only outside quotes
+            else l.lines().forEach(pending::add); // String.lines(): \n, \r and \r\n, the same rule as LineEndReader
+        }
+        return pending.poll();
+    }
+
+    /** Splits at every line end outside quotes, tracking quotes as {@link #csvCells} does; an unterminated quote keeps the rest as one piece. */
+    private static void csvRows(String l, java.util.ArrayDeque<String> out) {
+        boolean quoted = false;
+        boolean start = true;
+        int from = 0;
+        for (int i = 0; i < l.length(); i++) {
+            char c = l.charAt(i);
+            int eol = quoted ? 0 : io.github.dimipaun.besh.util.LineEndReader.lengthAt(l, i);
+            if (eol > 0) {
+                out.add(l.substring(from, i));
+                i += eol - 1;
+                from = i + 1;
+                start = true;
+                continue;
+            }
+            if (quoted) {
+                if (c == '"' && i + 1 < l.length() && l.charAt(i + 1) == '"') i++;
+                else if (c == '"') quoted = false;
+            } else if (c == '"' && start) quoted = true;
+            start = !quoted && c == ',';
+        }
+        if (from < l.length()) out.add(l.substring(from));
     }
 
     private List<String> split(String line) {

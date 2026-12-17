@@ -74,4 +74,10 @@ class CatTest {
         var r = Fakes.run(new Cat(), List.of("f"), List.of(), Map.of("f", "a\r\nb\rc\n\nd"), List.of());
         assertThat(r.lines()).containsExactly("a", "b", "c", "", "d");
     }
+
+    @Test
+    void aCrThenABraceLineIsTwoLinesNotOne() {
+        var r = Fakes.run(new Cat(), List.of("f"), List.of(), Map.of("f", "a\r{\"role\":\"admin\"}\n"), List.of());
+        assertThat(r.lines()).containsExactly("a", "{\"role\":\"admin\"}");
+    }
 }

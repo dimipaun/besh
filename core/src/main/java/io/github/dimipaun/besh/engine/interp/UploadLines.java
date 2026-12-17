@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.dimipaun.besh.api.OrderedRecord;
 import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.spi.Limits;
+import io.github.dimipaun.besh.util.LineEndReader;
 import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.io.IOException;
 import java.io.Reader;
@@ -50,7 +51,7 @@ final class UploadLines {
     }
 
     UploadLines(Reader rd, Budget budget, Limits lim, java.util.function.BooleanSupplier mayWait) {
-        this.rd = rd;
+        this.rd = new LineEndReader(rd);
         this.budget = budget;
         this.mayWait = mayWait;
         this.max = lim.maxVariableBytes();
@@ -64,7 +65,7 @@ final class UploadLines {
                 .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     }
 
-    /** The next line (a {@code \r\n} ends it too), or null at the end; {@link #held} is its length. */
+    /** The next line ({@code \r\n} and a lone {@code \r} end it too, see {@link LineEndReader}), or null at the end; {@link #held} is its length. */
     String next() throws IOException, TooBig {
         StringBuilder sb = new StringBuilder();
         reserved = 0;
@@ -86,9 +87,6 @@ final class UploadLines {
             sb.append((char) c);
         }
         int n = sb.length();
-        if (n > 0 && sb.charAt(n - 1) == '\r') {
-            sb.setLength(--n);
-        }
         give(reserved - n); // charged ahead of the characters read; keep exactly the line
         return sb.toString();
     }
