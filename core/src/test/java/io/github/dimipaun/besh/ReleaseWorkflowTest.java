@@ -33,7 +33,7 @@ class ReleaseWorkflowTest {
             assertThat(tag.matcher(ok).matches()).as(ok).isTrue();
         }
         for (String bad : List.of("v01.2.3", "v1.02.3", "v1.2.03", "v00.0.0", "v1.2", "v1.2.3.4",
-                "v1.2.3-rc1", "1.2.3", "v", "v1.2.x", "v1.2.3\n")) {
+                "v1.2.3-rc1", "1.2.3", "v", "v1.2.x", "v1x2x3", "v1-2-3", "v1.2.3\n")) {
             assertThat(tag.matcher(bad).matches()).as(bad).isFalse();
         }
     }
@@ -51,13 +51,27 @@ class ReleaseWorkflowTest {
     void publishIsGatedAndFailsClosedWithoutASigningKey() throws IOException {
         String yml = live();
         assertThat(yml).contains("environment: release");
-        assertThat(yml).contains("git merge-base --is-ancestor");
-        assertThat(yml).contains("SIGNING_IN_MEMORY_KEY secret is empty");
+        // whole lines starting at the command, so a neutered guard (`|| true`, a comment) is noticed
+        assertThat(yml.lines().map(String::strip)).contains(
+                "git merge-base --is-ancestor \"$GITHUB_SHA\" origin/main || "
+                        + "{ echo \"::error::tagged commit is not on main\"; exit 1; }",
+                "[ -n \"$ORG_GRADLE_PROJECT_signingInMemoryKey\" ] || "
+                        + "{ echo \"::error::SIGNING_IN_MEMORY_KEY secret is empty\"; exit 1; }");
         assertThat(yml).contains("cache-disabled: true");
         String build = Files.readString(ROOT.resolve("build.gradle.kts"));
         assertThat(build).contains("publishToMavenCentral(automaticRelease = false)");
         assertThat(build).contains("needs a non-empty signingInMemoryKey; refusing to build unsigned.");
         assertThat(build).contains("endsWith(\"-SNAPSHOT\")");
+    }
+
+    @Test
+    void theReleaseBuildHasNodeForTheExampleClientTest() throws IOException {
+        // GitHub sets CI=true, and NodeClientE2ETest fails under CI=true without node (22.1+).
+        String yml = live();
+        int node = yml.indexOf("actions/setup-node@");
+        assertThat(node).as("a setup-node step").isPositive();
+        assertThat(yml.substring(node)).startsWith("actions/setup-node@").contains("node-version: '22'");
+        assertThat(node).as("before the build").isLessThan(yml.indexOf("./gradlew build"));
     }
 
     @Test
