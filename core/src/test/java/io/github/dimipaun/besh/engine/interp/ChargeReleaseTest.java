@@ -32,5 +32,7 @@ class ChargeReleaseTest {
         assertThat(status[0]).isEqualTo(1);
         assertThat(budget[0].used()).as("the block's charge was released").isZero();
         assertThat(budget[0].corrupted).isFalse();
+        assertThat(k.audit).as("the command is audited once, with a sane duration").hasSize(1);
+        assertThat(k.audit.get(0).duration()).isGreaterThanOrEqualTo(Duration.ZERO);
     }
 }
