@@ -1,5 +1,6 @@
 package io.github.dimipaun.besh.lang.parse;
 
+import io.github.dimipaun.besh.util.LineEndReader;
 import io.github.dimipaun.besh.lang.Token;
 import io.github.dimipaun.besh.lang.ast.Node.*;
 import java.util.ArrayList;
@@ -185,8 +186,9 @@ final class Words {
         }
         char n = s.charAt(i + 1);
         if (!json) {
-            if (n == '\n') {
-                return i + 2;
+            int eol = LineEndReader.lengthAt(s, i + 1);
+            if (eol > 0) { // LF, CRLF and a lone CR all continue the line
+                return i + 1 + eol;
             }
             if (n == '"' || n == '\\' || n == '$' || n == '`') {
                 sb.append(n);

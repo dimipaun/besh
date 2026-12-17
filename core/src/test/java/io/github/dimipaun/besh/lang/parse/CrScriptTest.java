@@ -25,4 +25,18 @@ class CrScriptTest {
     void aBlockAcrossLoneCrLines() {
         assertThat(sx(parse("each {\recho a\r}"))).doesNotContain("\r");
     }
+
+    @Test
+    void doubleQuotedBackslashLineEndIsDroppedLikeLf() {
+        String lf = sx(parse("echo \"a\\\nb\""));
+        assertThat(sx(parse("echo \"a\\\r\nb\""))).isEqualTo(lf);
+        assertThat(sx(parse("echo \"a\\\rb\""))).isEqualTo(lf);
+        assertThat(lf).contains("ab").doesNotContain("\r");
+    }
+
+    @Test
+    void errorAfterAQuotedContinuationCountsTheLineEndOnce() {
+        assertThat(fail("echo \"a\\\r\nb\" |").position().line()).isEqualTo(2);
+        assertThat(fail("echo \"a\\\rb\" |").position().line()).isEqualTo(2);
+    }
 }

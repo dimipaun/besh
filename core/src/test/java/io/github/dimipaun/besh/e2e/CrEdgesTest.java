@@ -97,4 +97,27 @@ class CrEdgesTest {
         assertThat(s.errors).isEmpty();
         assertThat(s.fields()).containsExactly(Map.of("a", "x\ry", "b", "1"), Map.of("a", "p\nq", "b", "2"), Map.of("a", "m\r\nn", "b", "3"));
     }
+
+    private static List<String> out(String script) {
+        var s = run(shell(), script, Map.of(), Map.of(), Set.of());
+        assertThat(s.errors).isEmpty();
+        return s.records.stream().map(Record::line).toList();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\n", "\r\n", "\r"})
+    void backslashLineEndInsideDoubleQuotesContinuesTheLine(String eol) {
+        assertThat(out("echo \"a\\" + eol + "b\"" + eol)).containsExactly("ab");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\n", "\r\n", "\r"})
+    void anEscapedBackslashBeforeALineEndIsABackslashAndARealLineEnd(String eol) {
+        assertThat(out("echo \"a\\\\" + eol + "b\"" + eol)).containsExactly("a\\" + eol + "b");
+    }
+
+    @Test
+    void backslashCrlfInsideSingleQuotesStaysLiteral() {
+        assertThat(out("echo 'a\\\r\nb'")).containsExactly("a\\\r\nb");
+    }
 }
