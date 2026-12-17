@@ -338,16 +338,18 @@ class DocSnippetsTest {
         // every identifier-like backticked token in the guide must also be a backticked token of the protocol, so an
         // invented header or event fails; the only exceptions are platform and example-client names, listed here.
         Set<String> platform = Set.of(
-                "fetch", "credentials", "EventSource", "ReadableStream", "TextDecoder", "response.body", "innerHTML", // browser/JS platform
+                "fetch", "credentials", "redirect", "EventSource", "ReadableStream", "TextDecoder", "response.body", "innerHTML", // browser/JS platform
                 "BESH_URL", "besh.mjs", // the example client's env var and file
                 "__proto__", "false", "y", "yes", // a refused JS key, a Java literal, the accepted prompt answers
-                "localhost", "localtest.me"); // example hostnames
+                "localhost", "localtest.me", // example hostnames
+                "besh", "Name", "RequestOptions"); // the client's marker prefix `besh: server asks:`; the placeholder in the `Name: value` header form
         Set<String> protocolTokens = new java.util.HashSet<>();
         Matcher pm = Pattern.compile("`([A-Za-z_][A-Za-z0-9_.-]*)`").matcher(protocol);
         while (pm.find()) {
             protocolTokens.add(pm.group(1));
         }
-        Matcher gm = Pattern.compile("`([A-Za-z_][A-Za-z0-9_.-]*)`").matcher(guide);
+        // also the leading name of a `Name: value` fragment (a header), so an invented header fragment fails
+        Matcher gm = Pattern.compile("`([A-Za-z_][A-Za-z0-9_.-]*)(?:`|: )").matcher(guide);
         while (gm.find()) {
             assertThat(protocolTokens.contains(gm.group(1)) || platform.contains(gm.group(1)))
                     .as("`" + gm.group(1) + "` in the client guide is neither in protocol.md nor a listed platform name").isTrue();
