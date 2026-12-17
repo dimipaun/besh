@@ -17,18 +17,20 @@
 
 ## Authorization
 
-The shipped authorizer denies everything. `AllowListAuthorizer` allows commands by name, for every user, and can narrow one with a predicate over its resolved arguments:
+The shipped authorizer denies everything. A real host implements the `Authorizer` interface against its own roles, ACLs or scopes; it has two methods and should deny by default. `mayRun(user, command)` runs at plan time for every command in a script, including inside blocks and substitutions, and also filters completion. `mayRun(user, command, args)` runs just before each command with the resolved arguments. An authorizer that throws denies. The user comes from your `Authenticator`, never from script variables. [agents.md](agents.md) has a complete, compiling example.
+
+`AllowListAuthorizer` is the simple case, for a quickstart, tests, or a host where every authenticated user has the same powers: it allows commands by name, for every user (it ignores the `user`), and can narrow one with a predicate over its resolved arguments:
 
 ```java
 AllowListAuthorizer authorizer = AllowListAuthorizer.of("greet")
         .allowing("report", args -> args.isEmpty());
 ```
 
-`Authorizer.mayRun(user, command)` runs at plan time for every command in a script, including inside blocks and substitutions, and also filters completion. `mayRun(user, command, args)` runs just before each command with the resolved arguments. The allow-list's predicate is consulted at run time only, never at plan time, so a command it would refuse still plans and is offered in completion; an authorizer that throws denies. For per-user rules, implement `Authorizer` yourself (its plan-time `mayRun(user, command)` sees the user, the predicate does not). The user comes from your `Authenticator`, never from script variables.
+Its predicate is consulted at run time only, never at plan time, so a command it would refuse still plans and is offered in completion. For per-user rules, implement `Authorizer` yourself.
 
-**Keep the authorizer fast.** There is no deadline on `mayRun`. The plan-time check runs on the `besh-engine` thread (in `prepare` and again in `run`), the run-time check runs on the thread executing the command, and completion calls the plan-time check on the caller's thread. An authorizer that hangs holds that thread and one of the user's request permits (4 per user and 64 in total by default) until the request ends; if it also ignores interruption (non-interruptible), cancelling or a deadline cannot free it and the permit stays pinned indefinitely. Make it non-blocking: no remote call without its own timeout, ideally a local cache.
+**Keep the authorizer fast.** There is no deadline on `mayRun`. The plan-time check runs on the `besh-engine` thread (in `prepare` and again in `run`), the run-time check runs on the thread executing the command, and completion calls the plan-time check on the caller's thread. An authorizer that hangs holds that thread and one of the user's request permits (4 per user and 64 in total by default) until the request ends; if it also ignores interruption (non-interruptible), cancelling or a deadline cannot free it and the permit stays pinned indefinitely. Make it non-blocking: no remote call without its own timeout, ideally a local cache. A cache means a cached grant outlives a revocation until it refreshes, so keep the TTL short; the authorizer is called from many request threads at once, so it must be thread-safe.
 
-**Option-like variable values.** A variable value that starts with `-` reaches the command's option parser (picocli) as an option, as in bash (`x=-rf` then `cmd $x`); besh adds no `--` boundary. A host that must forbid it refuses in the `AllowListAuthorizer` predicate, which receives the command's resolved arguments (`List<Object>`, after expansion), or validates in the command.
+**Option-like variable values.** A variable value that starts with `-` reaches the command's option parser (picocli) as an option, as in bash (`x=-rf` then `cmd $x`); besh adds no `--` boundary. The caller writes both the script and the variables, so this gives them nothing they could not type directly. The run-time check exists for per-user ARGUMENT rules: it receives the command's raw tokens after expansion (`List<Object>`, options included, so `head -n 2` is `[-n, 2]`, and a variable's value may be a number), and a host that must forbid a given option refuses it there (in `mayRun(user, command, args)` or the `AllowListAuthorizer` predicate), or validates in the command. A run-time denial reports status 127 (`not available`, with the script position), unlike the plan-time 126, and does not stop the script unless errexit is set.
 
 ## Audit
 
@@ -48,7 +50,7 @@ static class StdoutAuditor implements Auditor {
 }
 ```
 
-`status` is the shell exit status, not HTTP (0 success, 1 failure or missing items, 2 invalid, 124 deadline or cancel, 126 denied). An exception thrown by your auditor does not stop the command, which has already run; it fails the run (status 1, with a generic `command failed` or `internal error` message, never the exception text), so a host that needs guaranteed audit makes its auditor fail closed.
+`status` is the shell exit status, not HTTP (0 success, 1 failure or missing items, 2 invalid, 124 deadline or cancel, 126 denied at plan time, 127 not available at run time). An exception thrown by your auditor does not stop the command, which has already run; it fails the run (status 1, with a generic `command failed` or `internal error` message, never the exception text), so a host that needs guaranteed audit makes its auditor fail closed.
 
 ## Terminal and HTML output
 
@@ -118,7 +120,7 @@ Then `Besh.http(shell).options(options)`. The same options carry the CORS allow-
 
 ## Proxies and buffering (U5)
 
-Responses are chunked NDJSON, one event per line, flushed as they are produced; the server sends a `ping` line after 5 s of silence. A reverse proxy or CDN that buffers response bodies delays everything until the end of the request and can time out an idle stream. Whether your infrastructure buffers is something only you can check; this has not been verified against any particular proxy. Turn response buffering off for the Besh path (for nginx, `proxy_buffering off;` on that location), raise the proxy's read timeout above the ping interval and your `maxExecutionTime`, and check with a slow command that events arrive as they are emitted. `Besh.pingAfter(...)` changes the silence before a ping.
+Responses are chunked NDJSON, one event per line, flushed as they are produced; the server sends a `ping` line after 5 s of silence. A reverse proxy or CDN that buffers response bodies delays everything until the end of the request and can time out an idle stream. The built-in transport is plain HTTP (the JDK `HttpServer`, no TLS): beyond loopback, put a TLS-terminating proxy in front, or bearer tokens and data travel in cleartext. Whether your infrastructure buffers is something only you can check; this has not been verified against any particular proxy. Turn response buffering off for the Besh path (for nginx, `proxy_buffering off;` on that location), raise the proxy's read timeout above the ping interval and your `maxExecutionTime`, and check with a slow command that events arrive as they are emitted. `Besh.pingAfter(...)` changes the silence before a ping.
 
 ## Migrating an existing picocli REPL (D4)
 

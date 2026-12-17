@@ -5,4 +5,4 @@ tasks.test { inputs.dir(rootProject.file("docs/protocol/fixtures")).withPathSens
 // NodeClientE2ETest runs the example client against the real server, so editing it must rerun that test.
 tasks.test { inputs.dir(rootProject.file("examples/node")).withPathSensitivity(PathSensitivity.RELATIVE) }
 // DocSnippetsTest compares the docs with the code, so a doc-only edit must rerun it.
-tasks.test { inputs.files(rootProject.file("README.md"), rootProject.file("docs/embedding.md")).withPathSensitivity(PathSensitivity.RELATIVE) }
+tasks.test { inputs.files(rootProject.file("README.md"), rootProject.file("docs/embedding.md"), rootProject.file("docs/agents.md")).withPathSensitivity(PathSensitivity.RELATIVE) }
