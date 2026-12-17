@@ -147,11 +147,34 @@ public class T2r implements ShellCommand {
         while (pending.isEmpty()) {
             String l = in.readLine();
             if (l == null) return null;
-            // csv keeps a line whole (r2t quotes cells holding a line break) and drops one trailing line end; other modes split
-            if (csv) pending.add(l.endsWith("\r\n") ? l.substring(0, l.length() - 2) : l.endsWith("\r") || l.endsWith("\n") ? l.substring(0, l.length() - 1) : l);
+            if (csv) csvRows(l, pending); // r2t quotes cells holding a line break: split only outside quotes
             else l.lines().forEach(pending::add); // String.lines(): \n, \r and \r\n, the same rule as LineEndReader
         }
         return pending.poll();
+    }
+
+    /** Splits at every line end outside quotes, tracking quotes as {@link #csvCells} does; an unterminated quote keeps the rest as one piece. */
+    private static void csvRows(String l, java.util.ArrayDeque<String> out) {
+        boolean quoted = false;
+        boolean start = true;
+        int from = 0;
+        for (int i = 0; i < l.length(); i++) {
+            char c = l.charAt(i);
+            int eol = quoted ? 0 : io.github.dimipaun.besh.util.LineEndReader.lengthAt(l, i);
+            if (eol > 0) {
+                out.add(l.substring(from, i));
+                i += eol - 1;
+                from = i + 1;
+                start = true;
+                continue;
+            }
+            if (quoted) {
+                if (c == '"' && i + 1 < l.length() && l.charAt(i + 1) == '"') i++;
+                else if (c == '"') quoted = false;
+            } else if (c == '"' && start) quoted = true;
+            start = !quoted && c == ',';
+        }
+        if (from < l.length()) out.add(l.substring(from));
     }
 
     private List<String> split(String line) {

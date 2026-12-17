@@ -88,4 +88,13 @@ class CrEdgesTest {
         var s = run(shell(), "echo \"a\rb\"\n", Map.of(), Map.of(), Set.of());
         assertThat(s.records.stream().map(Record::line).toList()).containsExactly("a\rb");
     }
+
+    @Test
+    void r2tCsvThenT2rCsvRoundTripsQuotedLineBreaks() {
+        var sh = E2e.builder().authorizer(io.github.dimipaun.besh.security.AllowListAuthorizer.of("echo", "r2t", "t2r")).build();
+        String json = "[{\"a\":\"x\\ry\",\"b\":\"1\"},{\"a\":\"p\\nq\",\"b\":\"2\"},{\"a\":\"m\\r\\nn\",\"b\":\"3\"}]";
+        var s = run(sh, "echo \"$j\" | t2r --json | r2t --csv | t2r --csv --header", Map.of("j", json), Map.of(), Set.of());
+        assertThat(s.errors).isEmpty();
+        assertThat(s.fields()).containsExactly(Map.of("a", "x\ry", "b", "1"), Map.of("a", "p\nq", "b", "2"), Map.of("a", "m\r\nn", "b", "3"));
+    }
 }

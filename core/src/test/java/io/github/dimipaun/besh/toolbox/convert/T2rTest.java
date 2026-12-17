@@ -233,4 +233,20 @@ class T2rTest {
     void csvStripsATrailingLineEndFromTheRow() {
         assertThat(t2r(List.of("--csv"), "x,y\r\n").records).containsExactly(Record.of("f1", "x", "f2", "y"));
     }
+
+    @Test
+    void csvSplitsUnquotedLineEndsInsideOnePiece() {
+        assertThat(t2r(List.of("--csv"), "a,b\r\nc,d").records).containsExactly(Record.of("f1", "a", "f2", "b"), Record.of("f1", "c", "f2", "d"));
+        assertThat(t2r(List.of("--csv", "--header"), "a,b\r\nc,d").records).containsExactly(Record.of("a", "c", "b", "d"));
+        assertThat(t2r(List.of("--csv"), "a,b\rc,d").records).containsExactly(Record.of("f1", "a", "f2", "b"), Record.of("f1", "c", "f2", "d"));
+        assertThat(t2r(List.of("--csv"), "\"x\ny\",1\r\nz,2").records)
+                .containsExactly(Record.of("f1", "x\ny", "f2", "1"), Record.of("f1", "z", "f2", "2"));
+    }
+
+    @Test
+    void csvUnterminatedQuoteStaysOnePieceAndIsReported() {
+        var r = t2r(List.of("--csv"), "ok,1\n\"a,b\r\nc,d");
+        assertThat(r.records).containsExactly(Record.of("f1", "ok", "f2", "1"));
+        assertThat(r.errors).containsExactly("t2r: unterminated quote in CSV line");
+    }
 }
