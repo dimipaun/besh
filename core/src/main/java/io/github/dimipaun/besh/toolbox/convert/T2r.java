@@ -73,7 +73,7 @@ public class T2r implements ShellCommand {
         boolean headerPending = header;
         int status = 0;
         java.util.ArrayDeque<String> pending = new java.util.ArrayDeque<>(); // an input line may hold \r or \n: each part is a line
-        for (String line; (line = nextLine(in, pending)) != null;) {
+        for (String line; (line = nextLine(in, pending, csv)) != null;) {
             if (ctx.isCancelled()) return ConvertCommands.CANCELLED;
             if (line.isBlank()) continue;
             if (line.length() > ctx.limits().maxVariableBytes()) {
@@ -143,11 +143,13 @@ public class T2r implements ShellCommand {
         return new HashSet<>(l).size() != l.size();
     }
 
-    private static String nextLine(io.github.dimipaun.besh.api.Input in, java.util.ArrayDeque<String> pending) {
+    private static String nextLine(io.github.dimipaun.besh.api.Input in, java.util.ArrayDeque<String> pending, boolean csv) {
         while (pending.isEmpty()) {
             String l = in.readLine();
             if (l == null) return null;
-            l.lines().forEach(pending::add); // String.lines(): \n, \r and \r\n, the same rule as LineEndReader
+            // csv keeps a line whole (r2t quotes cells holding a line break) and drops one trailing line end; other modes split
+            if (csv) pending.add(l.endsWith("\r\n") ? l.substring(0, l.length() - 2) : l.endsWith("\r") || l.endsWith("\n") ? l.substring(0, l.length() - 1) : l);
+            else l.lines().forEach(pending::add); // String.lines(): \n, \r and \r\n, the same rule as LineEndReader
         }
         return pending.poll();
     }

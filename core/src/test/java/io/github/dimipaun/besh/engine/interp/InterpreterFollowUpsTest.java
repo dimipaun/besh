@@ -73,6 +73,19 @@ class InterpreterFollowUpsTest {
         assertThat(r.downloads()).isEmpty();
     }
 
+    @Test
+    void aCrlfLineNearTheLimitReadsLikeAnLfLine() throws Exception {
+        k.limits = io.github.dimipaun.besh.security.DefaultLimits.builder().maxVariableBytes(64 * 1024).build();
+        for (String end : List.of("\n", "\r\n", "\r")) {
+            k.errs.clear();
+            k.records.clear();
+            String h = k.upload("x".repeat(60 * 1024) + end);
+            k.run(Map.of(), Map.of("f", h), Set.of(), pipe(cmd("cat", List.of(in("f", true)))));
+            assertThat(k.errs).as(end).isEmpty();
+            assertThat(k.records).as(end).hasSize(1);
+        }
+    }
+
     private List<Record> roundTrip(String text) {
         k.def("recs", (in, out, ctx, a) -> { for (Record r = in.read(); r != null; r = in.read()) out.emit(r); return 0; });
         k.accepts.put("recs", InputKind.RECORDS);

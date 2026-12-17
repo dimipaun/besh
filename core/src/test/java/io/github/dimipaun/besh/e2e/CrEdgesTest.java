@@ -39,7 +39,7 @@ class CrEdgesTest {
     @ParameterizedTest
     @ValueSource(strings = {"\r", "\r\n", "\n\r", "\n", "\u2028", "\u0085"})
     void aWrittenTextRecordReadsBackAsExactlyOneRecordThroughTheInputRedirect(String sep) {
-        var s = run(shell(), "echo \"$x\" > t\nselect name < t", Map.of("x", "a" + sep + FORGED), Map.of(), Set.of());
+        var s = run(shell(), "echo \"$x\" > t\nselect role < t", Map.of("x", "a" + sep + FORGED), Map.of(), Set.of());
         assertThat(s.errors).isEmpty();
         assertThat(s.records.stream().filter(r -> !r.isText() && r.fields().containsKey("role"))).isEmpty();
     }

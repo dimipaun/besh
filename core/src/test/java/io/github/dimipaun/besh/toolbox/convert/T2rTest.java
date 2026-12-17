@@ -220,4 +220,17 @@ class T2rTest {
                 Record.of("f1", "c", "f2", "d"), Record.of("f1", "e", "f2", "f"));
         assertThat(t2r(List.of("-d", ","), "x,y\r").records).containsExactly(Record.of("f1", "x", "f2", "y"));
     }
+
+    @Test
+    void csvKeepsQuotedLineBreaksSoR2tOutputRoundTrips() {
+        var r = t2r(List.of("--csv", "--header"), "a,b", "\"x\ry\",1", "\"p\nq\",2", "\"m\r\nn\",3");
+        assertThat(r.errors).isEmpty();
+        assertThat(r.records).containsExactly(Record.of("a", "x\ry", "b", "1"), Record.of("a", "p\nq", "b", "2"),
+                Record.of("a", "m\r\nn", "b", "3"));
+    }
+
+    @Test
+    void csvStripsATrailingLineEndFromTheRow() {
+        assertThat(t2r(List.of("--csv"), "x,y\r\n").records).containsExactly(Record.of("f1", "x", "f2", "y"));
+    }
 }
