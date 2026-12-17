@@ -22,7 +22,7 @@ import picocli.CommandLine.Option;
 @Accepts(InputKind.TEXT)
 @Emits(OutputKind.RECORDS)
 public class T2r implements ShellCommand {
-    @Option(names = "--csv", description = "Split each line as CSV (no quoted line breaks)") boolean csv;
+    @Option(names = "--csv", description = "Split each line as CSV (quoted cells may contain line breaks)") boolean csv;
     @Option(names = "--json", description = "Each line is a JSON object, or an array of objects") boolean json;
     @Option(names = {"-d", "--delimiter"}, description = "Split on this literal delimiter") String delimiter;
     @Option(names = "--pattern", description = "Regex; capture groups become fields, named groups give names") String pattern;
