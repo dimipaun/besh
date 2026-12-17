@@ -324,6 +324,38 @@ class DocSnippetsTest {
         }
     }
 
+    @Test
+    void clientGuideNamesExistInTheProtocol() throws Exception {
+        String agents = Files.readString(ROOT.resolve("docs/agents.md"));
+        String guide = agents.substring(agents.indexOf("## 9. Build the client"), agents.indexOf("## 10. Reference"));
+        String protocol = Files.readString(ROOT.resolve("docs/protocol.md"));
+        // events, request headers and 428 kinds the guide names; each must be in the guide AND in the protocol
+        for (String name : List.of("out", "err", "end", "file", "candidate", "localFile", "ping", "Var", "File", "Set",
+                "Confirm", "Render", "Complete", "variable", "confirm", "end.vars")) {
+            assertThat(guide).as("guide names " + name).contains("`" + name + "`");
+            assertThat(protocol).as("protocol has " + name).contains("`" + name + "`");
+        }
+        // every identifier-like backticked token in the guide must also be a backticked token of the protocol, so an
+        // invented header or event fails; the only exceptions are platform and example-client names, listed here.
+        Set<String> platform = Set.of(
+                "fetch", "credentials", "redirect", "EventSource", "ReadableStream", "TextDecoder", "response.body", "innerHTML", // browser/JS platform
+                "BESH_URL", "besh.mjs", // the example client's env var and file
+                "__proto__", "false", "y", "yes", // a refused JS key, a Java literal, the accepted prompt answers
+                "localhost", "localtest.me", // example hostnames
+                "besh", "Name", "RequestOptions"); // the client's marker prefix `besh: server asks:`; the placeholder in the `Name: value` header form
+        Set<String> protocolTokens = new java.util.HashSet<>();
+        Matcher pm = Pattern.compile("`([A-Za-z_][A-Za-z0-9_.-]*)`").matcher(protocol);
+        while (pm.find()) {
+            protocolTokens.add(pm.group(1));
+        }
+        // also the leading name of a `Name: value` fragment (a header), so an invented header fragment fails
+        Matcher gm = Pattern.compile("`([A-Za-z_][A-Za-z0-9_.-]*)(?:`|: )").matcher(guide);
+        while (gm.find()) {
+            assertThat(protocolTokens.contains(gm.group(1)) || platform.contains(gm.group(1)))
+                    .as("`" + gm.group(1) + "` in the client guide is neither in protocol.md nor a listed platform name").isTrue();
+        }
+    }
+
     // ---- extraction ----
 
     private static final Pattern MARK = Pattern.compile("^\\s*// snippet: (\\w+)\\s*$");
