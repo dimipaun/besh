@@ -44,7 +44,9 @@ final class AuditedCommand implements ShellCommand {
             out.err(pos + ": " + name + ": regex budget exceeded");
         } catch (SizeBudgetExceeded e) {
             throw e; // audited (status 1) in the finally; the executor fails the run with the fixed size text
-        } catch (RuntimeException | StackOverflowError e) {
+        } catch (StackOverflowError e) { // a host command that recurses (runBlock) can overflow before the depth cap: same fixed refusal
+            out.err(pos + ": " + name + ": nested too deeply");
+        } catch (RuntimeException e) {
             out.err(pos + ": " + name + ": command failed");
         } finally {
             auditor.command(new Auditor.CommandEntry(start, user, name, args, status, Duration.ofNanos(System.nanoTime() - t0)));

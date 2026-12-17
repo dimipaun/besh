@@ -221,6 +221,16 @@ class ReviewFixTest {
     }
 
     @Test
+    void aHostCommandThatOverflowsTheStackIsTheFixedNestedTooDeeplyRefusal() {
+        k.def("so", (in, out, ctx, a) -> { throw new StackOverflowError(); });
+        var r = k.run(p("so"));
+        assertThat(r.status()).isEqualTo(1);
+        assertThat(k.errs).hasSize(1).allMatch(e -> e.endsWith(": so: nested too deeply"));
+        assertThat(k.audit).hasSize(1);
+        assertThat(k.audit.get(0).status()).isEqualTo(1);
+    }
+
+    @Test
     void veryDeepListChainStopsCleanly() {
         Node cur = p("true");
         for (int i = 0; i < 20_000; i++) {
@@ -228,7 +238,8 @@ class ReviewFixTest {
         }
         var r = k.run(cur);
         assertThat(r.status()).isNotZero();
-        assertThat(k.errs.get(0)).contains("nested too deeply");
+        assertThat(k.errs).as(k.errs.toString()).isNotEmpty();
+        assertThat(k.errs.get(0)).as(k.errs.toString()).contains("nested too deeply");
     }
 
     @Test
@@ -236,7 +247,7 @@ class ReviewFixTest {
         k.def("loop", (in, out, ctx, a) -> ctx.runBlock((Block) a.get(0), Map.of("b", a.get(0)), out));
         var r = k.run(set("b", block(p("loop", var("b")))), p("loop", var("b")));
         assertThat(r.status()).isNotZero();
-        assertThat(k.errs).anyMatch(e -> e.contains("nested too deeply"));
+        assertThat(k.errs).as(k.errs.toString()).anyMatch(e -> e.contains("nested too deeply"));
     }
 
     // ---- 6: robustness ----
