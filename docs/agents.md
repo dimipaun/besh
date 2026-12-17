@@ -43,7 +43,7 @@ dependencies {
 
 ## 4. Implement the commands
 
-A command is a picocli `@Command` class that implements `ShellCommand` (or extends `BaseCommand`), with `@Accepts` and `@Emits`. It needs a no-argument constructor and is created fresh per invocation. See the README "Embed in five minutes" and [embedding.md](embedding.md#migrating-an-existing-picocli-repl-d4); do not copy them here. Write to `Output`, never `System.out`. Wrap existing service code; do not reimplement it.
+A command is a picocli `@Command` class that implements `ShellCommand` (or extends `BaseCommand`), with `@Accepts` and `@Emits`. It needs a no-argument constructor and is created fresh per invocation. See the README "Embed in five minutes" and [embedding.md](embedding.md#migrating-an-existing-picocli-repl-d4); do not copy them here. Import `io.github.dimipaun.besh.api.Record` by name: a wildcard `api.*` makes `Record` ambiguous with `java.lang.Record` and fails to compile. Write to `Output`, never `System.out`. Wrap existing service code; do not reimplement it.
 
 ## 5. Implement `Authorizer` against the host's permission model
 
