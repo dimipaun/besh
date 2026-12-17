@@ -65,10 +65,10 @@ class StagedNameAllowlistTest {
     }
 
     @Test
-    void textOutputIsWrittenThroughTheCodecToo() throws Exception {
+    void textOutputIsWrittenAsAPlainLine() throws Exception {
         k.run(cmd("echo", List.of(out("t", false)), lit("hi")));
         try (var in = k.real.open("alice", "t")) {
-            assertThat(new String(in.readAllBytes())).isEqualTo("{\"line\":\"hi\"}\n");
+            assertThat(new String(in.readAllBytes())).isEqualTo("hi\n");
         }
     }
 

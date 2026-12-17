@@ -122,8 +122,8 @@ class ReviewFixTest {
     void quotaEnforcedAtCloseFailsTheCommand() {
         k.limits = DefaultLimits.builder().maxStagedObjectBytes(20).maxStagedBytesPerUser(20).build();
         k.real = new InMemoryFileStager(new byte[32], k.limits, "http://x", Duration.ofMinutes(5), Clock.systemUTC());
-        var r = k.run(Map.of(), Set.of("errexit"), cmd("echo", List.of(out("x", true)), lit("a")),
-                cmd("echo", List.of(out("y", true)), lit("b")), p("echo", lit("after")));
+        var r = k.run(Map.of(), Set.of("errexit"), cmd("echo", List.of(out("x", true)), lit("aaaaaaaaaaaa")), // plain lines: 13 bytes each, over the 20-byte user quota together
+                cmd("echo", List.of(out("y", true)), lit("bbbbbbbbbbbb")), p("echo", lit("after")));
         assertThat(r.status()).isNotZero();
         assertThat(k.errs).anyMatch(e -> e.contains("cannot write the redirect target"));
         assertThat(k.lines).doesNotContain("after");

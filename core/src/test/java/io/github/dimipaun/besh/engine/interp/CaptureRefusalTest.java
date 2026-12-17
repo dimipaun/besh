@@ -187,7 +187,7 @@ class CaptureRefusalTest {
     void aCaptureFailingForAnOrdinaryReasonKeepsItsStatusAndTheScriptGoesOn() throws Exception {
         var r = run("x=$(fail3); echo st=$?; probe", BIG);
         assertThat(r.status()).isZero();
-        assertThat(k.lines).as("main's behaviour, unchanged: an assignment's own status is 0").containsExactly("st=0");
+        assertThat(k.lines).as("an assignment's status is its substitution's").containsExactly("st=3");
         assertThat(PROBED).hasSize(1);
         assertThat(k.errs).isEmpty();
     }

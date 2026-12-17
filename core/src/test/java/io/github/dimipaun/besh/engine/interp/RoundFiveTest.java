@@ -127,7 +127,7 @@ class RoundFiveTest {
 
     @Test
     void invalidAndNonObjectLinesFailWithoutDetail() throws Exception {
-        for (String bad : new String[] {"[1]", "null", "{\"a\":1}{", "{\"a\":1,\"a\":2}", "{\"a\":1E400}", "nope"}) {
+        for (String bad : new String[] {"{\"a\":1}{", "{\"a\":1,\"a\":2}", "{\"a\":1E400}", "{nope"}) {
             k = new Kit();
             k.limits = DefaultLimits.builder().maxVariableBytes(VAR).build();
             run(bad + "\n", recsF());

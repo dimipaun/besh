@@ -159,7 +159,7 @@ The pipe carries records in-process and supports both structured and unstructure
 
 - Records rendered to text and text wrapped as a single-field record work as an automatic fallback, but the preferred approach is explicit converters visible in the pipeline.
 - A mismatch that makes no sense, such as piping into a command that accepts no input, is rejected at planning time, with an error that suggests the converter to insert.
-- **Wire format:** newline-delimited JSON (NDJSON, one JSON object per line) at the edges: server-to-client streaming, `echo` input, and redirects to files. Between stages in the same JVM, record objects pass through the queues directly, with no serialization.
+- **Wire format:** newline-delimited JSON (NDJSON, one JSON object per line) at the edges: server-to-client streaming and `echo` input. Redirects to files write a text record as a plain line when that is safe (not blank, not starting with `{`, no line break) and otherwise as its JSON form; structured records stay JSON lines. Between stages in the same JVM, record objects pass through the queues directly, with no serialization.
 
 ### Sources and Converters
 

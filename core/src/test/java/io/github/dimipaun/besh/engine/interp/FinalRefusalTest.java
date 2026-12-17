@@ -82,7 +82,7 @@ class FinalRefusalTest {
         var r = run("x=$(waits); echo st=$?; echo after", List.of(Waits.class));
         assertThat(r.status()).as("status, errors " + k.errs).isZero();
         assertThat(k.errs).isEmpty();
-        assertThat(k.lines).containsExactly("st=0", "after");
+        assertThat(k.lines).containsExactly("st=1", "after"); // waits itself returns 1
     }
 
     /**

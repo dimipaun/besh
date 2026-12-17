@@ -271,6 +271,9 @@ final class Expander {
         return cur;
     }
 
+    /** Status of the last command substitution this expander ran (the status of an assignment). */
+    int substStatus;
+
     private Object substitute(CommandSubstitution c) {
         Limits lim = run.s.cfg.limits;
         CaptureOutput cap = new CaptureOutput(run.out, lim.maxCaptureBytes(), run.s.budget, depthLimit(), run.s.cfg.peakCapture);
@@ -279,7 +282,7 @@ final class Expander {
         Store cs = run.store.copy();
         Run child = new Run(run.s, cs, cap, run.depth, run.last);
         try {
-            child.exec(c.body(), false);
+            substStatus = child.exec(c.body(), false);
         } finally {
             pending += cap.bytes(); // the captured records stay charged to this statement, which now holds them
             cs.close();

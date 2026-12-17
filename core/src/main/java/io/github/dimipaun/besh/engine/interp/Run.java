@@ -152,9 +152,12 @@ final class Run {
             }
             case Assignment a -> {
                 long before = ex.pending;
+                ex.substStatus = 0;
                 Object v = ex.single(a.value(), "an assigned value");
                 assign(a.name(), v, a.position(), ex.pending - before); // the value's own charge moves into the store
-                return 0;
+                int st = ex.substStatus; // as in a shell, the status of the last substitution
+                finish(st, checked);
+                return st;
             }
             case If i -> {
                 long refused = refusals.get();
@@ -295,7 +298,13 @@ final class Run {
             int st;
             boolean crashed = false;
             try {
-                st = s.cfg.executor.execute(stages, finalOut, s.flag("pipefail"));
+                Output dest = finalOut;
+                Output live = new Output() { // once a fatal error ended the run, a later stage prints nothing (e.g. count)
+                    public boolean emit(Record r) { return !s.dead && dest.emit(r); }
+                    public boolean print(String l) { return !s.dead && dest.print(l); }
+                    public void err(String m) { dest.err(m); }
+                };
+                st = s.cfg.executor.execute(stages, live, s.flag("pipefail"));
             } catch (RuntimeException e) { // fixed text: the message may echo data
                 out.err(els.get(0).position() + ": command failed");
                 st = 1;
@@ -324,6 +333,9 @@ final class Run {
             }
             if (st == 0 && refusals.get() > refusedBefore) {
                 st = 1; // a refused block cut its data: a later stage must not turn that into success
+            }
+            if (downloadPath != null && (s.dead || refusals.get() > refusedBefore)) {
+                s.dropDownload(downloadPath); // a pipeline cut by a refusal or a fatal error leaves a partial file, no download
             }
             return finish(st, checked);
         } finally {
@@ -416,6 +428,14 @@ final class Run {
                     for (String line; !ctx.isCancelled() && (line = lines.next()) != null; lines.release()) {
                         if (records) {
                             if (line.isBlank()) {
+                                continue;
+                            }
+                            if (line.charAt(0) != '{') { // a plain-text line (what `> name` writes for a text record) reads back as one
+                                lines.chargeText(line);
+                                lines.release();
+                                if (!o.emit(Record.text(line))) {
+                                    break;
+                                }
                                 continue;
                             }
                             Record rec = lines.parse(line);
