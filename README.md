@@ -42,7 +42,7 @@ Besh besh = Besh.http(shell)
 int port = besh.start();
 ```
 
-(Imports omitted; everything is under `io.github.dimipaun.besh`, plus `picocli.CommandLine`.) Then:
+(Imports omitted; everything is under `io.github.dimipaun.besh`, plus `picocli.CommandLine`. Import `api.Record` by name, not `api.*`: a wildcard makes `Record` ambiguous with `java.lang.Record`.) Then:
 
 ```
 curl -N -H 'Content-Type: application/x-besh' -H 'Authorization: Bearer change-me' \
