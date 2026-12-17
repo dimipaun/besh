@@ -38,4 +38,12 @@ class CrLineEndsTest {
         assertThat(show("echo \"a\rb\"")).containsExactly("WORD:echo", "DOUBLE_QUOTED:\"a\rb\"");
         assertThat(show("echo 'a\r\nb'")).containsExactly("WORD:echo", "SINGLE_QUOTED:'a\r\nb'");
     }
+
+    @Test
+    void aBackslashLineEndInsideQuotesIsOneTokenAndCountsTheLineOnce() {
+        for (String eol : new String[] {"\n", "\r\n", "\r"}) {
+            assertThat(show("echo \"a\\" + eol + "b\"")).containsExactly("WORD:echo", "DOUBLE_QUOTED:\"a\\" + eol + "b\"");
+            assertThat(lex("\"a\\" + eol + "b\" c").get(1).position().toString()).isEqualTo("2:4");
+        }
+    }
 }
