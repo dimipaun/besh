@@ -26,6 +26,7 @@ import java.util.concurrent.ScheduledExecutorService;
  * hand out your own URLs.
  */
 public final class Besh implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(Besh.class.getName());
     private static final String PING_THREAD = NdjsonEventWriter.PING_THREAD;
     private final Shell shell;
     private Authenticator authenticator;
@@ -123,6 +124,9 @@ public final class Besh implements AutoCloseable {
             throw new IllegalStateException("an authenticator is required");
         }
         Limits limits = shell.limits();
+        if (stagingPath != null && !(shell.stager() instanceof InMemoryFileStager)) {
+            LOG.log(System.Logger.Level.WARNING, "stagingPath is set but the shell's stager is not the in-memory one: no staging endpoint is mounted");
+        }
         // the handler must read one byte past its own cap to answer the 413 itself, so the transport cap stays above it
         long cap = limits.maxBodyBytes() == Long.MAX_VALUE ? Long.MAX_VALUE : limits.maxBodyBytes() + 1;
         JdkHttpTransport.Config c = transport.maxBodyBytes() >= cap ? transport : transport.withMaxBodyBytes(cap);

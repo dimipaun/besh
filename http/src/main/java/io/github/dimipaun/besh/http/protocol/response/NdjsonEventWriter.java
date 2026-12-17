@@ -36,8 +36,9 @@ import java.util.function.LongSupplier;
  *
  * <p><b>Bounds (F25, F27).</b> Events other than {@code end} and {@code ping} count against
  * {@link Limits#maxOutputBytes()} minus a reserve kept for the notice and the end line. The first event that
- * does not fit is dropped, one {@code err} notice is written, the writer cancels and returns false, and the end
- * status is forced non-zero so truncated output never looks successful.
+ * does not fit is dropped, one {@code err} notice is written, the writer cancels and returns false. The producer
+ * then stops and sends no {@code end}, so the stream is cut off and the client reports it as such (as for oversize
+ * end vars). Should an {@code end} still be sent after truncation, its status is forced non-zero.
  * A record that cannot be serialized (NaN, too deep) becomes an {@code err} notice that never echoes it.
  *
  * <p><b>Render: text (D20).</b> Out and err events are held until {@code end} (or another event type), then

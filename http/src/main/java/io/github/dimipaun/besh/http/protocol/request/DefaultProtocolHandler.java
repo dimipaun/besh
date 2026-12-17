@@ -173,7 +173,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         Prepared p;
         try {
             p = service.prepare(user, req.script(), req.vars(), landed, req.flags(), confirmed);
-        } catch (RuntimeException e) {
+        } catch (Exception e) { // includes a checked throwable the shell rethrows
             throw Refusal.of(500, "internal error");
         }
         switch (p) {
@@ -243,7 +243,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
     private String mintUpload(String user) {
         try {
             return stager.mintUpload(user).url();
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             throw Refusal.of(500, "internal error");
         }
     }
@@ -257,7 +257,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         }
         try {
             service.run(user, req.script(), req.vars(), files, req.flags(), confirmed, new SinkAdapter(sink));
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             // the stream stops without an end event: the client reports it as cut off
             log.accept("engine run failed: " + e.getClass().getName());
         } finally {
@@ -269,7 +269,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         Completion c;
         try {
             c = service.complete(user, req.script(), req.completeOffset(), req.vars());
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
             throw Refusal.of(500, "internal error");
         }
         Lazy out = new Lazy(response, headers(cors, Map.of()));
@@ -302,10 +302,13 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         } finally {
             try {
                 if (refuse) {
-                    closeQuietly(sink); // not out: closing it would start the 200
-                    if (out.started()) { // the sink's close wrote: the 200 is out, so no second response
-                        refuse = false; // before the close, so a failed close never leads to a 500 after the 200
-                        out.close();
+                    try {
+                        closeQuietly(sink); // not out: closing it would start the 200
+                    } finally { // an Error from the close must not leave a started 200 open
+                        if (out.started()) { // the sink's close wrote: the 200 is out, so no second response
+                            refuse = false; // before the close, so a failed close never leads to a 500 after the 200
+                            out.close();
+                        }
                     }
                 } else {
                     finish(sink, out);

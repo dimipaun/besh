@@ -66,6 +66,31 @@ class BeshTest {
         }
     }
 
+    @Test
+    void aStagingPathWithANonInMemoryStagerLogsAWarning() throws Exception {
+        Limits limits = DefaultLimits.defaults();
+        FileStager other = (FileStager) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[] {FileStager.class}, (proxy, m, args) -> { throw new UnsupportedOperationException(); });
+        var logger = java.util.logging.Logger.getLogger(Besh.class.getName()); // System.Logger routes here by default
+        var messages = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var handler = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                if (r.getLevel() == java.util.logging.Level.WARNING) {
+                    messages.add(r.getMessage());
+                }
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        logger.addHandler(handler);
+        try (Besh besh = Besh.http(Demo.shell(limits, other, new SyncExecutor())).authenticator(Demo.AUTHENTICATOR)) {
+            besh.start();
+            assertThat(messages).anyMatch(m -> m.contains("stagingPath is set") && m.contains("not the in-memory one"));
+        } finally {
+            logger.removeHandler(handler);
+        }
+    }
+
     private static int send(int port, String body, String auth) throws Exception {
         return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/besh"))
                 .header("Authorization", auth).header("Content-Type", "application/x-besh")
@@ -89,6 +114,15 @@ class BeshTest {
         assertThatThrownBy(() -> Besh.http(Demo.shell(limits, stager, new SyncExecutor()))
                 .authenticator(Demo.AUTHENTICATOR).stagingPath("/besh").start())
                 .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void aBadStagingPathMakesStartThrow() {
+        Limits limits = DefaultLimits.defaults();
+        var stager = new InMemoryFileStager(Demo.KEY, limits, "http://127.0.0.1:1/staging", Duration.ofMinutes(1), Demo.CLOCK);
+        assertThatThrownBy(() -> Besh.http(Demo.shell(limits, stager, new SyncExecutor()))
+                .authenticator(Demo.AUTHENTICATOR).stagingPath("no-slash").start())
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private static HttpResponse<String> post(Demo demo, String body) throws Exception {

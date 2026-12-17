@@ -234,6 +234,48 @@ class JdkHttpTransportHardeningTest {
     }
 
     @Test
+    void aHandlerThatNeverStartsAResponseGets500() throws Exception {
+        ProtocolHandler h = (m, hd, in, r) -> { };
+        try (var t = new JdkHttpTransport(h, Config.defaults())) {
+            assertEquals(500, status(postTo(t.start(), "x")));
+        }
+    }
+
+    @Test
+    void ambiguousOrSignedContentLengthIsRefused() throws Exception {
+        ProtocolHandler h = (m, hd, in, r) -> r.start(200, "text/plain", Map.of()).write(in.readAllBytes());
+        try (var t = new JdkHttpTransport(h, Config.defaults())) {
+            int port = t.start();
+            // On modern JDKs the JDK answers duplicate Content-Length and CL+TE itself before the handler runs,
+            // so only "Content-Length: +5" exercises the transport check; the status assertion holds for all three.
+            for (String framing : List.of("Content-Length: +5\r\n", "Content-Length: 5\r\nContent-Length: 5\r\n",
+                    "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n")) {
+                String resp = raw(port, "POST / HTTP/1.1\r\nHost: x\r\n" + framing + "Connection: close\r\n\r\nabcde");
+                assertTrue(resp.startsWith("HTTP/1.1 400"), framing + " -> " + resp);
+            }
+            String plus = raw(port, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: +5\r\n\r\nabcde");
+            assertTrue(plus.contains("Content-type: application/json"), plus);
+            assertTrue(plus.endsWith("{\"error\":\"bad request\",\"where\":\"header\"}"), plus);
+            assertTrue(!plus.toLowerCase().contains("access-control"), plus);
+            assertTrue(plus.toLowerCase().contains("connection: close"), plus); // raw() read to EOF: the server closed
+            assertEquals(200, status(postTo(port, "abcde")));
+        }
+    }
+
+    @Test
+    void aHandlerThatSneakyThrowsACheckedExceptionGets500() throws Exception {
+        ProtocolHandler h = (m, hd, in, r) -> JdkHttpTransportHardeningTest.<RuntimeException>sneaky(new Exception("boom"));
+        try (var t = new JdkHttpTransport(h, Config.defaults())) {
+            assertEquals(500, status(postTo(t.start(), "x")));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void sneaky(Throwable t) throws T {
+        throw (T) t;
+    }
+
+    @Test
     void servesOnlyTheExactPath() throws Exception {
         var fake = new FakeProtocolHandler(200, "text/plain", "ok", false);
         var cfg = new Config(InetAddress.getLoopbackAddress(), 0, "/besh", 1024, 4, 1);

@@ -69,6 +69,7 @@ public final class JdkHttpTransport implements AutoCloseable {
     private static final Pattern TOKEN = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
     private static final byte[] ERROR_500 = "internal error\n".getBytes(StandardCharsets.UTF_8);
     private static final byte[] ERROR_413 = "{\"error\":\"request body too large\"}".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] ERROR_400 = "{\"error\":\"bad request\",\"where\":\"header\"}".getBytes(StandardCharsets.UTF_8);
     private static final byte[] ERROR_404 = "not found\n".getBytes(StandardCharsets.UTF_8);
     private static final String TEXT = "text/plain; charset=utf-8";
     private static final Set<String> FRAMING = Set.of("content-length", "transfer-encoding", "connection",
@@ -140,7 +141,7 @@ public final class JdkHttpTransport implements AutoCloseable {
     private final Config config;
     private final Semaphore permits;
     private final Set<Thread> inFlight = ConcurrentHashMap.newKeySet();
-    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private ExecutorService executor;
     private final Map<String, HttpHandler> mounts = new LinkedHashMap<>();
     private HttpServer server;
     private boolean stopped;
@@ -191,6 +192,7 @@ public final class JdkHttpTransport implements AutoCloseable {
         }
         server = HttpServer.create(new InetSocketAddress(config.bindAddress(), config.port()), 128);
         try {
+            executor = Executors.newVirtualThreadPerTaskExecutor(); // per start: a failed start shuts it down and may be retried
             server.setExecutor(executor);
             server.createContext(config.path(), this::serve);
             mounts.forEach(server::createContext);
@@ -198,6 +200,9 @@ public final class JdkHttpTransport implements AutoCloseable {
             server.start(); // an unstarted JDK server keeps its socket bound after stop()
             server.stop(0);
             server = null;
+            if (executor != null) {
+                executor.shutdownNow();
+            }
             throw e;
         }
         server.start();
@@ -257,24 +262,36 @@ public final class JdkHttpTransport implements AutoCloseable {
             fail(ex, 404, TEXT, ERROR_404);
             return;
         }
-        String cl = ex.getRequestHeaders().getFirst("Content-Length");
+        var lengths = ex.getRequestHeaders().get("Content-Length");
+        if (lengths != null && (lengths.size() > 1 || !lengths.getFirst().matches("[0-9]+")
+                || ex.getRequestHeaders().containsKey("Transfer-Encoding"))) { // ambiguous framing, or "+5": refuse, never guess
+            ex.getResponseHeaders().set("Connection", "close"); // RFC 9112 6.3: the framing is untrustworthy
+            fail(ex, 400, JSON, ERROR_400);
+            return;
+        }
+        String cl = lengths == null ? null : lengths.getFirst();
         if (cl != null && tooBig(cl)) {
             fail(ex, 413, JSON, ERROR_413);
             return;
         }
         var response = new JdkResponse(ex);
+        boolean returned = false;
         try {
             handler.handle(ex.getRequestMethod(), ProtocolHandler.headers(ex.getRequestHeaders()),
                     new Bounded(ex.getRequestBody(), config.maxBodyBytes()), response);
+            returned = true;
+            if (!response.started) { // a handler that returns without a response would leave the client hanging
+                fail(ex, 500, TEXT, ERROR_500);
+            }
         } catch (BodyTooLarge e) {
             if (!response.started) {
                 fail(ex, 413, JSON, ERROR_413);
             }
         } catch (IOException e) {
-            if (!response.started) {
+            if (!response.started && !returned) { // returned: the 500 above failed to write; headers are sent, never retry
                 fail(ex, 500, TEXT, ERROR_500); // header validation or a failed header write; no detail to the client
             } // else the client went away: the cancellation has been delivered through the write
-        } catch (RuntimeException | Error e) {
+        } catch (Exception | Error e) { // Exception: a sneaky checked throwable too
             LOG.log(System.Logger.Level.ERROR, "handler failed: {0}", e.getClass().getName()); // no message, no request data
             if (!response.started) {
                 fail(ex, 500, TEXT, ERROR_500);
