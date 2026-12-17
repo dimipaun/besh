@@ -30,7 +30,7 @@ Its predicate is consulted at run time only, never at plan time, so a command it
 
 **Keep the authorizer fast.** There is no deadline on `mayRun`. The plan-time check runs on the `besh-engine` thread (in `prepare` and again in `run`), the run-time check runs on the thread executing the command, and completion calls the plan-time check on the caller's thread. An authorizer that hangs holds that thread and one of the user's request permits (4 per user and 64 in total by default) until the request ends; if it also ignores interruption (non-interruptible), cancelling or a deadline cannot free it and the permit stays pinned indefinitely. Make it non-blocking: no remote call without its own timeout, ideally a local cache. A cache means a cached grant outlives a revocation until it refreshes, so keep the TTL short; the authorizer is called from many request threads at once, so it must be thread-safe.
 
-**Option-like variable values.** A variable value that starts with `-` reaches the command's option parser (picocli) as an option, as in bash (`x=-rf` then `cmd $x`); besh adds no `--` boundary. The caller writes both the script and the variables, so this gives them nothing they could not type directly. The run-time check exists for per-user ARGUMENT rules: it receives the command's raw tokens after expansion (`List<Object>`, options included, so `head -n 2` is `[-n, 2]`, and a variable's value may be a number), and a host that must forbid a given option refuses it there (in `mayRun(user, command, args)` or the `AllowListAuthorizer` predicate), or validates in the command. A run-time denial reports status 127 (`not available`, with the script position), unlike the plan-time 126.
+**Option-like variable values.** A variable value that starts with `-` reaches the command's option parser (picocli) as an option, as in bash (`x=-rf` then `cmd $x`); besh adds no `--` boundary. The caller writes both the script and the variables, so this gives them nothing they could not type directly. The run-time check exists for per-user ARGUMENT rules: it receives the command's raw tokens after expansion (`List<Object>`, options included, so `head -n 2` is `[-n, 2]`, and a variable's value may be a number), and a host that must forbid a given option refuses it there (in `mayRun(user, command, args)` or the `AllowListAuthorizer` predicate), or validates in the command. A run-time denial reports status 127 (`not available`, with the script position), unlike the plan-time 126, and does not stop the script unless errexit is set.
 
 ## Audit
 
@@ -50,7 +50,7 @@ static class StdoutAuditor implements Auditor {
 }
 ```
 
-`status` is the shell exit status, not HTTP (0 success, 1 failure or missing items, 2 invalid, 124 deadline or cancel, 126 denied). An exception thrown by your auditor does not stop the command, which has already run; it fails the run (status 1, with a generic `command failed` or `internal error` message, never the exception text), so a host that needs guaranteed audit makes its auditor fail closed.
+`status` is the shell exit status, not HTTP (0 success, 1 failure or missing items, 2 invalid, 124 deadline or cancel, 126 denied at plan time, 127 not available at run time). An exception thrown by your auditor does not stop the command, which has already run; it fails the run (status 1, with a generic `command failed` or `internal error` message, never the exception text), so a host that needs guaranteed audit makes its auditor fail closed.
 
 ## Terminal and HTML output
 

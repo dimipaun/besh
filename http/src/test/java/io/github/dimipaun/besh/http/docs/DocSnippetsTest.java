@@ -234,9 +234,9 @@ class DocSnippetsTest {
         }
 
         /**
-         * Run-time: the RAW tokens after expansion, options included (`head -n 2` arrives as ["-n", "2"], and a
-         * value from a variable may be a Number, not a String). A command's own options are its contract; this
-         * is where you enforce per-user limits. A command with no rule here is denied.
+         * Run-time: the RAW tokens after expansion, options included (`head -n 2` arrives as ["-n", "2"]). Values
+         * can be String, Integer, Long, Double, Boolean, null, Map or List; accept only the types you expect. A
+         * command's own options are its contract; this is where you enforce per-user limits. No rule: denied.
          */
         @Override
         public boolean mayRun(String user, String command, List<Object> args) {
@@ -253,7 +253,9 @@ class DocSnippetsTest {
         // One rule per command; write the rule each command needs. Here: greet takes one plain word, head takes -n and 1-2 digits.
         private static final Map<String, Predicate<List<Object>>> ARGS = Map.of(
                 "greet", a -> a.size() <= 1 && a.stream().allMatch(x -> x instanceof String s && s.matches("\\w{1,64}")),
-                "head", a -> a.size() == 2 && "-n".equals(a.get(0)) && String.valueOf(a.get(1)).matches("\\d{1,2}"));
+                "head", a -> a.size() == 2 && "-n".equals(a.get(0))
+                        && (a.get(1) instanceof String || a.get(1) instanceof Integer)
+                        && String.valueOf(a.get(1)).matches("\\d{1,2}"));
     }
     // end snippet
 
@@ -262,13 +264,18 @@ class DocSnippetsTest {
         assertThat(javaBlocks("docs/agents.md")).contains(snippets().get("roleauthorizer"), snippets().get("agentwiring"),
                 snippets().get("authorizertest"));
         // snippet: authorizertest
-        Authorizer authorizer = new RoleAuthorizer(user -> "alice".equals(user) ? Set.of("greet", "echo") : Set.of());
+        Authorizer authorizer = new RoleAuthorizer(user -> "alice".equals(user) ? Set.of("greet", "echo", "head") : Set.of());
         assertThat(authorizer.mayRun("alice", "greet")).isTrue();
         assertThat(authorizer.mayRun("alice", "echo", List.of("hi"))).isFalse(); // allowed by name, but no argument rule
         assertThat(authorizer.mayRun("alice", "report")).isFalse(); // not granted
         assertThat(authorizer.mayRun("alice", "greet", List.of("-rf"))).isFalse(); // fails greet's rule
         assertThat(authorizer.mayRun("alice", "greet", List.of("there"))).isTrue();
         assertThat(authorizer.mayRun("alice", "greet", null)).isFalse(); // null arguments
+        assertThat(authorizer.mayRun("alice", "head", List.of("-n", "2"))).isTrue();
+        assertThat(authorizer.mayRun("alice", "head", List.of("-n", 2))).isTrue(); // a number from a variable
+        assertThat(authorizer.mayRun("alice", "head", List.of("-n", 2.0))).isFalse(); // only String and Integer pass
+        assertThat(authorizer.mayRun("alice", "head", List.of("-n", Map.of("k", 1)))).isFalse(); // a record
+        assertThat(authorizer.mayRun("alice", "head", List.of("-n", List.of(2)))).isFalse(); // a list
         assertThat(authorizer.mayRun(null, "greet")).isFalse(); // no user
         assertThat(authorizer.mayRun("mallory", "greet")).isFalse(); // unknown user
         Authorizer broken = new RoleAuthorizer(user -> {

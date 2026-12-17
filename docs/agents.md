@@ -50,7 +50,7 @@ A command is a picocli `@Command` class that implements `ShellCommand` (or exten
 Do **not** ship `AllowListAuthorizer` for a real host. It allows commands by name for every authenticated user and ignores the `user` argument. Use it only for demos, tests, or when every authenticated user is meant to have the same powers. Implement the `Authorizer` interface instead. It has two methods:
 
 - `mayRun(user, command)`: the **plan-time** check by name. It runs for every command in a script (including inside blocks and substitutions) and also filters completion.
-- `mayRun(user, command, args)`: the **run-time** check, just before the command executes, with the **resolved** arguments (after expansion). The caller writes both the script and the variables, so an option smuggled in a variable gives them nothing they could not type directly. This check exists for per-user ARGUMENT rules (for example "bob may run `users` only with `-n <= 10`"); a host that must forbid a given option refuses it here. The arguments are the raw tokens, options included (`head -n 2` arrives as `["-n", "2"]`), and a value from a variable may be a number, not a String. A command's own declared options and values are its contract; the rule you write per command is where a host narrows it.
+- `mayRun(user, command, args)`: the **run-time** check, just before the command executes, with the **resolved** arguments (after expansion). The caller writes both the script and the variables, so an option smuggled in a variable gives them nothing they could not type directly. This check exists for per-user ARGUMENT rules (for example "bob may run `users` only with `-n <= 10`"); a host that must forbid a given option refuses it here. The arguments are the raw tokens, options included (`head -n 2` arrives as `["-n", "2"]`), and the values are typed: a String for literals, quoted text, `--x=y` and `pre$n`; an Integer for `$n` (a Long or BigInteger when large, a Double, a Boolean or null for those JSON values); an unmodifiable Map for a `Var` record; a List for `$l` or `[1, 2]` (a spread gives the individual elements); `$(...)` gives a String for a one-line capture and a List of text records for several lines. Non-String values reach the command as their JSON text, while `String.valueOf` gives Java's `toString` (`{k=1}`, `[1, x]`), so a rule built on `String.valueOf` can check different text from what the command receives. Accept only String, Integer and Long where you expect them, and deny every other type. A command's own declared options and values are its contract; the rule you write per command is where a host narrows it.
 
 Rules for your implementation:
 
@@ -59,7 +59,7 @@ Rules for your implementation:
 - Never throw. (An exception from an `Authorizer` is treated as a deny by the shell, but do not rely on that.)
 - Never block. There is no plan-time deadline and the same check serves completion; a slow or hung lookup pins one of the user's request permits. Answer from a local cache, not a remote call. The cost: a cached grant outlives a revocation until the cache refreshes, so keep the TTL short; a revocation takes effect at the next command after the refresh. Many request threads call the directory at once, so it must be thread-safe.
 - The `user` is whatever your `Authenticator` returned; it never comes from script variables.
-- Unknown and denied commands look identical to the caller, apart from the echoed command name, at plan time (status 126, HTTP 403). Do not add messages that tell them apart. A run-time denial looks different (status 127, `not available`, with the script position): it only happens for a command the user is already allowed by name, so it reveals nothing about which commands exist.
+- Unknown and denied commands look identical to the caller, apart from the echoed command name, at plan time (HTTP 403, audited as status 126). Do not add messages that tell them apart. A run-time denial looks different: a 200 stream with an `err` line `position: not available: name` and `end.status` 127, which does not stop the script unless errexit is set (`greet no; echo after` still ends with status 0). It only happens for a command the user is already allowed by name, so it reveals nothing about which commands exist.
 
 A complete example. `PermissionDirectory` stands for the host's existing permission model; replace it with the real thing:
 
@@ -90,9 +90,9 @@ static final class RoleAuthorizer implements Authorizer {
     }
 
     /**
-     * Run-time: the RAW tokens after expansion, options included (`head -n 2` arrives as ["-n", "2"], and a
-     * value from a variable may be a Number, not a String). A command's own options are its contract; this
-     * is where you enforce per-user limits. A command with no rule here is denied.
+     * Run-time: the RAW tokens after expansion, options included (`head -n 2` arrives as ["-n", "2"]). Values
+     * can be String, Integer, Long, Double, Boolean, null, Map or List; accept only the types you expect. A
+     * command's own options are its contract; this is where you enforce per-user limits. No rule: denied.
      */
     @Override
     public boolean mayRun(String user, String command, List<Object> args) {
@@ -109,7 +109,9 @@ static final class RoleAuthorizer implements Authorizer {
     // One rule per command; write the rule each command needs. Here: greet takes one plain word, head takes -n and 1-2 digits.
     private static final Map<String, Predicate<List<Object>>> ARGS = Map.of(
             "greet", a -> a.size() <= 1 && a.stream().allMatch(x -> x instanceof String s && s.matches("\\w{1,64}")),
-            "head", a -> a.size() == 2 && "-n".equals(a.get(0)) && String.valueOf(a.get(1)).matches("\\d{1,2}"));
+            "head", a -> a.size() == 2 && "-n".equals(a.get(0))
+                    && (a.get(1) instanceof String || a.get(1) instanceof Integer)
+                    && String.valueOf(a.get(1)).matches("\\d{1,2}"));
 }
 ```
 
@@ -153,13 +155,18 @@ int port = besh.start();
 2. **Authorizer unit tests.** Test the authorizer on its own:
 
 ```java
-Authorizer authorizer = new RoleAuthorizer(user -> "alice".equals(user) ? Set.of("greet", "echo") : Set.of());
+Authorizer authorizer = new RoleAuthorizer(user -> "alice".equals(user) ? Set.of("greet", "echo", "head") : Set.of());
 assertThat(authorizer.mayRun("alice", "greet")).isTrue();
 assertThat(authorizer.mayRun("alice", "echo", List.of("hi"))).isFalse(); // allowed by name, but no argument rule
 assertThat(authorizer.mayRun("alice", "report")).isFalse(); // not granted
 assertThat(authorizer.mayRun("alice", "greet", List.of("-rf"))).isFalse(); // fails greet's rule
 assertThat(authorizer.mayRun("alice", "greet", List.of("there"))).isTrue();
 assertThat(authorizer.mayRun("alice", "greet", null)).isFalse(); // null arguments
+assertThat(authorizer.mayRun("alice", "head", List.of("-n", "2"))).isTrue();
+assertThat(authorizer.mayRun("alice", "head", List.of("-n", 2))).isTrue(); // a number from a variable
+assertThat(authorizer.mayRun("alice", "head", List.of("-n", 2.0))).isFalse(); // only String and Integer pass
+assertThat(authorizer.mayRun("alice", "head", List.of("-n", Map.of("k", 1)))).isFalse(); // a record
+assertThat(authorizer.mayRun("alice", "head", List.of("-n", List.of(2)))).isFalse(); // a list
 assertThat(authorizer.mayRun(null, "greet")).isFalse(); // no user
 assertThat(authorizer.mayRun("mallory", "greet")).isFalse(); // unknown user
 Authorizer broken = new RoleAuthorizer(user -> {
