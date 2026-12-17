@@ -80,6 +80,7 @@ class ReleaseWorkflowTest {
         int step = IntStream.range(0, lines.size()).filter(i -> lines.get(i).contains("actions/setup-node@")).findFirst().orElseThrow();
         assertThat(lines.subList(step + 1, step + 3).stream().map(String::strip)).as("the step's own with-block")
                 .containsExactly("with:", "node-version: '22'");
+        assertThat(lines.get(step + 3).strip()).as("no automatic npm caching in a release job").startsWith("package-manager-cache: false");
         assertThat(node).as("before the build").isLessThan(yml.indexOf("./gradlew build"));
     }
 
