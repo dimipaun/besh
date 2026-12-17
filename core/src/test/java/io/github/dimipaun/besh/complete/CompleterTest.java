@@ -164,6 +164,12 @@ class CompleterTest {
     }
 
     @Test
+    void nothingInsideAnUnclosedSubstitutionNotEvenALocalFile() {
+        assertThat(at("echo $(cat @f").candidates()).isEmpty();
+        assertThat(at("echo $(cat @f").localFile()).isFalse();
+    }
+
+    @Test
     void angleBracketsBreakWordsAndATargetGetsNoCandidates() {
         assertThat(at("echo hi >@f").localFile()).isTrue();
         assertThat(at("cat <@f").localFile()).isTrue();

@@ -33,10 +33,12 @@ final class AuditedCommand implements ShellCommand {
 
     @Override
     public int run(Input in, Output out, Context ctx) {
-        Instant start = Instant.now();
-        long t0 = System.nanoTime();
+        Instant start = null;
+        long t0 = 0;
         int status = 1;
         try {
+            start = Instant.now(); // inside the try: an overflow here is still the fixed refusal and still audited
+            t0 = System.nanoTime();
             status = delegate.run(in, out, ctx);
         } catch (ExpressionEvaluationException e) {
             out.err(pos + ": " + name + ": expression limit, deadline or cancellation");
@@ -49,7 +51,7 @@ final class AuditedCommand implements ShellCommand {
         } catch (RuntimeException e) {
             out.err(pos + ": " + name + ": command failed");
         } finally {
-            auditor.command(new Auditor.CommandEntry(start, user, name, args, status, Duration.ofNanos(System.nanoTime() - t0)));
+            auditor.command(new Auditor.CommandEntry(start != null ? start : Instant.now(), user, name, args, status, Duration.ofNanos(System.nanoTime() - t0)));
         }
         return status;
     }

@@ -100,10 +100,6 @@ public final class DefaultCompleter implements Completer {
         if (info == null) return List.of();
 
         Token prev = args.size() > 1 ? args.get(args.size() - 1) : null;
-        if (prev != null && (prev.type() == Type.REDIRECT_OUT || prev.type() == Type.REDIRECT_IN
-                || prev.type() == Type.REDIRECT_APPEND)) {
-            return List.of(); // a redirect target is a literal name or @path, never completed here
-        }
         if (prev != null) {
             for (OptionInfo o : info.options()) {
                 if (o.names().contains(prev.text()) && !o.values().isEmpty()) {
