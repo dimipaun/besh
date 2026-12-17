@@ -213,4 +213,11 @@ class T2rTest {
         assertThat(r.errors.get(0)).startsWith("t2r: ").doesNotContain("{}");
         assertThat(r.records).containsExactly(Record.of("a", 1));
     }
+
+    @Test
+    void inputLinesEndAtCrLfAndLoneCrToo() {
+        assertThat(t2r(List.of(), "a b\r\nc d\re f").records).containsExactly(Record.of("f1", "a", "f2", "b"),
+                Record.of("f1", "c", "f2", "d"), Record.of("f1", "e", "f2", "f"));
+        assertThat(t2r(List.of("-d", ","), "x,y\r").records).containsExactly(Record.of("f1", "x", "f2", "y"));
+    }
 }

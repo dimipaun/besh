@@ -141,6 +141,13 @@ class RecordJsonTest {
     }
 
     @Test
+    void aLoneCrEndsALineToo() throws IOException {
+        List<Record> rs = RecordJson.readNdjson(new StringReader("{\"a\":1}\r{\"a\":2}\n\r{\"a\":3}"));
+        assertThat(rs).hasSize(3);
+        assertThat(rs.get(2).fields().get("a")).isEqualTo(3);
+    }
+
+    @Test
     void nestedRecordsSerialiseAsFields() {
         assertThat(RecordJson.toJson(Record.of("a", Record.of("b", 1)))).isEqualTo("{\"a\":{\"b\":1}}");
         assertThat(RecordJson.toJson(Record.of("a", Record.text("hi")))).isEqualTo("{\"a\":{\"line\":\"hi\"}}");

@@ -5,6 +5,7 @@ import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.lang.Token;
 import io.github.dimipaun.besh.lang.Token.Type;
 import io.github.dimipaun.besh.spi.Limits;
+import io.github.dimipaun.besh.util.LineEndReader;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,19 +49,19 @@ public final class Lexer {
         List<Token> run() {
             while (i < s.length()) {
                 char c = s.charAt(i);
-                if (c == '\\' && s.startsWith("\n", i + 1)) {
-                    i += 2; // line continuation
-                } else if (c == '\\' && s.startsWith("\r\n", i + 1)) {
-                    i += 3;
+                int eol = c == '\\' && i + 1 < s.length() ? LineEndReader.lengthAt(s, i + 1) : 0;
+                if (eol > 0) {
+                    i += 1 + eol; // line continuation
                 } else if (isControl(c)) {
                     throw new ParseException(pos(i), "unexpected control character U+" + String.format("%04X", (int) c));
-                } else if (c == ' ' || c == '\t' || c == '\r') {
+                } else if (c == ' ' || c == '\t') {
                     i++;
-                } else if (c == '\n') {
-                    add(Type.NEWLINE, i, i + 1);
+                } else if (LineEndReader.lengthAt(s, i) > 0) {
+                    out.add(new Token(Type.NEWLINE, "\n", pos(i)));
+                    i += LineEndReader.lengthAt(s, i);
                 } else if (c == '#' && (i == 0 || isBreak(s.charAt(i - 1)))) {
                     int e = i;
-                    while (e < s.length() && s.charAt(e) != '\n') {
+                    while (e < s.length() && LineEndReader.lengthAt(s, e) == 0) {
                         e++;
                     }
                     add(Type.COMMENT, i, e);
@@ -237,7 +238,7 @@ public final class Lexer {
                 lineStart = 0;
             }
             for (; posOff < off; posOff++) {
-                if (s.charAt(posOff) == '\n') {
+                if (LineEndReader.lengthAt(s, posOff) == 1) { // a CR of a CRLF counts at its LF
                     line++;
                     lineStart = posOff + 1;
                 }

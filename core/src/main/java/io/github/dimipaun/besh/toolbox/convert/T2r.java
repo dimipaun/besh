@@ -72,7 +72,8 @@ public class T2r implements ShellCommand {
         List<String> names = fields;
         boolean headerPending = header;
         int status = 0;
-        for (String line; (line = in.readLine()) != null;) {
+        java.util.ArrayDeque<String> pending = new java.util.ArrayDeque<>(); // an input line may hold \r or \n: each part is a line
+        for (String line; (line = nextLine(in, pending)) != null;) {
             if (ctx.isCancelled()) return ConvertCommands.CANCELLED;
             if (line.isBlank()) continue;
             if (line.length() > ctx.limits().maxVariableBytes()) {
@@ -140,6 +141,15 @@ public class T2r implements ShellCommand {
 
     private static boolean hasDuplicates(List<String> l) {
         return new HashSet<>(l).size() != l.size();
+    }
+
+    private static String nextLine(io.github.dimipaun.besh.api.Input in, java.util.ArrayDeque<String> pending) {
+        while (pending.isEmpty()) {
+            String l = in.readLine();
+            if (l == null) return null;
+            l.lines().forEach(pending::add); // String.lines(): \n, \r and \r\n, the same rule as LineEndReader
+        }
+        return pending.poll();
     }
 
     private List<String> split(String line) {

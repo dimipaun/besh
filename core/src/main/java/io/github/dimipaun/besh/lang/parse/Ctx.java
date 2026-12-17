@@ -5,6 +5,7 @@ import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.lang.Token;
 import io.github.dimipaun.besh.lang.lex.Lexer;
 import io.github.dimipaun.besh.spi.Limits;
+import io.github.dimipaun.besh.util.LineEndReader;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
@@ -30,7 +31,7 @@ final class Ctx {
         int[] starts = new int[16];
         int n = 1;
         for (int i = 0; i < source.length(); i++) {
-            if (source.charAt(i) == '\n') {
+            if (LineEndReader.lengthAt(source, i) == 1) { // a CR of a CRLF counts at its LF
                 if (n == starts.length) {
                     starts = Arrays.copyOf(starts, n * 2);
                 }
