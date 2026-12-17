@@ -1,6 +1,6 @@
 # Integrating besh into a project (instructions for an AI coding agent)
 
-You were told to "integrate besh into this project". Follow this page. Read it, then read [README.md](../README.md) and [embedding.md](embedding.md) before you write code; consult [api.md](api.md) for what each interface guarantees and [protocol.md](protocol.md) only if you write a client. The first release is 0.1.0; its coordinates resolve once that release is published.
+You were told to "integrate besh into this project". Follow this page. Read it, then read [README.md](../README.md) and [embedding.md](embedding.md) before you write code; consult [api.md](api.md) for what each interface guarantees. If you also build the client, read section 9 and [protocol.md](protocol.md). The first release is 0.1.0; its coordinates resolve once that release is published.
 
 ## 1. What besh is
 
@@ -179,9 +179,40 @@ assertThat(broken.mayRun("alice", "greet")).isFalse(); // a failing lookup denie
    Then, against the running endpoint, send a command the user is not granted and a command that does not exist, and assert the two responses are the same apart from the command name echoed back. Also run real scripts (`greet there | head -n 2`, a quoted string, a number from a `Var:` header) and assert the argument rules allow what they should.
 3. **Audit.** The default `LoggingAuditor` writes one request entry per request and one command entry per executed command through `System.Logger` named `besh.audit` at INFO (entries vanish if that logger is set above INFO). A throwing authorizer logs a WARNING on `besh.authorizer` (exception class only). See [embedding.md](embedding.md#audit).
 
-## 9. Reference
+## 9. Build the client
+
+Only if the user wants a client. The Node example (`examples/node/besh.mjs`, README beside it) is an **unpublished example** with known gaps (its README "Known gaps"): copy its patterns, do not depend on it. It needs Node 22+.
+
+1. **Ask first.** What is the client: a browser UI, a CLI, or a backend job? Does it need `@file` uploads (`cat @./a.csv`) and `> @file` downloads? If not, skip every file rule below, send no `File` header, and refuse any 428 `file` item and any `file` event.
+2. **Do not invent the protocol.** Read [protocol.md](protocol.md). The fixtures in `docs/protocol/fixtures` are the executable spec: replay them against your client as its test, as `examples/node/besh.test.mjs` does (its cases run against a fake server, or against a real demo-host server when `BESH_URL` is set). A replay drops `ping` events and binds the `<upload-url>`, `<download-url>` and `<token>` placeholders ([protocol.md](protocol.md), "Fixture format").
+3. **Stay stateless.** One `POST` is one script; the server keeps nothing. Send each variable as a header line `Var: name=<one line of JSON>` (the Node client writes `JSON.stringify(value)`). After a 200 `end` event, **replace** your variables with `end.vars`. Keep the old ones on a 4xx or a stream with no `end`. Never apply `end.vars` from a completion request (it is `{}`).
+4. **Shape the request.** `POST` with `Content-Type: application/x-besh` (exactly; anything else is a 400) and the host's credentials (a header or cookie). The body is UTF-8: header lines (`Var`, `File`, `Set`, `Confirm`, `Render`, `Complete`; one `Name: value`, with the space), then a **mandatory blank line**, then the script. Do not follow redirects. A 200 is not success: read the NDJSON events and the `end` status. Handle by `type`:
+   - `out` (`record`): show it. `err` (`message`): show it. `end` (`status`, `vars`): the result, see 3.
+   - `file` (`name`, `download`): a `> @name` result, see 5.
+   - `candidate` (`text`, `description`) and `localFile`: completion only, see 7.
+   - `ping`: ignore. Ignore any unknown `type`.
+   - A stream that stops without `end` was cut off: report it, trust no partial result.
+   - Non-200: 400 (bad request; `where` and `line`/`column` are stable, the `error` text is not), 401, 403 (Origin, or `denied` commands), 413, 429 (`Retry-After`). 428 carries `missing[]` items of kind `file` (PUT the file to `upload`, repost with `File: <name>=<upload>`), `variable` (ask the human for the value, send it as `Var`) or `confirm` (see 6). Never parse `error` text.
+5. **Treat all server text as untrusted.**
+   - Browser UI: HTML-escape every server string (output, errors, prompts, file names); never use `innerHTML`.
+   - CLI: strip terminal control characters (C0, C1, ESC, OSC, BEL) before printing, as the Node client's `clean()` does. Its known gap: bidi override characters are **not** neutralised; neutralise them in yours and tell the user.
+   - Never send credentials to an upload or download URL, and never auto-follow one that is not `http` or `https`. Also refuse hosts that are `localhost`, loopback, link-local or private, unless same origin as the endpoint (SSRF); the Node client does this by address and still misses DNS rebinding, so a real client needs a resolver-level check.
+   - Upload only a path the user typed literally as an input `@path` word (not a `> @path` target). A 428 `file` item for any other path: refuse. Deciding what was typed needs a parse faithful to the server lexer (quotes, `$(...)`, `[...]`, comments); the Node client ports it. If your client cannot do that, **disable file transfer**.
+   - Write a `file` event only to a `> @path` target the user typed, under exactly that name, once per name. Refuse every other name.
+   - Local paths: relative, no `..`, no escape through a symlink. Never overwrite an existing file without asking the human.
+6. **Confirmation is for the human.** A 428 with a `confirm` item means show each `prompt` to the user. Only if they accept all, repost the identical request plus `Confirm: <token>` (one token covers the script; it expires after 60 seconds). **Never auto-confirm**, never send `Confirm` before the server asked, never reuse a token for a changed script, `Var`, `Set` or `File`. Show the server's prompt as untrusted text (5).
+7. **Completion is a separate request.** Send the same shape plus `Complete: <offset>`, the cursor index in UTF-16 units from 0. It must never upload or download: refuse a 428 or a `file` event on it. After `localFile`, complete the path on the user's own disk.
+8. **Browser specifics.**
+   - Cookies need the server's CORS allow-list: `RequestOptions.withOrigins(origins, true)` (section 2, [embedding.md](embedding.md)). Any request with an `Origin` the host did not allow-list is a 403, and browsers send `Origin` even on a same-origin `POST`, so a host serving its own page allow-lists its own origin. Use `fetch` with `credentials: 'include'`.
+   - Send credentials only in headers or cookies; the server reads nothing else.
+   - Stream with `fetch` and `response.body` (a `ReadableStream`), splitting on newlines. `EventSource` cannot work: it is `GET` only and the request is a `POST` with a body.
+   - Staging URLs send no CORS headers, so a cross-origin page cannot `PUT` uploads or read downloads; use them same-origin, or have the host front them.
+9. **Verify.** Replay the fixtures (2). Then smoke-test against your real server: `BESH_TOKEN=... node examples/node/besh.mjs http://127.0.0.1:PORT/besh`, type a command you exposed, and confirm that without the token you get a 401.
+
+## 10. Reference
 
 - [README.md](../README.md): the five-minute example. Read first.
 - [embedding.md](embedding.md): host interfaces, authorization, audit, limits, proxies. Read second.
 - [api.md](api.md): what each public interface guarantees.
-- [protocol.md](protocol.md): the wire protocol; only for client authors.
+- [protocol.md](protocol.md): the wire protocol; section 9 sends client authors there.
+- [examples/node](../examples/node/README.md): the unpublished Node example client and its known gaps.

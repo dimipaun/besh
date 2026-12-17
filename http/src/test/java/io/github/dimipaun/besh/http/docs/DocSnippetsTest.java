@@ -324,6 +324,19 @@ class DocSnippetsTest {
         }
     }
 
+    @Test
+    void clientGuideNamesExistInTheProtocol() throws Exception {
+        String agents = Files.readString(ROOT.resolve("docs/agents.md"));
+        String guide = agents.substring(agents.indexOf("## 9. Build the client"), agents.indexOf("## 10. Reference"));
+        String protocol = Files.readString(ROOT.resolve("docs/protocol.md"));
+        // events, request headers and 428 kinds the guide names; each must be in the guide AND in the protocol
+        for (String name : List.of("out", "err", "end", "file", "candidate", "localFile", "ping", "Var", "File", "Set",
+                "Confirm", "Render", "Complete", "variable", "confirm", "end.vars")) {
+            assertThat(guide).as("guide names " + name).contains("`" + name + "`");
+            assertThat(protocol).as("protocol has " + name).contains("`" + name + "`");
+        }
+    }
+
     // ---- extraction ----
 
     private static final Pattern MARK = Pattern.compile("^\\s*// snippet: (\\w+)\\s*$");
