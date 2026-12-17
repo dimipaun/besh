@@ -241,6 +241,11 @@ class T2rTest {
         assertThat(t2r(List.of("--csv"), "a,b\rc,d").records).containsExactly(Record.of("f1", "a", "f2", "b"), Record.of("f1", "c", "f2", "d"));
         assertThat(t2r(List.of("--csv"), "\"x\ny\",1\r\nz,2").records)
                 .containsExactly(Record.of("f1", "x\ny", "f2", "1"), Record.of("f1", "z", "f2", "2"));
+        // a quote opens only at a cell start: mid-cell it is literal, so the CRLF after it is a row end
+        assertThat(t2r(List.of("--csv"), "ab\"c\r\nd").records).containsExactly(Record.of("f1", "ab\"c"), Record.of("f1", "d"));
+        // "" is an escape inside quotes: the quoted cell runs on across the line break
+        assertThat(t2r(List.of("--csv"), "\"x\"\"y\r\nz\",1").records)
+                .containsExactly(Record.of("f1", "x\"y\r\nz", "f2", "1"));
     }
 
     @Test
