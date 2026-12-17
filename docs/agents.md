@@ -167,6 +167,7 @@ assertThat(authorizer.mayRun("alice", "head", List.of("-n", 2))).isTrue(); // a 
 assertThat(authorizer.mayRun("alice", "head", List.of("-n", 2.0))).isFalse(); // only String and Integer pass
 assertThat(authorizer.mayRun("alice", "head", List.of("-n", Map.of("k", 1)))).isFalse(); // a record
 assertThat(authorizer.mayRun("alice", "head", List.of("-n", List.of(2)))).isFalse(); // a list
+assertThat(authorizer.mayRun("alice", "head", List.of("-n", new StringBuilder("2")))).isFalse(); // a type nobody expects, whose toString looks right
 assertThat(authorizer.mayRun(null, "greet")).isFalse(); // no user
 assertThat(authorizer.mayRun("mallory", "greet")).isFalse(); // unknown user
 Authorizer broken = new RoleAuthorizer(user -> {
