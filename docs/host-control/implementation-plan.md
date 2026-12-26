@@ -70,8 +70,8 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 - Acceptance: with a policy, `-t info`, a repeated `--name` and a rewritten `-dry-run` bind for a host command and still fail for a built-in. A policy that turns on `@file` expansion or any of the four name switches, turns on `trimQuotes` or changes the end-of-options delimiter has no effect, on subcommands too. An interactive option without a value is a bind error, so is a missing interactive positional of default arity, and stdin is never read; one inside an `@ArgGroup` fails `build()` with its name. `rewrite` that throws or returns null throws from the registry; untouched values, a `Block` included, come back as the same objects. `explain` returns the text of `describe`; null, a throw, a built-in or any error that is not a picocli `ParameterException` gives `invalid arguments`. `configure` that throws fails `build()`. `CommandInfo` lists the configured parser's options and values.
 - Files: `CORE/spi/ParsePolicy.java` (new), `CORE/engine/registry/PicocliAdapter.java`, `CORE/engine/registry/DefaultCommandRegistry.java`, `CORE/ShellBuilder.java`, `CTEST/engine/registry/PicocliAdapterTest.java`, `CTEST/engine/registry/ParsePolicyTest.java` (new).
 - Reuses: `PicocliAdapter.commandLine` as the one place that builds a parser; `PicocliAdapter.bind`, which already keeps the picocli error as the cause, where `explain` finds it.
-- Interfaces: produces `ParsePolicy` as in the spec (its Javadoc says null is allowed from `describe`, that `rewrite` may run several times, also on placeholder text, must depend only on its inputs and must not turn an argument without a leading `-` into an option (F65); that `configure` runs in `build()` and again for every bind, possibly on several threads, where a throw gives `invalid arguments`; and which switches are pinned), `ShellBuilder.parsePolicy(ParsePolicy)`, and on `DefaultCommandRegistry` the public methods `rewrite` and `explain`, with C2's signatures but without `@Override`. Order in `commandLine`: `configure` (host commands only), then the pins: `setExpandAtFiles(false)`, `setAbbreviatedOptionsAllowed(false)`, `setAbbreviatedSubcommandsAllowed(false)`, `setOptionsCaseInsensitive(false)`, `setSubcommandsCaseInsensitive(false)`, `setTrimQuotes(false)`, `setEndOfOptionsDelimiter("--")`. Then every interactive option and positional, in subcommands too, is replaced by a copy built with `interactive(false)`; an option's copy also gets `arity("1")`, and a positional whose arity is 0 gets `arity("1")` and `required(true)`.
-- Tests: each clause; stdin is a stream that fails the test when read.
+- Interfaces: produces `ParsePolicy` as in the spec (its Javadoc says null is allowed from `describe`, that `rewrite` may run several times, also on placeholder text, must depend only on its inputs and must neither turn an argument without a leading `-` into an option nor drop a literal `--` (F65); that `configure` runs in `build()` and again for every bind, possibly on several threads, where a throw gives `invalid arguments`; and which switches are pinned), `ShellBuilder.parsePolicy(ParsePolicy)`, and on `DefaultCommandRegistry` the public methods `rewrite` and `explain`, with C2's signatures but without `@Override`. Order in `commandLine`: `configure` (host commands only), then the pins: `setExpandAtFiles(false)`, `setAbbreviatedOptionsAllowed(false)`, `setAbbreviatedSubcommandsAllowed(false)`, `setOptionsCaseInsensitive(false)`, `setSubcommandsCaseInsensitive(false)`, `setTrimQuotes(false)`, `setEndOfOptionsDelimiter("--")`. Then every interactive option and positional is replaced: removed first from the command and all its subcommands, then added back once where it was declared (an inherited one at the top), as a copy built with `interactive(false)`; an option's copy also gets `arity("1")`, and a positional whose arity is 0 gets `arity("1")` and `required(true)`.
+- Tests: each clause; an interactive option with `scope = INHERIT` on a command with a subcommand; stdin is a stream that fails the test when read.
 - Command: `./gradlew :core:test --tests '*ParsePolicyTest' --tests '*PicocliAdapterTest'`
 - Red step: `-t info` does not bind.
 - Depends on: T28 (both write the registry and the builder).
@@ -138,7 +138,7 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 - Reuses: `CTEST/e2e/E2e.java` (builder, `Sink`, `Audit`).
 - Interfaces: consumes T28 to T31.
 - Documents: `parsePolicy`, `renameBuiltin` with the F63 warning, aliases, a compiled example policy. `CHANGELOG.md` starts with 0.2.0 and the F57, F58 and D30 notes.
-- Tests: every row of the part 1 table with and without a policy; `--old` to `--new` with authorizer and audit; the `@file` pin; a host `group` and `group-by` in one pipeline; the renamed hint.
+- Tests: every row of the part 1 table with and without a policy, where a row that fails asserts only the error text and a non-zero status, never `Ready` or status 1, because I3 moves that error to planning; `--old` to `--new` with authorizer and audit; the `@file` pin; a host `group` and `group-by` in one pipeline; the renamed hint.
 - Command: `./gradlew :core:test --tests '*ParsePolicyE2ETest' --tests '*RenameBuiltinE2ETest' :http:test --tests '*DocSnippetsTest'`
 - Red step: a row of the table fails if any of T28 to T31 is reverted; show one.
 - Depends on: T28, T29, T30, T31 (it proves their wiring, and C2 arrives with them); T32 (both write `embedding.md`).
@@ -169,7 +169,7 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 
 ### T33: known and computed arguments
 - Module: `confirm-when`.
-- Acceptance: literals, quoted text, record and list literals of those, blocks, and request variables the script never binds are known. Computed: `$(...)`, a bound name, `$?`, any variable inside a block, a spread, `@path`, and under `nounset` a missing request variable (F68). For every known argument `known` gives what the run gives. `standIn` turns `--company=$x`, and the double-quoted `"--company=$x"`, into `--company=<computed>`. `expired()` is true past the deadline or once cancelled. No staged object is created and no budget stays charged.
+- Acceptance: literals, quoted text, record and list literals of those, blocks, and request variables the script never binds are known. Computed: `$(...)`, a bound name, `$?`, any variable inside a block, a spread, `@path`, and under `nounset` a missing request variable (F68). A variable is judged by its root name: `$x.f`, `${x}` and `${x.f}` are all `x`, and `${?}` is `$?`. When the request's variables do not fit the budget, `known` and `standIn` return empty and the run reports it as today. For every known argument `known` gives what the run gives. `standIn` turns `--company=$x`, and the double-quoted `"--company=$x"`, into `--company=<computed>`. `expired()` is true past the deadline or once cancelled. No staged object is created and no budget stays charged.
 - Files: `CORE/engine/interp/ArgumentPlans.java` (new), `CTEST/engine/interp/ArgumentPlansTest.java` (new).
 - Reuses: `Expander` through a scratch `Session`, `Store` and `Run` (F69).
 - Interfaces: produces the class `ArgumentPlans` with the static factory `of(Interpreter interpreter, Interpreter.Request request, Set<String> bound, Set<Position> inBlocks)` and the four public methods of C3's `PlanArguments`, same names and signatures; I3 adds `implements`. `inBlocks` holds the positions of the commands inside blocks. The deadline and the cancel flag are the request's.
@@ -178,7 +178,7 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 - Red step: the table test does not compile without the class.
 - Depends on: none.
 - Commit: `feat(core): tell known arguments from computed ones at planning (T33)`
-- Reviewer tier: standard.
+- Reviewer tier: opus with a mandatory independent review (it decides which words the F65 guard checks).
 
 ### T34: early binding and the items it issues
 - Module: `confirm-when`.
@@ -196,10 +196,10 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 ### T35: the run-time guard
 - Module: `confirm-when`.
 - Acceptance: for a `ConfirmWhen` command, in this order: a run-time denial is still 127; a computed word that breaks the F65 rule is refused with 125 before anything is bound; a bind error is reported as today; a prompt (or a throw, or null) at a position not in `asked` is refused with 125. A refused command never reaches `run`, opens no redirect, and writes no command audit entry; the loop goes on unless `errexit` is set. A request built without the two sets refuses every prompt.
-- Files: `CORE/engine/interp/Run.java`, `CORE/engine/interp/Interpreter.java`, `CTEST/engine/interp/ConfirmGuardTest.java` (new).
-- Reuses: the `EXIT_NOT_AVAILABLE` path in `Run.pipeline`; `Expander.text` for the text to check: each word's own expansion, before `rewrite`.
+- Files: `CORE/engine/interp/Run.java`, `CORE/engine/interp/Expander.java`, `CORE/engine/interp/Interpreter.java`, `CTEST/engine/interp/ConfirmGuardTest.java` (new).
+- Reuses: the `EXIT_NOT_AVAILABLE` path in `Run.pipeline`; `Expander.text` for the text to check: each word's own expansion, before `rewrite`. `Expander.words` returns one flat list, so it gains a variant that also says which word each value came from. Each word is expanded exactly once (a second time would run its `$(...)` twice), and the total size bound stays.
 - Interfaces: consumes C3 (`ConfirmWhen`, checked on the bound instance, and the meaning of the two sets). Produces `Interpreter.Request` with two more components, `Set<Position> asked` and `Set<Position> computed`; the six-argument constructor stays and passes empty sets.
-- Tests: `--remove$x`, `-$x`, `-i$x`, `$x`, `...$l`, the number `-5`, each refused; `--company=$x` and `"--company=$x"` with a value starting with `-` allowed; a word after a literal `--` allowed; a request variable that holds an option allowed.
+- Tests: `--remove$x`, `-$x`, `-i$x`, `$x`, `...$l`, the number `-5`, `$x=$req` with `x=--force`, each refused; a `$(...)` argument runs once; `--company=$x` and `"--company=$x"` with a value starting with `-` allowed; a word after a literal `--` allowed; a request variable that holds an option allowed.
 - Command: `./gradlew :core:test --tests '*ConfirmGuardTest'`
 - Red step: `cmd $x` with `--remove` reaches `run`.
 - Depends on: C3 (interface); T31 (both write `Run.java`).
@@ -221,7 +221,7 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 
 ### T36: the confirmation fixture and documents
 - Module: `confirm-when`.
-- Acceptance: fixture `18-confirm-option` shows a read with no 428, the 428 for the destructive form, the confirmed run, and the 400 for a bad option at its position; it passes through both servers. The documents say when the argument check runs (F76), list status 125, the early errors and the time limit, and no text says "at run time only" any more.
+- Acceptance: fixture `18-confirm-option` shows a read with no 428, the 428 for the destructive form, the confirmed run, and the 400 for a bad option at its position; it passes through both servers. The documents say when the argument check runs (F76), list status 125, the early errors and the time limit, and no text says "at run time only" any more. The "Option-like variable values" paragraph of `embedding.md` and the `mayRun(user, command, args)` item of `agents.md` say that a computed option is refused for a `ConfirmWhen` command.
 - Files: `docs/protocol/fixtures/18-confirm-option.txt` (new), `HTEST/demo/Demo.java`, `HTEST/wire/FixtureFormatTest.java`, `HTEST/e2e/FixtureReplayTest.java`, `HTEST/e2e/NodeClientE2ETest.java`, `docs/protocol.md`, `docs/api.md`, `docs/embedding.md`, `docs/agents.md`, `HTEST/docs/DocSnippetsTest.java`, `CORE/spi/Authorizer.java`, `CORE/security/AllowListAuthorizer.java`, `CHANGELOG.md`. More than five: the fixture count and names are pinned in three tests and the protocol text, so they cannot land apart, and the rest are one-paragraph edits (Javadoc only in the two `CORE` files).
 - Reuses: `Demo.Purge` as the pattern for a `company` command with `--info` and `--remove`.
 - Interfaces: consumes I3.
@@ -249,11 +249,11 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 
 ### T38: the `Detach` header
 - Module: `detach`.
-- Acceptance: `Detach: true` goes through every step of a normal request up to confirmation, then calls `Detacher.detach(user, script, vars, flags)` once, with the client's own flags, and answers 200 with `{"type":"detached","id":...}` and `end` with status 0 and the request's variables. 400 with `where` = `header`: any other value, a second `Detach`, `Detach` with `Complete` or `Render`, or no `Detacher`. A token minted without `Detach` is ignored with it, and the reverse. A `Detacher` that throws or returns null or an empty id gives a 500, before any 200. The concurrency permit is free once `detach` returned.
-- Files: `CORE/spi/Detacher.java` (new), `HTTP/protocol/request/HeaderParser.java`, `HTTP/protocol/request/DefaultProtocolHandler.java`, `HTTP/wire/ScriptRequest.java`, `HTTP/wire/Event.java`, `HTTP/protocol/response/NdjsonEventWriter.java`, `HTEST/protocol/request/DetachTest.java` (new), `HTEST/protocol/request/RequestFixturesTest.java`. `Event` is sealed, so its two exhaustive `switch`es must change with it.
+- Acceptance: `Detach: true` goes through every step of a normal request up to confirmation, then calls `Detacher.detach(user, script, vars, flags)` once, with the client's own flags, and answers 200 with `{"type":"detached","id":...}` and `end` with status 0 and the request's variables. 400 with `where` = `header`: any other value, a second `Detach`, `Detach` with `Complete` or `Render`, or no `Detacher`. A token minted without `Detach` is ignored with it, and the reverse. The sink is opened before `detach` is called, and nothing is sent until it returned: when the sink cannot be opened, as after `close()`, the answer is a 500 and `detach` is never called. A `Detacher` that throws or returns null or an empty id gives a 500; if a ping already started the 200, it is reported as the handler reports any failure after the start. The concurrency permit is free once `detach` returned.
+- Files: `CORE/spi/Detacher.java` (new), `HTTP/protocol/request/HeaderParser.java`, `HTTP/protocol/request/DefaultProtocolHandler.java`, `HTTP/wire/ScriptRequest.java`, `HTTP/wire/Event.java`, `HTTP/protocol/response/NdjsonEventWriter.java`, `HTEST/protocol/request/DetachTest.java` (new), `HTEST/protocol/request/Harness.java` (a constructor that takes a `Detacher`), `HTEST/protocol/request/RequestFixturesTest.java`. `Event` is sealed, so its two exhaustive `switch`es must change with it.
 - Reuses: `Refusal.headerAt`, `HeaderParser.once`, `Lazy` and `open` in the handler; `FakeShellService` and `Harness` in the tests.
 - Interfaces: consumes `ShellService.DETACH` (T37). Produces `Detacher` as in the spec, with the F80 and F85 warnings; `Event.Detached(String id)`; `ScriptRequest` with an eighth component `boolean detach`, the seven-argument constructor kept; a `DefaultProtocolHandler` constructor that takes the six existing arguments and a nullable `Detacher`. The handler adds `DETACH` to the flags it passes to `tokens.verify`, `prepare` and `tokens.mint` (F78).
-- Tests: each clause; two detached requests in a row with a limit of one concurrent request.
+- Tests: each clause; a sink factory that throws; two detached requests in a row with a limit of one concurrent request.
 - Command: `./gradlew :http:test --tests '*DetachTest' --tests '*HeaderParserTest' --tests '*RequestFixturesTest' --tests '*NdjsonEventWriterTest'`
 - Red step: `Detach: true` is a 400 "unknown header".
 - Depends on: T37 (the constant and the refusal).
@@ -348,7 +348,7 @@ T34 also uses C2's signatures instead of waiting for T29; it reaches C2 through 
 | `DocSnippetsTest.java` | I2 (2), T36 (4), T39 (5) |
 | `agents.md`, `CHANGELOG.md` | I2 (2), T36 (4), T39 (5), T40 (6) |
 
-No level holds two writers of one file. I3's footprint covers all of `CTEST/e2e`, but it does not touch I2's two new files: I2 writes them without scripts that rely on a late argument error. C2's and C3's files have no other writer.
+No level holds two writers of one file. I3's footprint covers all of `CTEST/e2e`, but it does not touch I2's two new files: I2 writes their assertions so that they hold before and after early binding. C2's and C3's files have no other writer.
 
 ### Contract changes anticipated
 

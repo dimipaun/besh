@@ -212,6 +212,7 @@
         "prediction": true,
         "paths": [
           "core/src/main/java/io/github/dimipaun/besh/engine/interp/Run.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/interp/Expander.java",
           "core/src/main/java/io/github/dimipaun/besh/engine/interp/Interpreter.java",
           "core/src/test/java/io/github/dimipaun/besh/engine/interp/ConfirmGuardTest.java"
         ]
@@ -296,6 +297,7 @@
           "http/src/main/java/io/github/dimipaun/besh/http/wire/Event.java",
           "http/src/main/java/io/github/dimipaun/besh/http/protocol/response/NdjsonEventWriter.java",
           "http/src/test/java/io/github/dimipaun/besh/http/protocol/request/DetachTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/protocol/request/Harness.java",
           "http/src/test/java/io/github/dimipaun/besh/http/protocol/request/RequestFixturesTest.java"
         ]
       }
