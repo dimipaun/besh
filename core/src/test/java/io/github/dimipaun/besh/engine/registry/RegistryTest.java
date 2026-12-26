@@ -4,8 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.dimipaun.besh.api.*;
+import io.github.dimipaun.besh.toolbox.convert.ConvertCommands;
+import io.github.dimipaun.besh.toolbox.filter.FilterCommands;
+import io.github.dimipaun.besh.toolbox.logic.LogicCommands;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
+import picocli.CommandLine.Command;
 
 class RegistryTest {
     @Test
@@ -73,6 +79,106 @@ class RegistryTest {
     void classWithoutCommandAnnotationRejected() {
         assertThatThrownBy(() -> new DefaultCommandRegistry().register(NoAnno.class))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void aliasFindsTheCanonicalInfoAndIsNotListed() {
+        var reg = new DefaultCommandRegistry().register(Remove.class);
+        assertThat(reg.find("rm")).isEqualTo(reg.find("remove")).get().extracting(CommandInfo::name).isEqualTo("remove");
+        assertThat(reg.commands()).extracting(CommandInfo::name).containsExactly("remove");
+    }
+
+    @Test
+    void instantiateTakesOnlyTheCanonicalName() {
+        // the caller authorizes the name it instantiates, so an alias must be resolved with find first
+        var reg = new DefaultCommandRegistry().register(Remove.class);
+        assertThat(reg.instantiate("remove", List.of())).isInstanceOf(Remove.class);
+        assertThatThrownBy(() -> reg.instantiate("rm", List.of())).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void anyClashOfNamesAndAliasesIsRejectedNamingBothSides() {
+        clash(Remove.class, SameAlias.class, "'rm'"); // alias and alias
+        clash(Remove.class, NamedRm.class, "'rm'"); // alias, then name
+        clash(NamedRm.class, Remove.class, "'rm'"); // name, then alias
+        assertThatThrownBy(() -> new DefaultCommandRegistry().register(OwnAlias.class))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("alias 'own' of command 'own'");
+    }
+
+    private static void clash(Class<? extends ShellCommand> first, Class<? extends ShellCommand> second, String name) {
+        var reg = new DefaultCommandRegistry().register(first);
+        var before = reg.commands();
+        assertThatThrownBy(() -> reg.register(second)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(name).hasMessageContaining(first.getName()).hasMessageContaining(second.getName())
+                .hasMessageNotContaining("renameBuiltin");
+        assertThat(reg.commands()).isEqualTo(before);
+    }
+
+    @Test
+    void renamedBuiltinKeepsItsInfoUnderTheNewName() {
+        var plain = builtins();
+        var reg = builtins(Map.entry("t2r", "to-records")).register(HostT2r.class);
+        assertThat(reg.builtin("t2r")).isEqualTo("to-records");
+        assertThat(reg.builtin("sort")).isEqualTo("sort");
+        assertThat(reg.builtin("no-such")).isEqualTo("no-such");
+        CommandInfo renamed = reg.find("to-records").orElseThrow();
+        assertThat(renamed.options()).isEqualTo(plain.find("t2r").orElseThrow().options());
+        assertThat(renamed.name()).isEqualTo("to-records");
+        assertThat(reg.instantiate("t2r", List.of())).isInstanceOf(HostT2r.class);
+        assertThat(builtins(Map.entry("t2r", "to-records")).find("t2r")).isEmpty();
+    }
+
+    @Test
+    void builtinsMaySwapNames() {
+        var reg = builtins(Map.entry("head", "tail"), Map.entry("tail", "head"));
+        assertThat(reg.builtin("head")).isEqualTo("tail");
+        assertThat(reg.builtin("tail")).isEqualTo("head");
+    }
+
+    @Test
+    void badRenamesAreRejectedNamingBothSides() {
+        rejected("'nope' is not a built-in", Map.entry("nope", "x"));
+        rejected("'x'", Map.entry("group", "x"), Map.entry("group", "y"));
+        rejected("built-in 'sort'", Map.entry("group", "sort"));
+        rejected("'x'", Map.entry("group", "x"), Map.entry("sort", "x"));
+        rejected("block", Map.entry("each", "x"));
+        rejected("blank", Map.entry("group", " "));
+    }
+
+    @SafeVarargs
+    private static void rejected(String text, Map.Entry<String, String>... renames) {
+        var last = renames[renames.length - 1];
+        assertThatThrownBy(() -> builtins(renames)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(text).hasMessageContaining("'" + last.getKey() + "'")
+                .hasMessageContaining("'" + last.getValue() + "'");
+    }
+
+    @SafeVarargs
+    private static DefaultCommandRegistry builtins(Map.Entry<String, String>... renames) {
+        List<Class<? extends ShellCommand>> all = new ArrayList<>(ConvertCommands.all());
+        all.addAll(FilterCommands.all());
+        all.addAll(LogicCommands.all());
+        return new DefaultCommandRegistry().registerBuiltins(all, List.of(renames));
+    }
+
+    @Command(name = "remove", aliases = "rm")
+    public static class Remove extends NoAnno {
+    }
+
+    @Command(name = "erase", aliases = "rm")
+    public static class SameAlias extends NoAnno {
+    }
+
+    @Command(name = "rm")
+    public static class NamedRm extends NoAnno {
+    }
+
+    @Command(name = "own", aliases = "own")
+    public static class OwnAlias extends NoAnno {
+    }
+
+    @Command(name = "t2r")
+    public static class HostT2r extends NoAnno {
     }
 
     public static class NoAnno implements ShellCommand {

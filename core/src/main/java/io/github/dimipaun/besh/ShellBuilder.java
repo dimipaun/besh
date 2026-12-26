@@ -20,15 +20,22 @@ import io.github.dimipaun.besh.toolbox.logic.LogicCommands;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.ServiceLoader;
 
 /**
  * Assembles a {@link Shell}. The built-ins (convert, filter, logic) are always registered. Defaults: deny-all
  * authorizer, logging auditor, {@link DefaultLimits#defaults()}, the synchronous executor, and an in-memory stager
  * built from the same {@link Limits} the shell uses (a host that mounts a staging endpoint uses {@code shell.stager()}).
+ *
+ * <p>Command classes and names are checked in {@link #build()}, so the setters may be called in any order.
  */
 public final class ShellBuilder {
-    private final DefaultCommandRegistry registry = new DefaultCommandRegistry();
+    private final List<Class<? extends ShellCommand>> commands = new ArrayList<>();
+    private final List<Map.Entry<String, String>> renames = new ArrayList<>();
     private Authorizer authorizer = new DenyAllAuthorizer();
     private Auditor auditor = new LoggingAuditor();
     private Limits limits;
@@ -37,26 +44,39 @@ public final class ShellBuilder {
     private ContextPropagator propagator = task -> task;
 
     ShellBuilder() {
-        ConvertCommands.all().forEach(registry::register);
-        FilterCommands.all().forEach(registry::register);
-        LogicCommands.all().forEach(registry::register);
     }
 
-    /** Registers a host command class (a {@link ShellCommand} with a picocli {@code @Command}). */
+    /** Adds a host command class (a {@link ShellCommand} with a picocli {@code @Command}). */
     public ShellBuilder command(Class<? extends ShellCommand> type) {
-        registry.register(type);
+        commands.add(Objects.requireNonNull(type, "type"));
         return this;
     }
 
-    /** Registers every command a provider supplies. */
+    /** Adds every command a provider supplies. */
     public ShellBuilder commands(CommandProvider provider) {
-        registry.register(provider);
+        commands.addAll(provider.commands());
         return this;
     }
 
-    /** Registers every provider {@link java.util.ServiceLoader} finds. */
+    /** Adds every command of every provider {@link ServiceLoader} finds. */
     public ShellBuilder discoverProviders() {
-        java.util.ServiceLoader.load(CommandProvider.class).forEach(registry::register);
+        ServiceLoader.load(CommandProvider.class).forEach(this::commands);
+        return this;
+    }
+
+    /**
+     * Gives a built-in another name, for a host that has its own command with that name. The built-in is then
+     * reachable only under the new name. {@code each} cannot be renamed: its block syntax is tied to the name.
+     *
+     * <p>Authorizer rules go by name: a rule that allowed the built-in {@code from} now allows the host's own
+     * command {@code from}, so review the rules for both names.
+     *
+     * @param from the built-in's original name
+     * @param to its new name; {@link #build()} fails if it is taken
+     * @return this builder
+     */
+    public ShellBuilder renameBuiltin(String from, String to) {
+        renames.add(Map.entry(from, to));
         return this;
     }
 
@@ -96,8 +116,19 @@ public final class ShellBuilder {
         return this;
     }
 
-    /** Builds the shell. */
+    /**
+     * Builds the shell. May be called again; each shell has its own set of commands.
+     *
+     * @return the shell
+     * @throws IllegalArgumentException if a class is not a command, a name or alias is taken, or a rename is not
+     *         possible
+     */
     public Shell build() {
+        List<Class<? extends ShellCommand>> builtins = new ArrayList<>(ConvertCommands.all());
+        builtins.addAll(FilterCommands.all());
+        builtins.addAll(LogicCommands.all());
+        DefaultCommandRegistry registry = new DefaultCommandRegistry().registerBuiltins(builtins, renames);
+        commands.forEach(registry::register);
         Limits l = limits != null ? limits : DefaultLimits.defaults();
         FileStager s = stager;
         if (s == null) {
