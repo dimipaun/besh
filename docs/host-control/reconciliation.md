@@ -2,7 +2,7 @@
 
 Checked against `origin/main` at `c093cb4` on 2026-12-26, by reading the code and by running a probe against the released `besh-core` 0.1.0 jar with picocli 4.7.7. Owner: Dimi Paun.
 
-This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** It continues the numbering of [`../server-side-shell/reconciliation.md`](../server-side-shell/reconciliation.md): decisions `D24`–`D31`, findings `F51`–`F86`, unverified items `U7`–`U9`, open items `O6`–`O9`. `D1`–`D23` and `F1`–`F50` refer to that document.
+This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** It continues the numbering of [`../server-side-shell/reconciliation.md`](../server-side-shell/reconciliation.md): decisions `D24`–`D32`, findings `F51`–`F86`, unverified items `U7`–`U9`, open items `O6`–`O9`. `D1`–`D23` and `F1`–`F50` refer to that document.
 
 ## What the repository already has
 
@@ -74,7 +74,7 @@ Build order: `parse-policy`, `builtin-rename` and `mount` (they unblock the host
 | F83 | Rule | mount | `DocSnippetsTest` compiles every `java` block of `embedding.md`, and there is to be no servlet dependency. | The servlet example uses an untagged code fence, and the mount test exercises the same steps on a second JDK server. |
 | F84 | Wrong | all | "Parts 1, 2, 4 and 5 are independent" holds for behaviour, not for files: parts 1 and 2 share the registry, builder and planner, and every part edits the same documents. The documents also hard-code "seventeen" fixtures, and the repository has no release notes file (`release.yml` generates them from pull request titles). | The plan orders tasks by file. A new `CHANGELOG.md` holds the notes the spec asks for. |
 | F85 | Gap | confirm-when, detach | The token proves that the user confirmed this script, not which prompts they saw. If the user's rights, the policy or the commands change between the 428 and the run, the new plan may hold an item the user was never shown, and `confirmed` covers it. In the foreground the window is the token's 60 s; for a detached job it is the time in the queue. | Resolution: documented on `Detacher` and in `embedding.md`: the job's shell must have the same commands, policy and authorizer, and a host that changes rights while jobs wait must check again itself. |
-| F86 | Gap | builtin-rename | The parser allows a `{ ... }` block only after the literal name `each` (`Statements`). A renamed `each` could never get its block, and a host command named `each` would get the block syntax. | Resolution: renaming `each` fails `build()` with a message that says why. Full support would hand the current name to the parser; the host needs only `group` (O9). |
+| F86 | Gap | builtin-rename | The parser allows a `{ ... }` block only after the literal name `each` (`Statements`). A renamed `each` could never get its block, and a host command named `each` would get the block syntax. | Resolution: renaming `each` fails `build()` with a message that says why. Full support would hand the current name to the parser; the host needs only `group` (D32). |
 
 ## Decisions
 
@@ -88,8 +88,9 @@ All answers were given on 2026-12-26 by Dimi Paun.
 | D27 | A computed argument that cannot bind as text (F72) | Retry with `0` | **Retry with `0`.** Reads stay silent; an unconfirmed destructive call is refused at run time. |
 | D28 | Ask the argument check before binding at planning? (F71) | Ask first | **Ask first.** Keeps the order authorize, then bind. |
 | D29 | Abbreviated and case-insensitive option names (F54) | Force them off | **Force them off.** A host maps loose names in `rewrite`. |
-| D30 | Interactive options (F56) | Always bind as ordinary options | **Always.** *Amended after the answer:* inside an `@ArgGroup` picocli makes this impossible, so there `build()` fails (O6). |
+| D30 | Interactive options (F56) | Always bind as ordinary options | **Always.** *Amended after the answer:* inside an `@ArgGroup` picocli makes this impossible, so there `build()` fails; confirmed on 2026-12-26 (O6). |
 | D31 | An instance factory for Spring beans? | No factory | **No factory.** The host's commands look up their services themselves (O7). |
+| D32 | May `each` stay the one built-in that cannot be renamed? (F86) | Refuse the rename | **Refuse it.** The host needs only `group`. Asked after review round 3. |
 
 ### What the amended rules add up to (`confirm-when`)
 
@@ -110,10 +111,10 @@ None.
 
 ## Open items
 
-- O6. D30's amendment: please confirm that `build()` may fail for an interactive option inside an `@ArgGroup`. It matters only if the host has one.
+- O6. Closed on 2026-12-26: `build()` fails for an interactive option inside an `@ArgGroup` (D30).
 - O7. How the host's Spring commands get their services with a no-argument constructor (D31). The host migration settles it; it could block the host's first step even with 0.2.0.
 - O8. The spec's own 0.1.0 comparison in "Rules that must survive" now has these exceptions besides early errors: aliases work (F58), registration errors surface in `build()` (F57), interactive options do not read stdin (D30). All go in `CHANGELOG.md`.
-- O9. `each` is the one built-in that cannot be renamed (F86), which narrows part 2 of the spec. Please confirm that this is enough.
+- O9. `each` is the one built-in that cannot be renamed (F86), which narrows part 2 of the spec. Closed on 2026-12-26 by D32.
 
 ## UNVERIFIED
 

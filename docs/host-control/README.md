@@ -5,7 +5,7 @@
 - Owner: Dimi Paun
 - Date: 2026-12-26
 - Checked against: `origin/main` at `c093cb4`
-- Numbers taken, continuing [`../server-side-shell`](../server-side-shell/README.md): decisions `D24`–`D31`, findings `F51`–`F86`, unverified `U7`–`U9`, open items `O6`–`O9`, assumptions `A7`–`A10`, tasks `T28`–`T41`, contracts `C2`–`C3`, integrations `I2`–`I3`.
+- Numbers taken, continuing [`../server-side-shell`](../server-side-shell/README.md): decisions `D24`–`D32`, findings `F51`–`F86`, unverified `U7`–`U9`, open items `O6`–`O9`, assumptions `A7`–`A10`, tasks `T28`–`T41`, contracts `C2`–`C3`, integrations `I2`–`I3`.
 
 | File | Role |
 | --- | --- |

@@ -4,7 +4,7 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 
 ## Status
 
-**Nothing is implemented, and no task is approved.** Each contract, task and integration below needs the owner's explicit go before a run starts. The answers that shaped it: D24 (five modules), D25 (early errors for every command), D26 (`Detach` in besh), D27 (stand-in `0`), D28 (argument check before binding), D29 (no loose option names), D30 (no stdin options), D31 (no instance factory).
+**Nothing is implemented, and no task is approved.** Each contract, task and integration below needs the owner's explicit go before a run starts. The answers that shaped it: D24 (five modules), D25 (early errors for every command), D26 (`Detach` in besh), D27 (stand-in `0`), D28 (argument check before binding), D29 (no loose option names), D30 (no stdin options), D31 (no instance factory), D32 (`each` cannot be renamed).
 
 ## Conventions every part follows
 
@@ -370,7 +370,7 @@ None. If one is needed: a change to C2 reaches T30, T31 and T34, and the matchin
 | F53 | C2 |
 | F57, F58, F61, F62 | T28 (F62 also T30) |
 | F63 | I2 |
-| F86 | T28, I2 |
+| D32, F86 | T28, I2 |
 | F64, F67, F68, F69 | T33 |
 | F65, F74 | T35 |
 | F66 | C3, T35 |
