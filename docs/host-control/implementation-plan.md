@@ -4,7 +4,7 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 
 ## Status
 
-**Nothing is implemented, and no task is approved.** Each contract, task and integration below needs the owner's explicit go before a run starts. The answers that shaped it: D24 (five modules), D25 (early errors for every command), D26 (`Detach` in besh), D27 (stand-in `0`), D28 (argument check before binding), D29 (no loose option names), D30 (no stdin options), D31 (no instance factory), D32 (`each` cannot be renamed).
+**The owner approved every task on 2026-12-26.** Nothing was implemented at that point. The release itself stays with the owner (T40). The answers that shaped it: D24 (five modules), D25 (early errors for every command), D26 (`Detach` in besh), D27 (stand-in `0`), D28 (argument check before binding), D29 (no loose option names), D30 (no stdin options), D31 (no instance factory), D32 (`each` cannot be renamed).
 
 ## Conventions every part follows
 

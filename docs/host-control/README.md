@@ -1,6 +1,6 @@
 # Host control: what a large existing shell needs from besh
 
-**Status: plan only; nothing is implemented; no task approved.**
+**Status: every task approved by the owner on 2026-12-26; implementation starting.**
 
 - Owner: Dimi Paun
 - Date: 2026-12-26
@@ -11,5 +11,5 @@
 | --- | --- |
 | [`spec.md`](spec.md) | The spec as received. No typos were corrected. |
 | [`reconciliation.md`](reconciliation.md) | The amended spec: assumptions, findings, the owner's decisions, open items, UNVERIFIED. **Wins over `spec.md`.** |
-| [`implementation-plan.md`](implementation-plan.md) | Slices and tasks, levels, critical path, the broken and kept edges. Nothing in it is approved. |
+| [`implementation-plan.md`](implementation-plan.md) | Slices and tasks, levels, critical path, the broken and kept edges. |
 | [`implementation-plan.graph.json`](implementation-plan.graph.json) | The plan's tasks as the graph `fugaro plan graph` reads. |
