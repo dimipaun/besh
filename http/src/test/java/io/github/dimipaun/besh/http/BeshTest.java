@@ -3,10 +3,21 @@ package io.github.dimipaun.besh.http;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.dimipaun.besh.Shell;
+import io.github.dimipaun.besh.api.Accepts;
+import io.github.dimipaun.besh.api.Context;
+import io.github.dimipaun.besh.api.Emits;
+import io.github.dimipaun.besh.api.Input;
+import io.github.dimipaun.besh.api.InputKind;
+import io.github.dimipaun.besh.api.Output;
+import io.github.dimipaun.besh.api.OutputKind;
+import io.github.dimipaun.besh.api.ShellCommand;
 import io.github.dimipaun.besh.engine.exec.SyncExecutor;
 import io.github.dimipaun.besh.http.demo.Demo;
+import io.github.dimipaun.besh.security.AllowListAuthorizer;
 import io.github.dimipaun.besh.security.DefaultLimits;
 import io.github.dimipaun.besh.http.jdk.JdkHttpTransport;
+import io.github.dimipaun.besh.spi.Auditor;
 import io.github.dimipaun.besh.spi.FileStager;
 import io.github.dimipaun.besh.spi.Limits;
 import io.github.dimipaun.besh.staging.InMemoryFileStager;
@@ -15,7 +26,12 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import picocli.CommandLine.Command;
 
 class BeshTest {
 
@@ -123,6 +139,49 @@ class BeshTest {
         assertThatThrownBy(() -> Besh.http(Demo.shell(limits, stager, new SyncExecutor()))
                 .authenticator(Demo.AUTHENTICATOR).stagingPath("no-slash").start())
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @Timeout(90)
+    void aFailedPingStopsASilentRunAndNeverInterruptsTheHandlerThread() throws Exception {
+        var interrupted = new CompletableFuture<Boolean>();
+        Shell shell = Shell.builder().command(Silent.class).authorizer(AllowListAuthorizer.of("silent"))
+                .auditor(new Auditor() { // the request entry is written on the thread that called run, after the run
+                    @Override public void request(RequestEntry e) {
+                        interrupted.complete(Thread.currentThread().isInterrupted());
+                    }
+                    @Override public void command(CommandEntry e) { }
+                }).build();
+        try (Besh besh = Besh.http(shell).authenticator(Demo.AUTHENTICATOR).stagingPath(null).pingAfter(Duration.ofMillis(100))) {
+            int port = besh.start();
+            try (var socket = new java.net.Socket("127.0.0.1", port)) {
+                socket.getOutputStream().write(("POST /besh HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-besh\r\nAuthorization: "
+                        + Demo.TOKEN + "\r\nContent-Length: 7\r\n\r\n\nsilent").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                assertThat(Silent.STARTED.await(20, TimeUnit.SECONDS)).isTrue();
+            }
+            assertThat(interrupted.get(40, TimeUnit.SECONDS)).isFalse();
+            assertThat(Silent.STOPPED.getCount()).as("the command was interrupted").isZero();
+        }
+    }
+
+    /** Sends nothing for a minute unless it is interrupted. */
+    @Command(name = "silent")
+    @Accepts(InputKind.NONE)
+    @Emits(OutputKind.NONE)
+    public static class Silent implements ShellCommand {
+        static final CountDownLatch STARTED = new CountDownLatch(1);
+        static final CountDownLatch STOPPED = new CountDownLatch(1);
+
+        @Override
+        public int run(Input in, Output out, Context ctx) {
+            STARTED.countDown();
+            try {
+                Thread.sleep(60_000);
+            } catch (InterruptedException e) {
+                STOPPED.countDown();
+            }
+            return 0;
+        }
     }
 
     private static HttpResponse<String> post(Demo demo, String body) throws Exception {

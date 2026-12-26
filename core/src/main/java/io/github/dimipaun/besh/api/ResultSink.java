@@ -36,4 +36,16 @@ public interface ResultSink {
      * @param variables the final script variables
      */
     void end(int status, Map<String, Object> variables);
+
+    /**
+     * Says whether the consumer is gone although no call here has reported it, so that a run which sends nothing can
+     * still be stopped. {@link ShellService#run} asks repeatedly while the run is going; the first true cancels it.
+     * May be called from any thread, also while another method of this sink is running, and must not block. A throw
+     * counts as true. The default never cancels.
+     *
+     * @return true once the run should stop
+     */
+    default boolean cancelled() {
+        return false;
+    }
 }

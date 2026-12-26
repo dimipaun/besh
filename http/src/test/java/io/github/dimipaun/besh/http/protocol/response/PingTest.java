@@ -82,6 +82,41 @@ class PingTest {
     }
 
     @Test
+    void onlyAFailedPingAbandonsTheWriter() {
+        var failing = new java.io.OutputStream() {
+            @Override public void write(int b) throws java.io.IOException {
+                throw new java.io.IOException("gone");
+            }
+        };
+        Support ping = new Support(failing);
+        ping.writer.tick(); // no silence yet: nothing was written
+        assertThat(ping.writer.abandoned()).isFalse();
+        ping.advanceSeconds(5);
+        ping.writer.tick();
+        assertThat(ping.writer.abandoned()).isTrue();
+
+        Support stage = new Support(failing);
+        assertThat(stage.writer.send(new Event.Out(Record.of("a", 1)))).isFalse();
+        stage.advanceSeconds(5);
+        stage.writer.tick();
+        assertThat(stage.writer.cancelled()).isTrue();
+        assertThat(stage.writer.abandoned()).as("a stage's failed write").isFalse();
+
+        Support limit = new Support(io.github.dimipaun.besh.security.DefaultLimits.builder().maxOutputBytes(130).build(), false);
+        limit.writer.send(new Event.Out(Record.of("a", "x".repeat(80))));
+        limit.advanceSeconds(5);
+        limit.writer.tick();
+        assertThat(limit.writer.cancelled()).isTrue();
+        assertThat(limit.writer.abandoned()).as("the output limit").isFalse();
+
+        Support healthy = new Support();
+        healthy.advanceSeconds(5);
+        healthy.writer.tick();
+        assertThat(healthy.lines()).hasSize(1);
+        assertThat(healthy.writer.abandoned()).as("a ping that was written").isFalse();
+    }
+
+    @Test
     @Timeout(10)
     void schedulerDrivesTicks() throws Exception {
         Support s = new Support();
@@ -157,6 +192,7 @@ class PingTest {
             } catch (java.util.concurrent.TimeoutException stalled) {
                 throw new AssertionError("tick waited for the lock held by a stalled sender");
             }
+            assertThat(ticker.submit(s.writer::abandoned).get(5, TimeUnit.SECONDS)).as("abandoned never blocks").isFalse();
         } finally {
             release.countDown();
             sender.shutdown();

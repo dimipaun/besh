@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -37,7 +38,8 @@ import java.util.function.Supplier;
  * audit. Build one with {@link #builder()}.
  *
  * <p>Each request's parse, plan and run happen on a dedicated engine thread with a 1 MB stack (the parser's tree
- * ceiling is sized for at least 512 KB). The caller blocks until it finishes; interrupting the caller cancels the run.
+ * ceiling is sized for at least 512 KB). The caller blocks until it finishes; interrupting the caller cancels the run,
+ * and so does a sink whose {@link ResultSink#cancelled} turns true. The shell never interrupts the caller.
  * Audit: a request refused at {@code prepare} (denied, invalid, missing items) is audited there with status
  * {@value #DENIED_STATUS} (denied), {@value #INVALID_STATUS} (invalid) or {@value #MISSING_STATUS} (missing); a
  * {@code run} writes exactly one request entry, with the shell's exit status. A command that cannot run is never audited
@@ -51,6 +53,7 @@ public final class Shell implements ShellService {
     /** Audit status of a request with missing files, variables or confirmations. */
     public static final int MISSING_STATUS = 1;
     private static final long ENGINE_STACK_BYTES = 1L << 20;
+    private static final Duration SINK_POLL = Duration.ofMillis(100);
     private static final String DEV_NULL = "/dev/null";
 
     private final Auditor auditor;
@@ -109,7 +112,7 @@ public final class Shell implements ShellService {
         int[] status = {-1}; // stays -1 for Ready; an escaping throwable is audited as a failure
         Throwable failure = null;
         try {
-            Planned p = onEngine(() -> plan(user, script, vars, files, flags, confirmed), new AtomicBoolean());
+            Planned p = onEngine(() -> plan(user, script, vars, files, flags, confirmed), new AtomicBoolean(), () -> false);
             status[0] = p.prepared instanceof Prepared.Ready ? -1 : refusalStatus(p.prepared);
             return p.prepared;
         } catch (Throwable t) {
@@ -133,7 +136,7 @@ public final class Shell implements ShellService {
             onEngine(() -> {
                 status[0] = execute(user, script, vars, files, flags, confirmed, sink, cancelled, status);
                 return null;
-            }, cancelled);
+            }, cancelled, sink::cancelled);
         } catch (Throwable t) {
             failure = t;
             throw t;
@@ -260,8 +263,11 @@ public final class Shell implements ShellService {
         };
     }
 
-    /** Runs a job on a fresh big-stack thread; an interrupt of the caller cancels the job and is restored afterwards. */
-    private <T> T onEngine(Supplier<T> job, AtomicBoolean cancelled) {
+    /**
+     * Runs a job on a fresh big-stack thread; an interrupt of the caller cancels the job and is restored afterwards.
+     * The job is also cancelled, once, when {@code gone} says so; the caller is then not interrupted.
+     */
+    private <T> T onEngine(Supplier<T> job, AtomicBoolean cancelled, BooleanSupplier gone) {
         Object[] box = new Object[2];
         Thread t = new Thread(null, propagator.wrap(() -> {
             try {
@@ -273,10 +279,15 @@ public final class Shell implements ShellService {
         t.setDaemon(true);
         t.start();
         boolean interrupted = false;
+        boolean told = false;
         while (true) {
             try {
-                t.join();
-                break;
+                if (t.join(SINK_POLL)) break;
+                if (!told && isGone(gone)) {
+                    told = true;
+                    cancelled.set(true);
+                    t.interrupt();
+                }
             } catch (InterruptedException e) {
                 interrupted = true;
                 cancelled.set(true);
@@ -288,6 +299,14 @@ public final class Shell implements ShellService {
         @SuppressWarnings("unchecked")
         T result = (T) box[0];
         return result;
+    }
+
+    private static boolean isGone(BooleanSupplier gone) {
+        try {
+            return gone.getAsBoolean();
+        } catch (Throwable e) { // a broken sink: stop the run, and keep waiting for the engine thread
+            return true;
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -307,6 +326,7 @@ public final class Shell implements ShellService {
         @Override public boolean record(Record r) { return !ended && sink.record(r); }
         @Override public void error(String message) { if (!ended) sink.error(message); } // nothing after end, even a failed one
         @Override public void file(String name, String url) { if (!ended) sink.file(name, url); }
+        @Override public boolean cancelled() { return sink.cancelled(); }
 
         @Override
         public void end(int status, Map<String, Object> vars) {
