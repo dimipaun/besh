@@ -91,6 +91,29 @@
       }
     },
     {
+      "id": "T41",
+      "title": "A sink cancels a silent run",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/api/ResultSink.java",
+          "core/src/main/java/io/github/dimipaun/besh/Shell.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/wire/EventSink.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/protocol/request/SinkAdapter.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/protocol/response/NdjsonEventWriter.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/Besh.java",
+          "core/src/test/java/io/github/dimipaun/besh/e2e/FacadeSeamsTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/protocol/response/PingTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/BeshTest.java",
+          "docs/api.md"
+        ]
+      }
+    },
+    {
       "id": "T32",
       "title": "Besh.handler()",
       "run": null,
@@ -455,6 +478,16 @@
       "task": "T40",
       "needs": "T39",
       "reason": "the notes describe slice 3"
+    },
+    {
+      "task": "T32",
+      "needs": "T41",
+      "reason": "both write Besh.java, and the interrupt tests need its behaviour"
+    },
+    {
+      "task": "T37",
+      "needs": "T41",
+      "reason": "both write Shell.java"
     }
   ],
   "decoupling": [
