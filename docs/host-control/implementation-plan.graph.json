@@ -1,0 +1,499 @@
+{
+  "schema_version": 3,
+  "plan": "docs/host-control/implementation-plan.md",
+  "stream": null,
+  "nodes": [
+    {
+      "id": "C2",
+      "title": "The registry seam",
+      "run": null,
+      "version": null,
+      "size": 0.5,
+      "tier": "trivial",
+      "kind": "contract",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/api/CommandRegistry.java",
+          "core/src/test/java/io/github/dimipaun/besh/api/CommandRegistryDefaultsTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T28",
+      "title": "Names are resolved in build()",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/ShellBuilder.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/registry/DefaultCommandRegistry.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/registry/RenamedCommand.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/registry/RegistryTest.java",
+          "core/src/test/java/io/github/dimipaun/besh/ShellBuilderTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T29",
+      "title": "The parse policy in the binder",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/spi/ParsePolicy.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/registry/PicocliAdapter.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/registry/DefaultCommandRegistry.java",
+          "core/src/main/java/io/github/dimipaun/besh/ShellBuilder.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/registry/PicocliAdapterTest.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/registry/ParsePolicyTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T30",
+      "title": "Canonical names in the planner and in completion",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/engine/plan/Planner.java",
+          "core/src/main/java/io/github/dimipaun/besh/complete/DefaultCompleter.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/plan/PlanTimeAuthorizationTest.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/plan/ConverterHintTest.java",
+          "core/src/test/java/io/github/dimipaun/besh/complete/CompleterTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T31",
+      "title": "Rewrite before the run-time check",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/engine/interp/Run.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/interp/RuntimeAuthorizationTest.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/interp/RewriteOrderTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T32",
+      "title": "Besh.handler()",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "http/src/main/java/io/github/dimipaun/besh/http/Besh.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/BeshTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/demo/Demo.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/e2e/FixtureReplayTest.java",
+          "docs/embedding.md"
+        ]
+      }
+    },
+    {
+      "id": "I2",
+      "title": "Slice 1 end to end",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "small",
+      "kind": "integration",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/test/java/io/github/dimipaun/besh/e2e/ParsePolicyE2ETest.java",
+          "core/src/test/java/io/github/dimipaun/besh/e2e/RenameBuiltinE2ETest.java",
+          "docs/api.md",
+          "docs/embedding.md",
+          "docs/agents.md",
+          "http/src/test/java/io/github/dimipaun/besh/http/docs/DocSnippetsTest.java",
+          "CHANGELOG.md"
+        ]
+      }
+    },
+    {
+      "id": "C3",
+      "title": "The planning seam",
+      "run": null,
+      "version": null,
+      "size": 0.5,
+      "tier": "small",
+      "kind": "contract",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/api/ConfirmWhen.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/plan/PlanArguments.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/plan/Plan.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/plan/PlanOkTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T33",
+      "title": "Known and computed arguments",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/engine/interp/ArgumentPlans.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/interp/ArgumentPlansTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T34",
+      "title": "Early binding and the items it issues",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/engine/plan/Planner.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/plan/EarlyBindingTest.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/plan/ConfirmItemTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T35",
+      "title": "The run-time guard",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/engine/interp/Run.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/interp/Interpreter.java",
+          "core/src/test/java/io/github/dimipaun/besh/engine/interp/ConfirmGuardTest.java"
+        ]
+      }
+    },
+    {
+      "id": "I3",
+      "title": "Slice 2 end to end",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "kind": "integration",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/Shell.java",
+          "core/src/main/java/io/github/dimipaun/besh/Needs.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/registry/DefaultCommandRegistry.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/interp/ArgumentPlans.java",
+          "core/src/test/java/io/github/dimipaun/besh/e2e/**"
+        ]
+      }
+    },
+    {
+      "id": "T36",
+      "title": "The confirmation fixture and documents",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "docs/protocol/fixtures/18-confirm-option.txt",
+          "http/src/test/java/io/github/dimipaun/besh/http/demo/Demo.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/wire/FixtureFormatTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/e2e/FixtureReplayTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/e2e/NodeClientE2ETest.java",
+          "docs/protocol.md",
+          "docs/api.md",
+          "docs/embedding.md",
+          "docs/agents.md",
+          "http/src/test/java/io/github/dimipaun/besh/http/docs/DocSnippetsTest.java",
+          "core/src/main/java/io/github/dimipaun/besh/spi/Authorizer.java",
+          "core/src/main/java/io/github/dimipaun/besh/security/AllowListAuthorizer.java",
+          "CHANGELOG.md"
+        ]
+      }
+    },
+    {
+      "id": "T37",
+      "title": "Planning a detached request",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/api/ShellService.java",
+          "core/src/main/java/io/github/dimipaun/besh/Shell.java",
+          "core/src/main/java/io/github/dimipaun/besh/Needs.java",
+          "core/src/test/java/io/github/dimipaun/besh/e2e/DetachPlanTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T38",
+      "title": "The Detach header",
+      "run": null,
+      "version": null,
+      "size": 2,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/spi/Detacher.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/protocol/request/HeaderParser.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/protocol/request/DefaultProtocolHandler.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/wire/ScriptRequest.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/wire/Event.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/protocol/response/NdjsonEventWriter.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/protocol/request/DetachTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/protocol/request/RequestFixturesTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T39",
+      "title": "Besh.detacher, the fixture and the documents",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "http/src/main/java/io/github/dimipaun/besh/http/Besh.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/BeshTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/demo/Demo.java",
+          "docs/protocol/fixtures/19-detach.txt",
+          "http/src/test/java/io/github/dimipaun/besh/http/wire/FixtureFormatTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/e2e/FixtureReplayTest.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/e2e/NodeClientE2ETest.java",
+          "docs/protocol.md",
+          "docs/api.md",
+          "docs/embedding.md",
+          "docs/agents.md",
+          "http/src/test/java/io/github/dimipaun/besh/http/docs/DocSnippetsTest.java",
+          "CHANGELOG.md"
+        ]
+      }
+    },
+    {
+      "id": "T40",
+      "title": "Release preparation",
+      "run": null,
+      "version": null,
+      "size": 0.5,
+      "tier": "trivial",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "docs/agents.md",
+          "CHANGELOG.md",
+          "RELEASING.md"
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "task": "T29",
+      "needs": "T28",
+      "reason": "both write the registry and the builder"
+    },
+    {
+      "task": "T30",
+      "needs": "C2",
+      "reason": "it calls find with an alias and builtin"
+    },
+    {
+      "task": "T31",
+      "needs": "C2",
+      "reason": "it calls rewrite and explain"
+    },
+    {
+      "task": "I2",
+      "needs": "T28",
+      "reason": "real names, aliases and renames"
+    },
+    {
+      "task": "I2",
+      "needs": "T29",
+      "reason": "the real binder and policy"
+    },
+    {
+      "task": "I2",
+      "needs": "T30",
+      "reason": "canonical names at planning and completion"
+    },
+    {
+      "task": "I2",
+      "needs": "T31",
+      "reason": "the run-time order"
+    },
+    {
+      "task": "I2",
+      "needs": "T32",
+      "reason": "both write embedding.md"
+    },
+    {
+      "task": "T34",
+      "needs": "C3",
+      "reason": "it consumes PlanArguments and fills Plan.Ok"
+    },
+    {
+      "task": "T34",
+      "needs": "T30",
+      "reason": "both write Planner.java"
+    },
+    {
+      "task": "T35",
+      "needs": "C3",
+      "reason": "it checks ConfirmWhen and relies on what the two position sets mean"
+    },
+    {
+      "task": "T35",
+      "needs": "T31",
+      "reason": "both write Run.java"
+    },
+    {
+      "task": "I3",
+      "needs": "T33",
+      "reason": "it builds the real PlanArguments"
+    },
+    {
+      "task": "I3",
+      "needs": "T34",
+      "reason": "it calls the planner with them"
+    },
+    {
+      "task": "I3",
+      "needs": "T35",
+      "reason": "it passes the plan's sets to the guard"
+    },
+    {
+      "task": "I3",
+      "needs": "T29",
+      "reason": "the acceptance tests need the real binder"
+    },
+    {
+      "task": "I3",
+      "needs": "T37",
+      "reason": "both write Shell.java and Needs.java"
+    },
+    {
+      "task": "T36",
+      "needs": "I3",
+      "reason": "the fixture shows the behaviour I3 wires"
+    },
+    {
+      "task": "T36",
+      "needs": "I2",
+      "reason": "both write the same documents"
+    },
+    {
+      "task": "T36",
+      "needs": "T32",
+      "reason": "both write Demo.java and FixtureReplayTest.java"
+    },
+    {
+      "task": "T38",
+      "needs": "T37",
+      "reason": "it needs the DETACH flag and its refusal"
+    },
+    {
+      "task": "T39",
+      "needs": "T38",
+      "reason": "the fixture shows the behaviour T38 builds"
+    },
+    {
+      "task": "T39",
+      "needs": "T32",
+      "reason": "both write Besh.java"
+    },
+    {
+      "task": "T39",
+      "needs": "T36",
+      "reason": "both write the fixtures, their tests and the documents"
+    },
+    {
+      "task": "T40",
+      "needs": "I2",
+      "reason": "the notes describe slice 1"
+    },
+    {
+      "task": "T40",
+      "needs": "T36",
+      "reason": "the notes describe slice 2"
+    },
+    {
+      "task": "T40",
+      "needs": "T39",
+      "reason": "the notes describe slice 3"
+    }
+  ],
+  "decoupling": [
+    {
+      "contract": "C2",
+      "was": {
+        "task": "T30",
+        "needs": "T28"
+      },
+      "integration": "I2",
+      "reason": "the planner needs find and builtin as signatures; its tests use fake registries"
+    },
+    {
+      "contract": "C2",
+      "was": {
+        "task": "T31",
+        "needs": "T29"
+      },
+      "integration": "I2",
+      "reason": "the run needs rewrite and explain as signatures, not picocli"
+    },
+    {
+      "contract": "C3",
+      "was": {
+        "task": "T34",
+        "needs": "T33"
+      },
+      "integration": "I3",
+      "reason": "the planner needs the PlanArguments methods, which a fake gives"
+    },
+    {
+      "contract": "C3",
+      "was": {
+        "task": "T35",
+        "needs": "T34"
+      },
+      "integration": "I3",
+      "reason": "the guard needs what the position sets mean, not how they are filled"
+    }
+  ],
+  "contract_changes": []
+}

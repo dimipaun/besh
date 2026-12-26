@@ -1,0 +1,15 @@
+# Host control: what a large existing shell needs from besh
+
+**Status: plan only; nothing is implemented; no task approved.**
+
+- Owner: Dimi Paun
+- Date: 2026-12-26
+- Checked against: `origin/main` at `c093cb4`
+- Numbers taken, continuing [`../server-side-shell`](../server-side-shell/README.md): decisions `D24`–`D31`, findings `F51`–`F84`, unverified `U7`–`U9`, open items `O6`–`O8`, assumptions `A7`–`A10`, tasks `T28`–`T40`, contracts `C2`–`C3`, integrations `I2`–`I3`.
+
+| File | Role |
+| --- | --- |
+| [`spec.md`](spec.md) | The spec as received. No typos were corrected. |
+| [`reconciliation.md`](reconciliation.md) | The amended spec: assumptions, findings, the owner's decisions, open items, UNVERIFIED. **Wins over `spec.md`.** |
+| [`implementation-plan.md`](implementation-plan.md) | Slices and tasks, levels, critical path, the broken and kept edges. Nothing in it is approved. |
+| [`implementation-plan.graph.json`](implementation-plan.graph.json) | The plan's tasks as the graph `fugaro plan graph` reads. |
