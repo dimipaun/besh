@@ -187,7 +187,7 @@ public final class Besh implements AutoCloseable {
         });
         EventSinkFactory sinks = (body, text) -> {
             var w = new NdjsonEventWriter(body, limits, text, System::nanoTime, ping);
-            w.schedule(pings); // throws after close(): the request gets its 500 before anything runs
+            w.schedule(pings); // throws after close(): the request gets its 500 before any command runs
             return w;
         };
         ProtocolHandler handler = new DefaultProtocolHandler(shell, authenticator, shell.stager(), limits, sinks, options);
@@ -199,8 +199,9 @@ public final class Besh implements AutoCloseable {
      * Stops serving. A server from {@link #start} is stopped and its requests are cancelled.
      *
      * <p>A handler from {@link #handler} is closed for good: a request that would run or complete a script gets a 500
-     * and runs nothing, also one that arrives while this method runs; one refused before that point (such as a 401 or
-     * a 428) still gets its refusal. A run already going is not cancelled: it goes on to its end or its time limit,
+     * and no command runs, also for one that arrives while this method runs; one refused before that point (such as a
+     * 401 or a 428) still gets its refusal. The authorizer, the stager and the completers may still be called, so close
+     * this before the resources they use. A run already going is not cancelled: it goes on to its end or its time limit,
      * but without pings, so a silent one no longer notices that its client left. To stop it, interrupt the thread that
      * called {@code handle}. Stop routing requests to the handler before closing.
      */

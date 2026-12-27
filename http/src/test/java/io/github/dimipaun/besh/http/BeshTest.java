@@ -28,6 +28,7 @@ import io.github.dimipaun.besh.staging.InMemoryFileStager;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.BindException;
 import java.net.InetAddress;
@@ -209,6 +210,25 @@ class BeshTest {
             assertThat(reply.status).isEqualTo(200);
             assertThat(reply.text()).contains("alice", "\"type\":\"end\"");
         }
+    }
+
+    @Test
+    void theHostsOptionsReachTheMountedHandler() throws Exception {
+        String origin = "https://app.example.com";
+        try (Besh allowing = demo().options(RequestOptions.defaults().withOrigins(Set.of(origin), false)); Besh plain = demo()) {
+            Reply yes = preflight(allowing.handler(), origin);
+            assertThat(yes.status).isEqualTo(204);
+            assertThat(yes.headers).containsEntry("Access-Control-Allow-Origin", origin);
+            Reply no = preflight(plain.handler(), origin);
+            assertThat(no.status).isEqualTo(403);
+            assertThat(no.headers).doesNotContainKey("Access-Control-Allow-Origin");
+        }
+    }
+
+    private static Reply preflight(ProtocolHandler handler, String origin) throws IOException {
+        Reply reply = new Reply();
+        handler.handle("OPTIONS", ProtocolHandler.headers(Map.of("Origin", List.of(origin))), InputStream.nullInputStream(), reply);
+        return reply;
     }
 
     @Test
@@ -415,11 +435,13 @@ class BeshTest {
         final CountDownLatch failures = new CountDownLatch(1);
         private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         volatile int status;
+        volatile Map<String, String> headers;
         volatile boolean broken;
 
         @Override
         public OutputStream start(int status, String contentType, Map<String, String> headers) {
             this.status = status;
+            this.headers = headers;
             return this;
         }
 

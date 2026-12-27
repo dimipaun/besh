@@ -148,14 +148,16 @@ public void destroy() {
 }
 ```
 
+- **Identity.** Besh ignores the container's principal. The `Authenticator` is given only the headers, and runs on the thread that calls `handle`: verify the credential there, or read a security context bound to that thread. Never trust a user name from a header that the client can send.
 - **Headers** go through `ProtocolHandler.headers`, with every value of a repeated header. It makes the lookup case-insensitive; without it the `Origin` check could miss a header.
 - **Flush after each event.** Besh calls `flush()` on the stream you return after every event, and that must send the bytes to the client. A filter that compresses or buffers the response holds the events back.
 - **Let a write failure throw.** An `IOException` from the response stream is how besh learns that the client left, and it then cancels the run. Do not catch it in a wrapper around the stream.
+- **The response is used from other threads.** Besh usually calls the response callback, and writes to its stream, from its own threads (the engine's or a ping's), not from the one that called `handle`. A response wrapper must not rely on thread-locals.
 - **`handle` holds its thread for the whole run**, up to `maxExecutionTime`, or longer when the client reads slowly. Size the pool for it. Besh never interrupts that thread. If you interrupt it, the run is cancelled and the interrupt is still set when `handle` returns.
 - **Body size.** Besh reads at most `maxBodyBytes` plus one byte and answers a larger body with its own 413. `start()` raises the cap of its transport to allow that, but it cannot raise yours: allow at least `maxBodyBytes` + 1 bytes on this path, or the client gets your container's own error instead.
 - **What `start()` would add is yours**: the exact path, the total number of connections, and header and body timeouts. The limits on concurrent requests in `Limits` still apply.
 - **Staging is not mounted.** `stagingPath` has no effect on a handler. Use your own `FileStager`, whose URLs point at your storage, or serve the in-memory one yourself.
-- **Closing.** Stop routing requests to besh, then call `close()`. Afterwards a request that would run a script gets a 500 and runs nothing. A run already going is not cancelled, but it gets no more pings, so a silent one no longer notices that its client left; it ends by itself, at its time limit, or when you interrupt its thread.
+- **Closing.** Stop routing requests to besh, then call `close()`. Afterwards a request that would run a script gets a 500 and no command runs, but the authorizer, the stager and the completers may still be called, so close besh before the resources they use. A run already going is not cancelled, but it gets no more pings, so a silent one no longer notices that its client left; it ends by itself, at its time limit, or when you interrupt its thread.
 
 A host that calls `Shell.run` itself and wraps a `ResultSink` in its own class must forward `cancelled()` to the wrapped sink. The method has a default that returns false, so a wrapper without it compiles, but a silent run is then no longer cancelled when its client leaves.
 
