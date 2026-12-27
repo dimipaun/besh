@@ -4,7 +4,7 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 
 ## Status
 
-**The owner approved every task on 2026-12-26.** Nothing was implemented at that point. The release itself stays with the owner (T40). The answers that shaped it: D24 (five modules), D25 (early errors for every command), D26 (`Detach` in besh), D27 (stand-in `0`), D28 (argument check before binding), D29 (no loose option names), D30 (no stdin options), D31 (no instance factory), D32 (`each` cannot be renamed).
+**The owner approved every task on 2026-12-26.** Nothing was implemented at that point. The release itself stays with the owner (T40). The answers that shaped it: D24 (five modules), D25 (early errors for every command), D26 (`Detach` in besh), D27 (stand-in `0`), D28 (argument check before binding; amended the same day after the review of T34: a refused `ConfirmWhen` command still gets an item), D29 (no loose option names), D30 (no stdin options), D31 (no instance factory), D32 (`each` cannot be renamed).
 
 ## Conventions every part follows
 
@@ -20,7 +20,7 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 - `mayRun(user, command, args)`, the audit entry, `Context.rawArgs()` and the binder get the same rewritten list.
 - Built-ins ignore the `ParsePolicy`. The pins (F55) apply to every command.
 - With no new setting used, behaviour is that of 0.1.0 except: early argument errors, aliases, registration errors from `build()`, interactive options (O8).
-- Exit status 125 for a refused confirmation. The texts: `needs confirmation`; `an argument computed while running must not start with '-'`; `<command>: arguments are computed while running; it may need confirmation`; `planning exceeds the time limit`. Placeholder `<computed>`, then `0`.
+- Exit status 125 for a refused confirmation. The texts: `needs confirmation`; `an argument computed while running must not start with '-'`; `<command>: arguments are computed while running; it may need confirmation`; `<command>: it may need confirmation` (its arguments were refused at planning, D28 as amended); `planning exceeds the time limit`. Placeholder `<computed>`, then `0`.
 
 **Review focus**, with the task that pins each: a described error that leaks through a built-in (T29); an authorizer that sees the list before `rewrite` (T31); an option hidden in glued text (T35); a prompt shown at planning but a different command at run time (T35); an interrupt that reaches the next request of a pooled thread (T41, T32); a foreground token used to detach (T38).
 
@@ -186,7 +186,7 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 - Files: `CORE/engine/plan/Planner.java`, `CTEST/engine/plan/EarlyBindingTest.java` (new), `CTEST/engine/plan/ConfirmItemTest.java`.
 - Reuses: the confirm loop at the end of `Planner.plan`.
 - Interfaces: consumes C3, and C2 (`rewrite`, `explain`, `confirmsWhen`). Produces `Planner.plan(String user, Node.Script script, PlanArguments args)`; the two-argument `plan` stays and does no early binding.
-- Tests: a fake `PlanArguments` and a fake registry for each step: the D28 refusal binds nothing; a read with an integer option and a computed value gives no item; the destructive form gives the generic one; an enum gives the generic one; `confirmPrompt` that throws gives the generic one; a fake whose `standIn` is empty gives the generic one and lists every word that is not all literal; `@Confirm` alone and both together; many commands whose prompt echoes a large variable.
+- Tests: a fake `PlanArguments` and a fake registry for each step: the D28 refusal binds nothing but gives a `ConfirmWhen` command an item, with its position in `asked`; a read with an integer option and a computed value gives no item; the destructive form gives the generic one; an enum gives the generic one; `confirmPrompt` that throws gives the generic one; a fake whose `standIn` is empty gives the generic one and lists every word that is not all literal; `@Confirm` alone and both together; many commands whose prompt echoes a large variable.
 - Command: `./gradlew :core:test --tests '*EarlyBindingTest' --tests '*ConfirmItemTest'`
 - Red step: a `ConfirmWhen` command yields no item.
 - Depends on: C3 (interface); T30 (both write `Planner.java`; C2's methods arrive with it).
