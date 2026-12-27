@@ -51,7 +51,7 @@ const named = (items: Item[]): MissingItem[] => items.map(({ kind, name }) => ({
 
 function endpointOf(endpoint: string): string {
   let url: URL | undefined;
-  try { url = new URL(endpoint, globalThis.location?.href); } catch { /* its message can hold the URL */ }
+  try { if (typeof endpoint === 'string') url = new URL(endpoint, globalThis.location?.href); } catch { /* its message can hold the URL */ }
   if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) {
     throw new TypeError('endpoint must be an http or https URL without a user name or password');
   }
@@ -62,6 +62,7 @@ function limitsOf({ line = 1024 * 1024, depth = 64, errorBody = 64 * 1024 }: Par
   for (const limit of [line, depth, errorBody]) {
     if (typeof limit !== 'number' || !(limit > 0)) throw new TypeError('a limit must be a number above 0');
   }
+  if (depth > 1000) throw new TypeError('limits.depth must not be above 1000'); // the deepest a variable can be
   return { line, depth, errorBody };
 }
 

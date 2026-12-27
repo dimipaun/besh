@@ -122,6 +122,7 @@ export async function readText(
   body: ReadableStream<Uint8Array> | null, maxBytes: number,
 ): Promise<{ text: string; whole: boolean }> {
   if (!body) return { text: '', whole: true };
+  if (body.locked) return { text: '', whole: false }; // the host's own fetch has read it
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let text = '', left = maxBytes;

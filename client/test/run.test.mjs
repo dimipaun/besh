@@ -36,7 +36,7 @@ test('the constructor refuses a bad endpoint without repeating it', () => {
 
 test('the constructor refuses other bad options', () => {
   for (const options of [{ headers: 'x' }, { headers: null }, { fetch: 1 }, { credentials: 'all' }, { vars: { a: undefined } },
-    { limits: { line: NaN } }, { limits: { depth: -1 } }, { limits: { errorBody: '1' } }]) {
+    { limits: { line: NaN } }, { limits: { depth: -1 } }, { limits: { depth: 1001 } }, { limits: { errorBody: '1' } }]) {
     assert.throws(() => new BeshClient({ endpoint: 'http://h/', ...options }), TypeError, JSON.stringify(options));
   }
 });
@@ -52,6 +52,7 @@ test('a path is accepted where location exists', async (t) => {
   globalThis.location = new URL('https://page.example/a/b');
   t.after(() => { delete globalThis.location; });
   let url;
+  assert.throws(() => new BeshClient({}), TypeError); // not https://page.example/a/undefined
   await new BeshClient({ endpoint: '/besh', fetch: async (u) => { url = u; return new Response(null, { status: 403 }); } }).run('x');
   assert.equal(url, 'https://page.example/besh');
 });
@@ -137,10 +138,22 @@ test('a confirmed POST whose answer is lost may have run', async (t) => {
   assert.equal(fk.posts.length, 2);
 });
 
+test('an error body that the host\'s fetch has read already leaves the status to decide', async (t) => {
+  const reading = async (...args) => { const res = await fetch(...args); if (res.status !== 200) await res.text(); return res; };
+  for (const [status, started] of [[502, true], [400, false], [428, false]]) {
+    const { fk, client } = await start(t, [ask(), answer(status, [{ error: 'x' }])], {
+      fetch: async (...args) => (fk.posts.length ? reading : fetch)(...args),
+    });
+    assert.deepEqual(await client.run('purge', { confirm: () => true }), { kind: 'refused', httpStatus: status, started, body: '' });
+    assert.equal(fk.posts.length, 2);
+  }
+});
+
 test('a 401 gets its retry even when its body never ends', async (t) => {
   const { fk, client } = await start(t, [held(401, 'x'), answer(200, [END])], { headers: () => ({}) });
   assert.deepEqual(await client.run('x'), ended);
   assert.equal(fk.posts.length, 2);
+  assert.equal(await left(fk), true);
 });
 
 test('another status than 200, 4xx and 5xx is cut off', async (t) => {
@@ -285,12 +298,15 @@ test('cancel while headers is pending', async (t) => {
   }
 });
 
-test('cancel inside headers sends nothing', async (t) => {
+test('cancel inside headers sends nothing, whatever fetch does with its signal', async () => {
   const controller = new AbortController();
-  const { fk, client } = await start(t, [answer(200, [END])], { headers: () => { controller.abort(); return {}; } });
+  let calls = 0;
+  const client = new BeshClient({
+    endpoint: 'http://h/', headers: () => { controller.abort(); return {}; }, fetch: () => { calls++; return never(); },
+  });
   assert.deepEqual(await client.run('x', { signal: controller.signal }), { kind: 'cancelled', started: false });
   await wait(20);
-  assert.equal(fk.posts.length, 0);
+  assert.equal(calls, 0);
 });
 
 test('cancel while the server is silent closes the connection', async (t) => {
