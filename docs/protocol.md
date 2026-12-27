@@ -1,6 +1,6 @@
 # Besh client protocol (client spec v0.1)
 
-This is the contract between a Besh server and any client. The server is `besh-http`; the JavaScript client is [besh-client](../client/README.md) (on npm); the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the twenty fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one (except those under Outside the conformance table).
+This is the contract between a Besh server and any client. The server is `besh-http`; the JavaScript client is [besh-client](../client/README.md) (on npm), which transfers files in Node only; the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the twenty fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one (except those under Outside the conformance table).
 
 The protocol is stateless. Each request is one `POST` carrying a script; the server keeps nothing between requests, except the ids of recent ones that ran (see Request ids). The client is the session store: it sends variables back (F27).
 

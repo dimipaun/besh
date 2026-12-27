@@ -1,6 +1,6 @@
 {
   "name": "besh-client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A client for the besh protocol, for Node and browsers",
   "license": "Apache-2.0",
   "author": "Dimi Paun",
