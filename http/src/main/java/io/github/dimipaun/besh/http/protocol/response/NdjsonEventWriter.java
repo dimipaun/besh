@@ -295,7 +295,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         return satAdd(satMul(estimateChars(), BYTES_PER_TABLE_CHAR), satMul(cells, BYTES_PER_CELL));
     }
 
-    /** Returns true once a write failed or the output limit was hit: the pipeline must stop. */
+    /** {@return true once a write failed or the output limit was hit: the pipeline must stop} */
     public boolean cancelled() {
         lock.lock();
         try {

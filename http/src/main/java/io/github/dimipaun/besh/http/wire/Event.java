@@ -6,7 +6,7 @@ import java.util.Map;
 /** One NDJSON event of a 200 response (docs/protocol.md, "Events"). Clients ignore types they do not know. */
 public sealed interface Event {
 
-    /** Returns the wire {@code type}. */
+    /** {@return the wire {@code type}} */
     String type();
 
     /**

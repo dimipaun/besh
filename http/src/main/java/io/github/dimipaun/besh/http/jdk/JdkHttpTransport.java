@@ -116,22 +116,34 @@ public final class JdkHttpTransport implements AutoCloseable {
             }
         }
 
-        /** Returns loopback, an ephemeral port, path {@code /}, 1 MiB bodies, 256 requests, 2 s grace. */
+        /** {@return loopback, an ephemeral port, path {@code /}, 1 MiB bodies, 256 requests, 2 s grace} */
         public static Config defaults() {
             return new Config(InetAddress.getLoopbackAddress(), 0, "/", 1 << 20, 256, 2);
         }
 
-        /** Returns a copy with another port. */
+        /**
+         * {@return a copy with another port}
+         *
+         * @param p the port
+         */
         public Config withPort(int p) {
             return new Config(bindAddress, p, path, maxBodyBytes, maxConcurrent, graceSeconds);
         }
 
-        /** Returns a copy with another body cap. */
+        /**
+         * {@return a copy with another body cap}
+         *
+         * @param n the body cap
+         */
         public Config withMaxBodyBytes(long n) {
             return new Config(bindAddress, port, path, n, maxConcurrent, graceSeconds);
         }
 
-        /** Returns a copy with another concurrency cap. */
+        /**
+         * {@return a copy with another concurrency cap}
+         *
+         * @param n the concurrency cap
+         */
         public Config withMaxConcurrent(int n) {
             return new Config(bindAddress, port, path, maxBodyBytes, n, graceSeconds);
         }
@@ -209,7 +221,7 @@ public final class JdkHttpTransport implements AutoCloseable {
         return server.getAddress().getPort();
     }
 
-    /** Returns the bound port. */
+    /** {@return the bound port} */
     public synchronized int port() {
         if (server == null) {
             throw new IllegalStateException("not running");

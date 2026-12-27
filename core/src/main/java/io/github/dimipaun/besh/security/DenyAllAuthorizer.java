@@ -6,6 +6,10 @@ import java.util.List;
 /** The default authorizer: denies every command for every user. */
 public final class DenyAllAuthorizer implements Authorizer {
 
+    /** Creates the authorizer. */
+    public DenyAllAuthorizer() {
+    }
+
     @Override
     public boolean mayRun(String user, String command) {
         return false;

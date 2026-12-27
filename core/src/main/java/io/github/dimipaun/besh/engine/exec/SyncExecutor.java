@@ -17,6 +17,10 @@ import java.util.List;
  */
 public final class SyncExecutor implements Executor {
 
+    /** Creates the executor. */
+    public SyncExecutor() {
+    }
+
     @Override
     public int execute(List<Stage> stages, Output out, boolean pipefail) {
         int n = stages.size();
