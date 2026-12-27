@@ -2,7 +2,7 @@
 
 Changes you can notice in `besh-client`. The server has [its own changelog](https://github.com/dimipaun/besh/blob/main/CHANGELOG.md).
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-27)
 
 The first version, for Node 22.13 or later and current browsers.
 

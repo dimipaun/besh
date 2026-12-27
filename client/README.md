@@ -10,8 +10,6 @@ It does not transfer files: a script that reads `@path` is `unsupported`.
 npm install besh-client
 ```
 
-This works once 0.1.0 is published. Until then, run `npm ci && npm pack` in the `client/` folder of the repository and install the `.tgz` file it writes.
-
 - **Node** 22.13 or later, with `import` or `require`.
 - **Browsers:** Chrome 114, Firefox 135, Safari 18.4 or later. Only Chrome is tested.
 - **Server:** besh 0.3.0 or later. With 0.2.0 it works from Node and from a page on the server's own origin, but a request that arrives twice runs twice; a page on another origin fails with `cutOff`.
