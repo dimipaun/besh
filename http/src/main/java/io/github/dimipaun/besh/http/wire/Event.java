@@ -70,6 +70,17 @@ public sealed interface Event {
     }
 
     /**
+     * The script was handed to the host, which runs it later.
+     *
+     * @param id the host's id for the job
+     */
+    record Detached(String id) implements Event {
+        @Override public String type() {
+            return "detached";
+        }
+    }
+
+    /**
      * The last event, sent exactly once.
      *
      * @param status the exit status
