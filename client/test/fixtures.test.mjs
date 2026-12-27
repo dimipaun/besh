@@ -10,7 +10,6 @@ test('every fixture is listed', () => {
 });
 
 for (const [name, exchanges] of fixtures) {
-  if (!Array.isArray(CASES[name])) { test.todo(`${name}: ${CASES[name]}`); continue; }
   test(name, async (t) => {
     for (const run of runsOf(name, exchanges)) {
       const fk = await fake(run.entry.anyRequest ? run.exchanges.map((e) => ({ ...e, req: null })) : run.exchanges);

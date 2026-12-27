@@ -1,13 +1,14 @@
 import { NAME, parseJson, readEvents, readText } from './events.js';
-import { buildBody, VarStore } from './request.js';
+import { buildBody, CONTROL, VarStore } from './request.js';
 import { oneLine } from './text.js';
 import type {
-  Cancelled, ClientOptions, CutOff, End, HeaderSource, Limits, MissingItem, Refused, RunOptions, RunResult, Vars,
+  Cancelled, Candidates, ClientOptions, CompleteResult, CutOff, HeaderSource, Limits, MissingItem, Refused, RunOptions, RunResult, Vars,
+  WireEvent,
 } from './types.js';
 
-const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
 const MAX_ASKS = 5;
 const MAX_SKIPPED = 200;
+const MAX_CANDIDATES = 200;
 
 /** One call of the client, from its start to its result. */
 interface Call {
@@ -29,6 +30,7 @@ const FAILED = 'the request failed before an answer came';
 const NOT_BESH = 'the answer is not a besh answer';
 const BROKEN = 'the answer broke off or is not valid';
 const NO_END = 'the answer stopped without an end event';
+const NO_JOB = 'the answer ended without a detached event';
 
 const discard = (res: Response): void => { res.body?.cancel().catch(() => {}); };
 
@@ -98,12 +100,11 @@ export class BeshClient {
     if (this.#running) throw new TypeError('this client is already running a script');
     if (typeof script !== 'string') throw new TypeError('the script must be a string');
     const { set, render, detach, signal, onOut, onErr, confirm, variable } = options;
-    if (detach) throw new TypeError('detach is not supported yet');
     for (const callback of [onOut, onErr, confirm, variable]) {
       if (callback !== undefined && typeof callback !== 'function') throw new TypeError('a callback must be a function');
     }
     // The run's own copies: what the caller changes meanwhile must not change the request (rule 3).
-    const request = { script, vars: this.#vars.copy(), flags: { set: set && [...set], render } };
+    const request = { script, vars: this.#vars.copy(), flags: { set: set && [...set], render, detach } };
     this.#running = true;
     try {
       const result = await this.#cancellable(signal, (call) => this.#resolve(call, request, { onOut, onErr, confirm, variable }));
@@ -113,6 +114,27 @@ export class BeshClient {
     } finally {
       this.#running = false;
     }
+  }
+
+  /** Asks for the completions at an offset of a script. It runs nothing, may overlap a run, and rejects as `run` does. */
+  async complete(script: string, offset: number, { signal }: { signal?: AbortSignal } = {}): Promise<CompleteResult> {
+    if (typeof script !== 'string') throw new TypeError('the script must be a string');
+    // Without an offset the request would run the script.
+    if (typeof offset !== 'number') throw new TypeError('the offset must be a number');
+    const { body, varAt } = buildBody(script, this.#vars, { complete: offset });
+    const result = await this.#cancellable(signal, async (call) => {
+      const res = await this.#post(call, body);
+      if ('kind' in res) return res;
+      if (res.status !== 200) return this.#refused(call, res, varAt);
+      const found: Candidates = { kind: 'candidates', candidates: [], localFile: false };
+      return this.#stream(call, res, (event) => {
+        if (event.type === 'candidate' && found.candidates.length < MAX_CANDIDATES) {
+          found.candidates.push({ text: event.text, description: event.description });
+        } else if (event.type === 'localFile') found.localFile = true;
+        return event.type === 'end' ? found : undefined;
+      });
+    });
+    return 'started' in result ? { ...result, started: false } : result;
   }
 
   /** Does `work`, or stops waiting for it as soon as the caller cancels. */
@@ -146,7 +168,7 @@ export class BeshClient {
   /** Posts the script, and again after each 428 the caller answers. */
   async #resolve(
     call: Call,
-    { script, vars, flags }: { script: string; vars: VarStore; flags: Pick<RunOptions, 'set' | 'render'> },
+    { script, vars, flags }: { script: string; vars: VarStore; flags: Pick<RunOptions, 'set' | 'render' | 'detach'> },
     { onOut, onErr, confirm, variable }: Pick<RunOptions, 'onOut' | 'onErr' | 'confirm' | 'variable'>,
   ): Promise<RunResult> {
     let token: string | undefined;
@@ -156,13 +178,26 @@ export class BeshClient {
       token = undefined;
       const res = await this.#post(call, body);
       if ('kind' in res) return res;
-      if (res.status === 200) return this.#stream(call, res, vars, { onOut, onErr });
+      if (res.status === 200) {
+        const skipped = new Set<string>();
+        return this.#stream<RunResult>(call, res, async (event) => {
+          if (event.type === 'out') await onOut?.(event.record);
+          else if (event.type === 'err') await onErr?.(event.message);
+          else if (event.type === 'file' && skipped.size < MAX_SKIPPED) skipped.add(event.name);
+          else if (event.type === 'detached' && flags.detach) return { kind: 'detached', id: event.id };
+          else if (event.type === 'end') {
+            if (flags.detach) return cutOff(call, NO_JOB);
+            vars.replace(event.vars);
+            return { kind: 'end', status: event.status, vars: vars.get(), skippedFiles: [...skipped] };
+          }
+          return undefined;
+        });
+      }
       if (res.status !== 428) return this.#refused(call, res, varAt);
 
       const { text, whole } = await readText(res.body, this.#limits.line);
       const items = whole ? itemsOf(fieldsOf(text, this.#limits.depth).missing) : undefined;
-      // Without the body, which can hold a token or an upload URL.
-      if (!items) return { kind: 'refused', httpStatus: 428, started: false, body: '' };
+      if (!items) return this.#refused(call, res, varAt);
       const unknown = items.filter(({ kind }) => kind !== 'variable' && kind !== 'confirm');
       if (unknown.length) return { kind: 'unsupported', items: named(unknown) };
       const variables = items.filter(({ kind }) => kind === 'variable');
@@ -211,11 +246,15 @@ export class BeshClient {
     }
   }
 
-  /** The result for an answer that is neither a 200 nor a 428. */
+  /** The result for an answer that is not a 200, nor a 428 to resolve. */
   async #refused(call: Call, res: Response, varAt: (line: number) => string | undefined): Promise<Refused | CutOff> {
     if (res.status < 400 || res.status > 599) {
       discard(res);
       return cutOff(call, NOT_BESH);
+    }
+    if (res.status === 428) { // without its body, which can hold a token or an upload URL
+      discard(res);
+      return { kind: 'refused', httpStatus: 428, started: call.started, body: '' };
     }
     const { text, whole } = await readText(res.body, this.#limits.errorBody);
     const result: Refused = { kind: 'refused', httpStatus: res.status, started: call.started, body: text };
@@ -233,34 +272,27 @@ export class BeshClient {
     return result;
   }
 
-  /** Hands the events of a 200 to the caller. On `end`, `vars` gets the variables it carries. */
-  async #stream(
-    call: Call, res: Response, vars: VarStore, { onOut, onErr }: Pick<RunOptions, 'onOut' | 'onErr'>,
-  ): Promise<End | CutOff> {
+  /** Hands the events of a 200 to `handle`, one at a time, until it returns a result. */
+  async #stream<T extends object>(
+    call: Call, res: Response, handle: (event: WireEvent) => T | undefined | Promise<T | undefined>,
+  ): Promise<T | CutOff> {
     const type = res.headers.get('content-type')?.split(';')[0]!.trim().toLowerCase();
     if (!res.body || type !== 'application/x-ndjson') {
       discard(res);
       return cutOff(call, NOT_BESH);
     }
-    const skipped = new Set<string>();
     const events = readEvents(res.body, this.#limits);
     try {
       for (;;) {
         let next;
         try { next = await events.next(); } catch { return cutOff(call, BROKEN); }
         if (next.done) return cutOff(call, NO_END);
-        const event = next.value;
         call.check();
-        if (event.type === 'out') await onOut?.(event.record);
-        else if (event.type === 'err') await onErr?.(event.message);
-        else if (event.type === 'file' && skipped.size < MAX_SKIPPED) skipped.add(event.name);
-        else if (event.type === 'end') {
-          vars.replace(event.vars);
-          return { kind: 'end', status: event.status, vars: vars.get(), skippedFiles: [...skipped] };
-        }
+        const result = await handle(next.value);
+        if (result) return result;
       }
     } finally {
-      void events.return(undefined); // closes the connection when a callback threw
+      void events.return(undefined); // closes the connection when it stops before the end
     }
   }
 }

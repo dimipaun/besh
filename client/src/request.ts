@@ -1,7 +1,7 @@
+import { NAME } from './events.js';
 import type { Flag, Json, Vars } from './types.js';
 
-const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
+export const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
 const FLAGS: readonly unknown[] = ['errexit', 'nounset', 'pipefail'] satisfies Flag[];
 const MAX_DEPTH = 1000; // far above any server's limit; it also ends a cycle
 // TypeScript 5.9 has no type for it.

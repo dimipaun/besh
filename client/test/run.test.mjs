@@ -81,7 +81,7 @@ test('the answer need not be a Response of this realm', async () => {
 test('a wrong use rejects before anything is sent', async (t) => {
   const { fk, client } = await start(t, [answer(200, [END])], { headers: () => assert.fail('called') });
   for (const [script, options] of [[undefined], [1], ['x', { set: ['x'] }], ['x', { set: 'errexit' }], ['x', { render: 'html' }],
-    ['x', { detach: true }], ['x', { onOut: 1 }], ['x', { onErr: {} }], ['x', { confirm: true }], ['x', { variable: 'a' }], ['x', { signal: {} }]]) {
+    ['x', { detach: true, render: 'text' }], ['x', { onOut: 1 }], ['x', { onErr: {} }], ['x', { confirm: true }], ['x', { variable: 'a' }], ['x', { signal: {} }]]) {
     await assert.rejects(client.run(script, options), TypeError, JSON.stringify([script, options]));
   }
   assert.equal(fk.posts.length, 0);
