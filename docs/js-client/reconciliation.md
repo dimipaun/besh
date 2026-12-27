@@ -73,7 +73,7 @@ All answers were given on 2026-12-27 by Dimi Paun.
 | D36 | `> @path` (F92) | `end`, listing the files | **`end` with `skippedFiles`**, the names the server sent, always present and usually empty, each name once and at most 200 (the cap of rule 10). The download URL is never exposed. |
 | D37 | How a release reaches npm | Staged, the owner approves | **Staged.** `npm stage publish` from the workflow; the owner approves with 2FA. |
 | D38 | Rebuild the example on the package later? (spec question 2) | Later, with file transfer | **Later.** Not in this version. |
-| D39 | Oldest Node (F88) | Node 20, two builds | **Node 22.12, ES module only.** Not the recommendation. The CommonJS build, the Node 20 tests and the "Node 20" in the spec's "done" line go. `main` and `types` stay. |
+| D39 | Oldest Node (F88) | Node 20, two builds | **Node 22.12, ES module only.** Not the recommendation. Raised to 22.13 the same day, after the build (O10). The CommonJS build, the Node 20 tests and the "Node 20" in the spec's "done" line go. `main` and `types` stay. |
 
 ### Results, as amended
 
@@ -103,7 +103,7 @@ None. D39 and the spec's "works with both `import` and `require`" agree from Nod
 
 ## Open items
 
-- O10. The owner may prefer 22.13 as the minimum, which would avoid the warning of F116.
+- O10. Closed on 2026-12-27: the owner raised the minimum to Node 22.13, which avoids the warning of F116.
 - O11. An idle limit (F112), if a host needs one.
 - O12. The follow-ups: `besh-client/files`, then the example rebuilt on the package (D38).
 - O13. **For the owner:** whether the protocol should get a request id, so that the server refuses a repeated POST (F119). Not in this version.

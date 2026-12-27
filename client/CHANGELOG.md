@@ -4,7 +4,7 @@ Changes you can notice in `besh-client`. The server has [its own changelog](http
 
 ## 0.1.0 (unreleased)
 
-The first version, for Node 22.12 or later and current browsers.
+The first version, for Node 22.13 or later and current browsers.
 
 - `BeshClient.run` runs a script, hands you its output while it arrives, and gives one result that says how it ended and whether the script may have run.
 - `confirm` and `variable` callbacks answer the server's questions. Nothing is confirmed without your code.
