@@ -7,6 +7,7 @@ import io.github.dimipaun.besh.http.protocol.request.EventSinkFactory;
 import io.github.dimipaun.besh.http.protocol.request.RequestOptions;
 import io.github.dimipaun.besh.http.protocol.response.NdjsonEventWriter;
 import io.github.dimipaun.besh.http.staging.InMemoryStagingEndpoint;
+import io.github.dimipaun.besh.http.wire.ProtocolHandler;
 import io.github.dimipaun.besh.spi.Authenticator;
 import io.github.dimipaun.besh.spi.Limits;
 import io.github.dimipaun.besh.staging.InMemoryFileStager;
@@ -18,7 +19,8 @@ import java.util.concurrent.ScheduledExecutorService;
 /**
  * Serves a {@link Shell} over HTTP: the request handler, the NDJSON writer (with pings and cancel-on-write-failure),
  * the JDK transport and the test-grade staging endpoint, all sharing the shell's one {@link Limits} and stager.
- * Configure, then {@link #start}; the authenticator is required (no default: an unauthenticated server fails closed).
+ * Configure, then {@link #start}, or mount {@link #handler} in a server you already have; the authenticator is
+ * required (no default: an unauthenticated server fails closed).
  *
  * <p>The staging endpoint serves the shell's in-memory stager, so build that stager with the public URL
  * {@code http://host:port} + {@link #stagingPath} (default {@code /staging}). With any other stager nothing is
@@ -36,7 +38,7 @@ public final class Besh implements AutoCloseable {
     private String stagingPath = "/staging";
     private Duration pingAfter = NdjsonEventWriter.PING_AFTER;
     private JdkHttpTransport running;
-    private ScheduledExecutorService scheduler;
+    private ScheduledExecutorService scheduler; // not null: started, or a handler was taken
 
     private Besh(Shell shell) {
         this.shell = shell;
@@ -108,60 +110,109 @@ public final class Besh implements AutoCloseable {
     }
 
     /**
-     * Binds and starts serving.
+     * Binds and starts serving. A start that fails leaves this unused: correct the cause, then call this or
+     * {@link #handler} again. After {@link #close} a started server can be started again.
      *
      * @return the bound port
      * @throws IOException when the address cannot be bound
+     * @throws IllegalStateException when this is started or {@link #handler} was called, or without an authenticator
      */
     public synchronized int start() throws IOException {
-        if (running != null) {
-            throw new IllegalStateException("already started");
-        }
+        requireUnused();
         if (stagingPath != null && stagingPath.equals(transport.path())) {
             throw new IllegalStateException("stagingPath must differ from the transport path");
         }
-        if (authenticator == null) {
-            throw new IllegalStateException("an authenticator is required");
-        }
-        Limits limits = shell.limits();
-        if (stagingPath != null && !(shell.stager() instanceof InMemoryFileStager)) {
-            LOG.log(System.Logger.Level.WARNING, "stagingPath is set but the shell's stager is not the in-memory one: no staging endpoint is mounted");
-        }
-        // the handler must read one byte past its own cap to answer the 413 itself, so the transport cap stays above it
-        long cap = limits.maxBodyBytes() == Long.MAX_VALUE ? Long.MAX_VALUE : limits.maxBodyBytes() + 1;
-        JdkHttpTransport.Config c = transport.maxBodyBytes() >= cap ? transport : transport.withMaxBodyBytes(cap);
-        scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, PING_THREAD);
-            t.setDaemon(true);
-            return t;
-        });
-        Duration ping = pingAfter;
-        EventSinkFactory sinks = (body, text) -> {
-            var w = new NdjsonEventWriter(body, limits, text, System::nanoTime, ping);
-            w.schedule(scheduler);
-            return w;
-        };
-        JdkHttpTransport t = new JdkHttpTransport(
-                new DefaultProtocolHandler(shell, authenticator, shell.stager(), limits, sinks, options), c);
-        try { // mount inside the try so a bad stagingPath still releases the scheduler
-            if (stagingPath != null && shell.stager() instanceof InMemoryFileStager) { // a cloud stager has no endpoint here
+        ProtocolHandler handler = wire();
+        try { // everything after the wiring is inside the try, so a bad stagingPath still releases the scheduler
+            Limits limits = shell.limits();
+            boolean staging = stagingPath != null && shell.stager() instanceof InMemoryFileStager; // a cloud stager has no endpoint here
+            if (stagingPath != null && !staging) {
+                LOG.log(System.Logger.Level.WARNING, "stagingPath is set but the shell's stager is not the in-memory one: no staging endpoint is mounted");
+            }
+            // the handler must read one byte past its own cap to answer the 413 itself, so the transport cap stays above it
+            long cap = limits.maxBodyBytes() == Long.MAX_VALUE ? Long.MAX_VALUE : limits.maxBodyBytes() + 1;
+            JdkHttpTransport t = new JdkHttpTransport(handler,
+                    transport.maxBodyBytes() >= cap ? transport : transport.withMaxBodyBytes(cap));
+            if (staging) {
                 t.mount(stagingPath, new InMemoryStagingEndpoint(shell.stager(), limits));
             }
             int port = t.start();
             running = t;
             return port;
-        } catch (IOException | RuntimeException e) {
-            scheduler.shutdownNow();
-            throw e;
+        } finally {
+            if (running == null) {
+                scheduler.shutdownNow();
+                scheduler = null;
+            }
         }
     }
 
+    /**
+     * Returns the handler {@link #start} would serve, to mount in a server the host already has; no port is opened
+     * (docs/embedding.md, "Mounting in an existing server"). The transport settings and {@link #stagingPath} are not
+     * used: the host sets its own path, body cap and connection limits, and serves the staged files itself. Set
+     * everything else before this call; later changes have no effect on the handler.
+     *
+     * <p>A handler can be taken once: afterwards this method and {@link #start} throw, also after {@link #close},
+     * because a second handler would count concurrent requests on its own. A call that throws leaves this unused.
+     *
+     * <p>{@code handle} holds the calling thread until the run ends. Besh never interrupts that thread; when the host
+     * does, the run is cancelled and the interrupt is still set when {@code handle} returns.
+     *
+     * @return the handler; safe for concurrent requests
+     * @throws IllegalStateException when this is started or a handler was taken, or without an authenticator
+     */
+    public synchronized ProtocolHandler handler() {
+        requireUnused();
+        return wire();
+    }
+
+    private void requireUnused() {
+        if (scheduler != null) {
+            throw new IllegalStateException("already started, or handler() was already called");
+        }
+    }
+
+    /** Builds the handler and its ping scheduler; the scheduler is kept only when nothing threw. */
+    private ProtocolHandler wire() {
+        if (authenticator == null) {
+            throw new IllegalStateException("an authenticator is required");
+        }
+        Limits limits = shell.limits();
+        Duration ping = pingAfter;
+        ScheduledExecutorService pings = Executors.newSingleThreadScheduledExecutor(r -> { // no thread before the first request
+            Thread t = new Thread(r, PING_THREAD);
+            t.setDaemon(true);
+            return t;
+        });
+        EventSinkFactory sinks = (body, text) -> {
+            var w = new NdjsonEventWriter(body, limits, text, System::nanoTime, ping);
+            w.schedule(pings); // throws after close(): the request gets its 500 before anything runs
+            return w;
+        };
+        ProtocolHandler handler = new DefaultProtocolHandler(shell, authenticator, shell.stager(), limits, sinks, options);
+        scheduler = pings;
+        return handler;
+    }
+
+    /**
+     * Stops serving. A server from {@link #start} is stopped and its requests are cancelled.
+     *
+     * <p>A handler from {@link #handler} is closed for good: a request that would run or complete a script gets a 500
+     * and runs nothing, also one that arrives while this method runs; one refused before that point (such as a 401 or
+     * a 428) still gets its refusal. A run already going is not cancelled: it goes on to its end or its time limit,
+     * but without pings, so a silent one no longer notices that its client left. To stop it, interrupt the thread that
+     * called {@code handle}. Stop routing requests to the handler before closing.
+     */
     @Override
     public synchronized void close() {
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+        }
         if (running != null) {
             running.stop();
             running = null;
-            scheduler.shutdownNow();
+            scheduler = null; // may start again; a handed-out handler may not, so it keeps the closed one
         }
     }
 }
