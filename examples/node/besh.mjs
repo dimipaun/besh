@@ -69,6 +69,7 @@ function group(s, from) {
 export function typedPaths(s) {
   const inputs = new Set(), targets = new Set();
   const none = { inputs: new Set(), targets: new Set() };
+  if (/\r(?!\n)/.test(s)) return none; // the server ends a line at a lone CR; this mirror does not
   let prev = null, i = 0;
   const op = (o, n) => { prev = o; i += n; };
   while (i < s.length) {
