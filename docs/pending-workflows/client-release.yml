@@ -1,0 +1,47 @@
+# Pending workflow. The owner copies it to .github/workflows/client-release.yml (see "The JavaScript client" in RELEASING.md).
+# npm's trusted publisher names this file and the environment `npm`: renaming either breaks the release.
+name: Client release
+
+on:
+  push:
+    tags: ['client-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test: # apart from `stage`, so that no test or test dependency can ask for an npm credential
+    uses: ./.github/workflows/client.yml
+
+  stage:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm # client-v* tag rule and owner as required reviewer; holds no secret
+    permissions:
+      contents: read
+      id-token: write # trusted publishing: npm exchanges it for a short-lived credential
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tag guard
+        run: |
+          version=$(jq -er .version package.json)
+          [ "$GITHUB_REF_NAME" = "client-v$version" ] || { echo "::error::tag $GITHUB_REF_NAME is not client-v$version, the version in client/package.json"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::tagged commit is not on main"; exit 1; }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false # a poisoned cache must not reach a release
+      - name: Check npm (staged publishing needs 11.15.0)
+        run: |
+          npm=$(npm --version)
+          printf '%s\n' 11.15.0 "$npm" | sort -CV || { echo "::error::npm $npm is older than 11.15.0"; exit 1; }
+      - run: npm ci --ignore-scripts
+      - name: Stage on npm (prepack builds; the owner approves with 2FA)
+        run: npm stage publish
