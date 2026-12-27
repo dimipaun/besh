@@ -6,3 +6,10 @@ tasks.test { inputs.dir(rootProject.file("docs/protocol/fixtures")).withPathSens
 tasks.test { inputs.dir(rootProject.file("examples/node")).withPathSensitivity(PathSensitivity.RELATIVE) }
 // DocSnippetsTest compares the docs with the code, so a doc-only edit must rerun it.
 tasks.test { inputs.files(rootProject.file("README.md"), rootProject.file("docs/embedding.md"), rootProject.file("docs/agents.md")).withPathSensitivity(PathSensitivity.RELATIVE) }
+
+// The JavaScript client's tests start the demo host with this; it serves until its standard input closes.
+tasks.register<JavaExec>("demo") {
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass = "io.github.dimipaun.besh.http.demo.DemoMain"
+    standardInput = System.`in`
+}

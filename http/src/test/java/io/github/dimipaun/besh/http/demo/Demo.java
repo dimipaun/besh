@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -219,8 +220,13 @@ public final class Demo implements AutoCloseable {
      * @throws IOException when the port cannot be bound
      */
     public static Demo start(Limits limits, Executor executor, Duration slowGap) throws IOException {
+        return start(limits, executor, slowGap, Set.of());
+    }
+
+    /** Starts a server that pages of the given origins may call; the other parameters are those of the overload above. */
+    public static Demo start(Limits limits, Executor executor, Duration slowGap, Set<String> origins) throws IOException {
         int port = reset(slowGap);
-        Besh besh = besh(limits, stager(limits, port), executor, port);
+        Besh besh = besh(limits, stager(limits, port), executor, port, origins);
         besh.start();
         return new Demo(besh, port, () -> { });
     }
@@ -237,7 +243,7 @@ public final class Demo implements AutoCloseable {
     public static Demo mounted(Limits limits, Duration slowGap) throws IOException {
         int port = reset(slowGap);
         var stager = stager(limits, port);
-        Besh besh = besh(limits, stager, new ErrorsLast(), port);
+        Besh besh = besh(limits, stager, new ErrorsLast(), port, Set.of());
         ProtocolHandler handler = besh.handler();
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
         ExecutorService pool = Executors.newFixedThreadPool(4);
@@ -277,11 +283,11 @@ public final class Demo implements AutoCloseable {
         return new InMemoryFileStager(KEY, limits, "http://127.0.0.1:" + port + "/staging", Duration.ofMinutes(10), CLOCK);
     }
 
-    private static Besh besh(Limits limits, FileStager stager, Executor executor, int port) {
+    private static Besh besh(Limits limits, FileStager stager, Executor executor, int port, Set<String> origins) {
         return Besh.http(shell(limits, stager, executor))
                 .authenticator(AUTHENTICATOR)
                 .detacher((user, script, vars, flags) -> "job-1") // fixture 19 shows this id; nothing runs the job
-                .options(RequestOptions.defaults().withConfirmKey(KEY).withClock(CLOCK))
+                .options(RequestOptions.defaults().withConfirmKey(KEY).withClock(CLOCK).withOrigins(origins, false))
                 .transport(new JdkHttpTransport.Config(InetAddress.getLoopbackAddress(), port, "/besh", 1 << 20, 256, 2))
                 .pingAfter(Duration.ofMillis(500));
     }
