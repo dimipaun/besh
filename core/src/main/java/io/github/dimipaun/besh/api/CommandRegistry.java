@@ -7,11 +7,13 @@ import java.util.Optional;
 /**
  * The set of commands a host offers, and the only seam between the engine and the option parser.
  *
- * <p>The engine takes these steps for one command: {@link #find}, {@link #rewrite}, authorize the arguments,
- * {@link #instantiate}. It calls {@code rewrite}, {@code explain}, {@code confirmsWhen} and {@code instantiate}
- * only with a <em>canonical</em> name, which is the {@link CommandInfo#name()} that {@code find} returned, never
- * with an alias, and only after the authorizer allowed that name for the user. All methods may be called from
- * several threads at once, and both while planning a script and while running it.
+ * <p>To run one command the engine takes these steps: {@link #find}, {@link #rewrite}, authorize the arguments,
+ * {@link #instantiate}. While planning it may also bind placeholder text for values not known yet, which
+ * skips the argument check; see {@code instantiate}. It calls {@code rewrite}, {@code explain},
+ * {@code confirmsWhen} and {@code instantiate} only with a <em>canonical</em> name, which is the
+ * {@link CommandInfo#name()} that {@code find} returned, never with an alias, and only after the authorizer
+ * allowed that name for the user. All methods may be called from several threads at once, and both while
+ * planning a script and while running it.
  *
  * <p>The default methods suit a registry with no aliases, no argument rewriting, no renamed built-ins and no
  * command that implements {@code ConfirmWhen}. A registry that wraps another must forward every one of them:
@@ -41,8 +43,9 @@ public interface CommandRegistry {
 
     /**
      * Rewrites expanded arguments before they are authorized and bound, for example an old option name to the
-     * new one. The registry does not apply this inside {@link #instantiate}: the caller passes the returned list,
-     * and no other, to the authorizer, the audit entry, {@link Context#rawArgs()} and {@code instantiate}.
+     * new one. The registry does not apply this inside {@link #instantiate}: to run a command, the caller passes
+     * the returned list, and no other, to the authorizer, the audit entry, {@link Context#rawArgs()} and
+     * {@code instantiate}. A list that holds placeholder text while planning goes to {@code instantiate} only.
      *
      * <p>The caller may rely on this: the result is never null, a value the rewrite does not touch comes back as
      * the same object ({@link Block} included), and {@code args} is not modified. A rewrite that fails, or that
@@ -56,7 +59,7 @@ public interface CommandRegistry {
      * options hidden in computed values looks at the arguments before the rewrite.
      *
      * @param name the canonical command name
-     * @param args the typed argument values
+     * @param args the typed argument values; an element may be null (JSON null), which {@code List.copyOf} refuses
      * @return the arguments to authorize and bind; the default returns {@code args}
      * @throws RuntimeException if the rewrite failed
      */
@@ -111,12 +114,17 @@ public interface CommandRegistry {
     }
 
     /**
-     * Creates a new instance of a command with picocli options bound from the arguments. The caller has already
-     * passed the arguments through {@link #rewrite} and authorized the result. On an error it shows only what
-     * {@link #explain} returns.
+     * Creates a new instance of a command with picocli options bound from the arguments. The arguments have
+     * been through {@link #rewrite}. On an error the caller shows only what {@link #explain} returns.
+     *
+     * <p>Before a command runs, the authorizer has allowed the same list that is bound here. While planning, the
+     * engine may also bind placeholder text for values not known yet, when the authorizer has allowed only the
+     * command's name, and a stand-in for a {@link Block}. An instance bound while planning is never run. So expect
+     * several calls for one command, and binding must have no side effects.
      *
      * @param name the canonical command name
-     * @param args the typed argument values; strings pass as-is, anything else as compact JSON
+     * @param args the typed argument values; strings pass as-is, anything else as compact JSON; an element
+     *     may be null (JSON null), which {@code List.copyOf} refuses
      * @return a command ready to run
      * @throws IllegalArgumentException if the command is unknown or the arguments do not bind
      */
