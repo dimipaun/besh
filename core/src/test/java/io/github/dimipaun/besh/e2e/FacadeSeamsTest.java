@@ -7,7 +7,11 @@ import io.github.dimipaun.besh.Shell;
 import io.github.dimipaun.besh.security.DefaultLimits;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 class FacadeSeamsTest {
     @Test
@@ -66,6 +70,144 @@ class FacadeSeamsTest {
         t.join(10_000);
         assertThat(t.isAlive()).isFalse();
         assertThat(box[0].ends).isEqualTo(1);
+    }
+
+    @Test
+    @Timeout(60)
+    void aSinkThatIsCancelledStopsASilentRunWithoutInterruptingTheCaller() throws Exception {
+        for (boolean byThrowing : new boolean[] {false, true}) {
+            Silent.reset(1);
+            PolledSink sink = new PolledSink();
+            Caller caller = new Caller(silentShell(), sink);
+            assertThat(Silent.started.await(20, TimeUnit.SECONDS)).isTrue();
+            sink.throwing = byThrowing;
+            sink.gone = true;
+            assertThat(Silent.interrupts.await(20, TimeUnit.SECONDS)).as("the command was interrupted").isTrue();
+            Silent.release.countDown();
+            assertThat(caller.interruptedAfterRun()).isFalse();
+            assertThat(Silent.sawCancelled).isTrue();
+            assertThat(sink.ends).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void aCancelledSinkInterruptsTheEngineThreadOnlyOnce() throws Exception {
+        Silent.reset(2);
+        PolledSink sink = new PolledSink();
+        Caller caller = new Caller(silentShell(), sink);
+        assertThat(Silent.started.await(20, TimeUnit.SECONDS)).isTrue();
+        sink.gone = true;
+        assertThat(Silent.first.await(20, TimeUnit.SECONDS)).isTrue();
+        // the shell stops asking once told, so there is no later poll to wait for: about ten poll steps must stay quiet
+        assertThat(Silent.interrupts.await(1, TimeUnit.SECONDS)).as("a second interrupt").isFalse();
+        Silent.release.countDown();
+        assertThat(caller.interruptedAfterRun()).isFalse();
+    }
+
+    @Test
+    @Timeout(60)
+    void anInterruptFromTheHostStaysSetWhenTheSinkIsCancelledAfterwards() throws Exception {
+        Silent.reset(2);
+        PolledSink sink = new PolledSink();
+        Caller caller = new Caller(silentShell(), sink);
+        assertThat(Silent.started.await(20, TimeUnit.SECONDS)).isTrue();
+        caller.thread.interrupt();
+        assertThat(Silent.first.await(20, TimeUnit.SECONDS)).as("the command saw it, and ignores it").isTrue();
+        sink.gone = true;
+        assertThat(Silent.interrupts.await(20, TimeUnit.SECONDS)).as("the sink's own interrupt").isTrue();
+        Silent.release.countDown();
+        assertThat(caller.interruptedAfterRun()).isTrue();
+        assertThat(sink.ends).isEqualTo(1);
+    }
+
+    @Test
+    @Timeout(60)
+    void aSinkThatIsNotCancelledIsPolledAndLeavesTheRunAlone() throws Exception {
+        Silent.reset(1);
+        PolledSink sink = new PolledSink();
+        Caller caller = new Caller(silentShell(), sink);
+        assertThat(sink.polls.await(5, TimeUnit.SECONDS)).as("three polls, 100 ms apart").isTrue();
+        Silent.release.countDown();
+        assertThat(caller.interruptedAfterRun()).isFalse();
+        assertThat(Silent.interrupts.getCount()).isEqualTo(1);
+        assertThat(Silent.sawCancelled).isFalse();
+        assertThat(sink.status).isZero();
+        assertThat(new Sink().cancelled()).as("the default").isFalse();
+    }
+
+    private static Shell silentShell() {
+        return builder().command(Silent.class).authorizer(
+                io.github.dimipaun.besh.security.AllowListAuthorizer.of("silent")).build();
+    }
+
+    /** Runs {@code silent} on its own thread and remembers that thread's interrupt flag after {@code run} returned. */
+    private static final class Caller {
+        private final AtomicBoolean interrupted = new AtomicBoolean();
+        final Thread thread;
+
+        Caller(Shell shell, Sink sink) {
+            thread = new Thread(() -> {
+                shell.run(USER, "silent", Map.of(), Map.of(), Set.of(), false, sink);
+                interrupted.set(Thread.currentThread().isInterrupted());
+            });
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        boolean interruptedAfterRun() throws InterruptedException {
+            thread.join(20_000);
+            assertThat(thread.isAlive()).isFalse();
+            return interrupted.get();
+        }
+    }
+
+    private static final class PolledSink extends Sink {
+        final CountDownLatch polls = new CountDownLatch(3);
+        volatile boolean gone;
+        volatile boolean throwing;
+
+        @Override
+        public boolean cancelled() {
+            polls.countDown();
+            if (gone && throwing) throw new IllegalStateException("broken sink");
+            return gone;
+        }
+    }
+
+    /** Emits nothing and ignores interruption: it only counts the interrupts, until it is released. */
+    @picocli.CommandLine.Command(name = "silent")
+    @io.github.dimipaun.besh.api.Accepts(io.github.dimipaun.besh.api.InputKind.NONE)
+    @io.github.dimipaun.besh.api.Emits(io.github.dimipaun.besh.api.OutputKind.NONE)
+    public static class Silent implements io.github.dimipaun.besh.api.ShellCommand {
+        static volatile CountDownLatch started;
+        static volatile CountDownLatch first;
+        static volatile CountDownLatch interrupts;
+        static volatile CountDownLatch release;
+        static volatile boolean sawCancelled;
+
+        static void reset(int expectedInterrupts) {
+            started = new CountDownLatch(1);
+            first = new CountDownLatch(1);
+            interrupts = new CountDownLatch(expectedInterrupts);
+            release = new CountDownLatch(1);
+            sawCancelled = false;
+        }
+
+        public int run(io.github.dimipaun.besh.api.Input in, io.github.dimipaun.besh.api.Output out,
+                io.github.dimipaun.besh.api.Context ctx) {
+            started.countDown();
+            while (true) {
+                try {
+                    release.await();
+                    sawCancelled = ctx.isCancelled();
+                    return 0;
+                } catch (InterruptedException e) {
+                    first.countDown();
+                    interrupts.countDown();
+                }
+            }
+        }
     }
 
     @picocli.CommandLine.Command(name = "sleeper")
