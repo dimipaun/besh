@@ -15,6 +15,7 @@
 | Files | `FileStager` | in-memory, test-grade |
 | Pipeline execution | `Executor` | `SyncExecutor` |
 | Thread state | `ContextPropagator` | none (identity) |
+| Who runs scripts in the background | `Detacher`, on `Besh.detacher(...)` ([below](#background-runs)) | none: `Detach` is a 400 |
 
 ## Authorization
 
@@ -86,7 +87,7 @@ The question is asked before the script runs. What the user sees depends on what
 
 ## Audit
 
-One request entry per request (including requests refused at prepare, which the core audits) and one command entry per executed command, with its resolved arguments. The default `LoggingAuditor` writes them through `System.Logger` named `besh.audit` at INFO, escaping and truncating untrusted text; entries vanish if that logger is set above INFO, and resolved arguments are logged verbatim, so a host that passes secrets as arguments should supply its own:
+One request entry per request (including requests refused at prepare, which the core audits) and one command entry per executed command, with its resolved arguments. A [detached](#background-runs) script has two request entries: one with status 0 when it is ready to be handed over, although nothing ran yet (it stays if your `Detacher` then fails), and one for its later run. The default `LoggingAuditor` writes them through `System.Logger` named `besh.audit` at INFO, escaping and truncating untrusted text; entries vanish if that logger is set above INFO, and resolved arguments are logged verbatim, so a host that passes secrets as arguments should supply its own:
 
 ```java
 static class StdoutAuditor implements Auditor {
@@ -215,15 +216,122 @@ public void destroy() {
 - **Flush after each event.** Besh calls `flush()` on the stream you return after every event, and that must send the bytes to the client. A filter that compresses or buffers the response holds the events back.
 - **Let a write failure throw.** An `IOException` from the response stream is how besh learns that the client left, and it then cancels the run. Do not catch it in a wrapper around the stream.
 - **The response is used from other threads.** Besh usually calls the response callback, and writes to its stream, from its own threads (the engine's or a ping's), not from the one that called `handle`. A response wrapper must not rely on thread-locals.
-- **`handle` holds its thread for the whole run**, and longer when the client reads slowly. Size the pool for it. `maxExecutionTime` does not always end it: see [Limits](#limits).
+- **`handle` holds its thread for the whole run**, and longer when the client reads slowly. For a [detached](#background-runs) script it returns once your `Detacher` has and the answer is sent. Size the pool for it. `maxExecutionTime` does not always end it: see [Limits](#limits).
 - **Interrupting that thread cancels the run**, with either executor: the interrupt is passed on to the command. A command that ignores it keeps `handle` waiting under `SyncExecutor`, and is abandoned after 5 s under `VirtualThreadExecutor`. Besh never interrupts your thread itself, and your interrupt is still set when `handle` returns.
 - **Answer anything `handle` throws with a plain 500 and no text.** An `Error` from host code, such as your `Authenticator`, can escape `handle` with its message; do not let the container show it. When the response has already started, just end it: without an `end` event the client treats it as cut off.
 - **Body size.** Besh reads at most `maxBodyBytes` plus one byte and answers a larger body with its own 413. `start()` raises the cap of its transport to allow that, but it cannot raise yours: allow at least `maxBodyBytes` + 1 bytes on this path, or the client gets your container's own error instead.
 - **What `start()` would add is yours**: the exact path, the total number of connections, and header and body timeouts. The limits on concurrent requests in `Limits` still apply.
 - **Staging is not mounted.** `stagingPath` has no effect on a handler. Use your own `FileStager`, whose URLs point at your storage, or serve the in-memory one yourself.
-- **Closing.** Stop routing requests to besh, then call `close()`. Afterwards a request that would run a script gets a 500 and no command runs, but the authorizer, the stager and the completers may still be called, so close besh before the resources they use. A run already going is not cancelled, but it gets no more pings, so a silent one no longer notices that its client left; it ends by itself, at the time limit where the executor can enforce it ([Limits](#limits)), or when you interrupt the thread that called `handle` and the command heeds it.
+- **Closing.** Stop routing requests to besh, then call `close()`. Afterwards a request that would run or detach a script gets a 500 and no command runs, but the authorizer, the stager and the completers may still be called, so close besh before the resources they use. A run already going is not cancelled, but it gets no more pings, so a silent one no longer notices that its client left; it ends by itself, at the time limit where the executor can enforce it ([Limits](#limits)), or when you interrupt the thread that called `handle` and the command heeds it. Jobs your `Detacher` took are not affected: stop them yourself.
 
 A host that calls `Shell.run` itself and wraps a `ResultSink` in its own class must forward `cancelled()` to the wrapped sink. The method has a default that returns false, so a wrapper without it compiles, but a silent run is then no longer cancelled when its client leaves.
+
+## Background runs
+
+A script that takes longer than a client should wait can run in the background. The client sends `Detach: true`; besh checks and confirms the script as usual, then calls your `Detacher` instead of running it, and the client gets the id you return. You own the job from then on: its queue, status, output and cancelling, normally offered to users as ordinary commands. Without a `Detacher` the header is a 400.
+
+**Read the `Detacher` Javadoc before you write one.** It says what the job must keep unchanged, why a request can arrive twice, and what happens when the client never gets the id. In short, your host must refuse a duplicate itself if running twice does harm, let users list their own jobs, and check again if rights change while jobs wait.
+
+```java
+/** Your storage for finished jobs. */
+interface JobStore {
+    void save(String id, String user, String output, int status); // status -1: the run failed without a result
+}
+
+/**
+ * Runs detached scripts, two at a time. Waiting jobs are only in memory, so a restart loses them. It does NOT refuse
+ * duplicates: a request that a client repeats becomes a second job. It has no limit per user either: one user can fill
+ * the queue, and everyone else then gets a 500.
+ */
+static class BackgroundJobs implements Detacher, AutoCloseable {
+    private final ShellService shell; // same commands, policy and authorizer as the shell that serves the requests
+    private final JobStore store;
+    private final ExecutorService workers = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(100)); // when it is full, detach throws and the client gets a 500
+
+    BackgroundJobs(ShellService shell, JobStore store) {
+        this.shell = shell;
+        this.store = store;
+    }
+
+    @Override
+    public String detach(String user, String script, Map<String, Object> vars, Set<String> flags) {
+        String id = UUID.randomUUID().toString();
+        workers.execute(() -> {
+            JobOutput output = new JobOutput();
+            try {
+                // confirmed = true is right only because besh handed this exact script to detach
+                shell.run(user, script, vars, Map.of(), flags, true, output);
+            } finally {
+                Thread.interrupted(); // a cancelled run leaves the flag set, which could break the save
+                store.save(id, user, output.text.toString(), output.status);
+            }
+        });
+        return id;
+    }
+
+    @Override
+    public void close() {
+        workers.shutdownNow(); // drops the waiting jobs and interrupts the running ones
+    }
+}
+
+/** Keeps the first million characters of a job's output and drops the rest; the job itself goes on. */
+static class JobOutput implements ResultSink {
+    private static final int MAX_CHARS = 1_000_000;
+    final StringBuilder text = new StringBuilder();
+    int status = -1;
+
+    private void add(String line) {
+        int room = MAX_CHARS - text.length();
+        text.append(line, 0, Math.min(line.length(), room));
+        if (text.length() < MAX_CHARS) {
+            text.append('\n');
+        }
+    }
+
+    @Override
+    public boolean record(Record record) {
+        add(RecordJson.toJson(record));
+        return true;
+    }
+
+    @Override
+    public void error(String message) {
+        add("error: " + message);
+    }
+
+    @Override
+    public void file(String name, String downloadUrl) {
+        // never called: a detached script cannot use @path
+    }
+
+    @Override
+    public void end(int status, Map<String, Object> variables) {
+        this.status = status;
+    }
+}
+```
+
+Two shells give the jobs a longer time limit than the requests:
+
+```java
+Function<Limits, Shell> shells = limits -> Shell.builder() // one recipe, so the two differ only in their limits
+        .command(Company.class)
+        .authorizer(authorizer)
+        .limits(limits)
+        .build();
+Shell shell = shells.apply(DefaultLimits.defaults());
+Shell jobShell = shells.apply(DefaultLimits.builder().maxExecutionTime(Duration.ofHours(2)).build());
+BackgroundJobs jobs = new BackgroundJobs(jobShell, store);
+Besh besh = Besh.http(shell).authenticator(authenticator).detacher(jobs);
+```
+
+- **Same commands, `ParsePolicy` and authorizer in both shells.** The job is planned again by its own shell, and the confirmation covers whatever that plan asks. Share the `Auditor` too, and the `FileStager` if scripts write staged files (`> name`).
+- **Limits.** The request is planned under the limits of the shell that serves it, and the job under those of its own. Set none of the job's lower, or a job can be refused after the client got its id. The job's call to `Shell.run` [does not limit output or concurrency](#limits): bound the output in the `ResultSink`, as above, and the number of waiting jobs, because a detached request stops counting against its user once `detach` returns. Limit the waiting jobs of each user too, or one user can fill the queue for all.
+- **Cancelling.** Interrupt the thread that called `run`, for example with `cancel(true)` on the `Future` that `submit` returns, or return true from `ResultSink.cancelled()`.
+- **A command that ignores the interrupt goes on** under the default `SyncExecutor`, and `run` returns only when it ends. `VirtualThreadExecutor` abandons it after 5 s. A long command should check `isCancelled()`.
+- **Thread state.** A [`ContextPropagator`](#thread-context-and-transactions-d13) captures the state of the thread that calls `run`, here a worker, not the request thread. Set up what the job needs, such as the tenant, on the worker first, and clear it in a `finally`: the next job on that thread may be another user's.
 
 ## Proxies and buffering (U5)
 

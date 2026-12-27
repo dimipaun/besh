@@ -1,6 +1,6 @@
 # Besh client protocol (client spec v0.1)
 
-This is the contract between a Besh server and any client. The server is `besh-http`; the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the eighteen fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one (except those under Outside the conformance table).
+This is the contract between a Besh server and any client. The server is `besh-http`; the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the nineteen fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one (except those under Outside the conformance table).
 
 The protocol is stateless. Each request is one `POST` carrying a script; the server keeps nothing between requests. The client is the session store: it sends variables back (F27).
 
@@ -27,7 +27,7 @@ users | head -n $limit
 - **`Name: value`.** The space after `:` is required (`Var:x=1` is a 400). The value is everything after that one space, verbatim: whitespace after it, leading or trailing, is part of the value and is not trimmed.
 - **BOM.** A body that starts with a UTF-8 byte-order mark is a 400. Invalid UTF-8 is a 400.
 - **Script.** The script is every byte after the blank line, exactly as sent, including any trailing newline and any CR. The server neither adds nor strips a newline. Fixtures hold a script without a trailing newline.
-- **Duplicates.** A repeated `Set`, `Confirm`, `Render` or `Complete` header, and a repeated `File` path, is a 400 (a repeated `Var` name already is). Put several flags in one `Set` line.
+- **Duplicates.** A repeated `Set`, `Confirm`, `Render`, `Complete` or `Detach` header, and a repeated `File` path, is a 400 (a repeated `Var` name already is). Put several flags in one `Set` line.
 - **Values.** An unquoted `File` path must not start with `"` (a quoted path is a JSON string). A path that contains a space or a non-ASCII character MUST be sent as a JSON string; an unquoted one is a 400 with `where` = `header`. A path with a control character is a 400 even as a JSON string. An unknown `Set` flag is a 400. A `Render` value other than `text` is a 400. A `Complete` offset below 0, above the script length, or between the two halves of a surrogate pair is a 400.
 - **Positions.** A 400 for a script that does not parse reports `line` and `column` relative to the **script text**: line 1 is the first script line (not a body line), and the column counts UTF-16 code units from 1. A 400 for a header reports them, when it has them, relative to the **body**: line 1 is the first header line; a header error with no position (a wrong `Content-Type`, an invalid `File` handle) omits both. Every 400 body carries `"where"`: `"header"` (the request framing or a header, so `line` counts from the body) or `"script"` (the script text, so `line` counts from the script), which tells the two `line` bases apart. A header error's `error` text names the header (`duplicate Var: limit`).
 - Authentication reads only transport credentials (HTTP headers or cookies), never the body (F11). Authentication is host-defined and outside this protocol.
@@ -44,6 +44,7 @@ One header per line, `Name: value`, all UTF-8 (D15, D20, F24). Names are case-se
 | `Confirm` | `<token>` | A token from a 428 `confirm` item (see Confirmation). |
 | `Render` | `text` | The server renders the result as a text table; each line arrives as a text record `{"line": "..."}` (D20). Without it, records arrive raw. |
 | `Complete` | `<offset>` | Makes this a completion request (see Completion). `<offset>` is the cursor position in the script, counted from 0 in UTF-16 code units (a JavaScript or Java string index). |
+| `Detach` | `true` | Asks the host to run the script in the background (see Background runs). Any other value, or `Detach` with `Complete` or `Render`, is a 400. |
 
 ## Responses
 
@@ -51,7 +52,7 @@ The status is sent before any output.
 
 | Status | Meaning | Body |
 | --- | --- | --- |
-| 200 | Accepted and started. Not success: the `end` event carries the result. | NDJSON events, `Content-Type: application/x-ndjson`, chunked |
+| 200 | Accepted and started, or queued (see Background runs). Not success: the `end` event carries the result. | NDJSON events, `Content-Type: application/x-ndjson`, chunked |
 | 400 | Malformed request, a script that does not parse or has a bad argument, or a `File` handle the server rejects. | `{"error": "...", "where": "header" or "script", "line": n, "column": n}`; `line` and `column` (1-based, UTF-16 code units; see Positions) are present together when the error has a position. A rejected `File` handle also has `"file": "<path>"`, the `File` header's path, JSON-escaped |
 | 401 | No or invalid credentials. Carries `WWW-Authenticate` (the scheme is host-defined). | `{"error": "..."}` |
 | 403 | Origin not allowed, or at least one denied command. | `{"error": "..."}`; for commands also `"denied": ["name", ...]` |
@@ -103,13 +104,21 @@ A `confirm` item appears only once no file and no variable is missing (D12, F38)
 
 ### Confirmation
 
-Ask the user each `prompt` of the `confirm` items. If every one is accepted, repost the identical request with `Confirm: <token>` added. There is one token for the whole script; it covers every `confirm` item (F17). The token is bound to the user, the script and the `Var`, `Set` and `File` headers, so changing any of them needs a new confirmation (F44). It expires after 60 seconds. Replaying the identical request inside that window is accepted (F44). A client must never send `Confirm` before the server has asked.
+Ask the user each `prompt` of the `confirm` items. If every one is accepted, repost the identical request with `Confirm: <token>` added. There is one token for the whole script; it covers every `confirm` item (F17). The token is bound to the user, the script and the `Var`, `Set`, `File` and `Detach` headers, so changing any of them needs a new confirmation (F44). It expires after 60 seconds. Replaying the identical request inside that window is accepted (F44). A client must never send `Confirm` before the server has asked.
 
-- **Identical** means the same parsed values: the same script text and the same `Var` names and JSON values (numbers by exact decimal value: a `BigDecimal` comparison that ignores trailing zeros, so `1.0` equals `1` but `9007199254740993` differs from `9007199254740992`), `Set` flags (as a set) and `File` path-to-handle pairs. Header order, spacing inside a JSON value and the `Authorization` credential's form do not matter.
+- **Identical** means the same parsed values: the same script text and the same `Var` names and JSON values (numbers by exact decimal value: a `BigDecimal` comparison that ignores trailing zeros, so `1.0` equals `1` but `9007199254740993` differs from `9007199254740992`), `Set` flags (as a set), `File` path-to-handle pairs and the presence of `Detach`. Header order, spacing inside a JSON value and the `Authorization` credential's form do not matter.
 - A `Confirm` that is invalid, expired, minted for another user or request, or not asked for is **ignored**, as if absent. The server then resolves the request normally and, if a confirmation is needed, issues a fresh 428 `confirm` with a new token. It fails closed: nothing a bad token says can run a script.
 - There is one item per place in the script, so a command in a loop asks once. A command may ask for some of its options only. When its arguments are computed while the script runs, the `prompt` may show `<computed>` in place of a value, or say only that the command may need confirmation.
 - **Bad arguments.** Arguments that are known before the run are checked before anything runs, in the whole script: a bad one is a 400 at the position of its command. One that is computed while the script runs is checked then, and gives an `err` event.
 - **Status 125.** While the script runs, the server refuses a command that turns out to need a confirmation nobody was asked for, or that gets an option from a computed value. It sends an `err` event, and the command's status is 125. The script goes on unless `errexit` is set.
+
+## Background runs
+
+With `Detach: true` the server checks the script like any other, 403 and 428 included, but then hands it to the host instead of running it. The answer is a 200 with a `detached` event, whose `id` is the host's name for the job, and an `end` with `status` 0 and the request's variables unchanged. That status says only that the job was accepted. How to follow or cancel a job is up to the host, normally through commands.
+
+- A server whose host does not run scripts in the background answers 400 with `where` = `header`.
+- A script that uses `@path`, as input or as output, is a 400 with `where` = `script` at the first one: file handles expire before a job may start.
+- After a 4xx nothing was queued. After any other answer without a `detached` event, the client does not know whether the job was accepted. Sending the request again may start a second job, so ask the user first.
 
 ## Events
 
@@ -121,6 +130,7 @@ A 200 body is newline-delimited JSON: one object per line, each with a `type`.
 | `err` | `message` | One message from the error channel, in order with the output. |
 | `file` | `name`, `download` | A `> @name` result is ready; `name` is the target as the user typed it and `download` is a capability URL to `GET` (F42). Sent before `end`. |
 | `candidate` | `text`, `description` | One completion candidate. |
+| `detached` | `id` | The script was handed to the host to run in the background (see Background runs). Sent before `end`. |
 | `localFile` | none | Completion after `@`: the client completes a path on its own machine. |
 | `ping` | none | Sent after 5 s of silence so that a dropped client is detected (F21). Ignore it. |
 | `end` | `status`, `vars` | Sent exactly once, last, except after an output-limit cut-off or when `vars` does not fit the output limit (see below): then it is omitted. `status` is the exit status; `vars` holds **all** script-level variables, which the client sends back as `Var` headers with its next command (F27). Values may be `null`. |
@@ -143,7 +153,7 @@ When the word before the cursor starts with `@` (the cursor directly after `@` o
 
 ## Cancellation
 
-To cancel, close the connection. The server cancels the running pipeline (F21). A client has nothing else to send.
+To cancel, close the connection. The server cancels the running pipeline (F21), but not a job that was already detached. A client has nothing else to send.
 
 ## Staging wire
 
@@ -200,7 +210,7 @@ Content-Type: application/x-ndjson
 - Compare a response by status, then by JSON value line by line, not by text. A `ping` line in a fixture (17) only marks where one may appear: pings are timing-dependent, so a replay drops `ping` events from both sides before comparing.
 - **Placeholders** stand for values the server mints: `<upload-url>`, `<download-url>` and `<token>`, each optionally numbered (`<upload-url:2>`) so one fixture can hold two of a kind; the numbered form is a separate name. They appear only as a whole JSON string value in a response, in the field of their kind (`"upload":"<upload-url>"`, `"download":"<download-url>"`, `"token":"<token>"`), and as a whole header value or the whole handle after `=` in a request (`Confirm: <token>`, `File: ./users.csv=<upload-url>`). On replay, a response placeholder matches any non-empty string and **binds** to the value received; the binding lasts to the end of the fixture, and each placeholder name is bound once per fixture. A later request substitutes the bound value. A placeholder used in a request before a response bound it is a fixture error. These three are the only placeholders.
 - **`!disconnect`** is a line that may end the last response. The replayer reads the response lines before it, then closes the connection, and the server must cancel the pipeline; no `end` line is expected (fixture 08).
-- Fixture commands (`users`, `t2r`, `head`, `cat`, `purge`, `company`, `slow-count`) come from the demo host. `purge` carries a confirmation, and `company` one for `--remove` only; the demo host limits a body to 64 bytes (fixture 15) and a user to one concurrent request (fixture 16); `drop-db` and `frobnicate` are denied or unknown.
+- Fixture commands (`users`, `t2r`, `head`, `cat`, `purge`, `company`, `slow-count`) come from the demo host. `purge` carries a confirmation, and `company` one for `--remove` only; the demo host limits a body to 64 bytes (fixture 15) and a user to one concurrent request (fixture 16); `drop-db` and `frobnicate` are denied or unknown. The demo host gives every detached script the id `job-1` and never runs it (fixture 19).
 
 | Fixture | Covers |
 | --- | --- |
@@ -222,3 +232,4 @@ Content-Type: application/x-ndjson
 | `16-too-many` | 429 with `Retry-After` |
 | `17-ping` | a `ping` event in a stream |
 | `18-confirm-option` | a read without a `confirm`, the destructive form with one, and a 400 for a bad option before anything runs |
+| `19-detach` | `Detach`: the `confirm` first, then the `detached` event, and a 400 for an `@path` |

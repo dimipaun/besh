@@ -9,6 +9,7 @@ import io.github.dimipaun.besh.http.protocol.response.NdjsonEventWriter;
 import io.github.dimipaun.besh.http.staging.InMemoryStagingEndpoint;
 import io.github.dimipaun.besh.http.wire.ProtocolHandler;
 import io.github.dimipaun.besh.spi.Authenticator;
+import io.github.dimipaun.besh.spi.Detacher;
 import io.github.dimipaun.besh.spi.Limits;
 import io.github.dimipaun.besh.staging.InMemoryFileStager;
 import java.io.IOException;
@@ -33,6 +34,7 @@ public final class Besh implements AutoCloseable {
     private final Shell shell;
     private Authenticator authenticator;
     private RequestOptions options = RequestOptions.defaults();
+    private Detacher detacher; // null: Detach is refused
     private JdkHttpTransport.Config transport = new JdkHttpTransport.Config(
             java.net.InetAddress.getLoopbackAddress(), 0, "/besh", 1 << 20, 256, 2);
     private String stagingPath = "/staging";
@@ -73,6 +75,18 @@ public final class Besh implements AutoCloseable {
      */
     public Besh options(RequestOptions o) {
         this.options = o;
+        return this;
+    }
+
+    /**
+     * Sets who takes over the scripts that clients send with {@code Detach: true}, to run them in the background.
+     * Without one, the default, that header is a 400. Read what {@link Detacher} asks of the host before setting it.
+     *
+     * @param d the detacher, or null for none
+     * @return this
+     */
+    public Besh detacher(Detacher d) {
+        this.detacher = d;
         return this;
     }
 
@@ -190,7 +204,8 @@ public final class Besh implements AutoCloseable {
             w.schedule(pings); // throws after close(): the request gets its 500 before any command runs
             return w;
         };
-        ProtocolHandler handler = new DefaultProtocolHandler(shell, authenticator, shell.stager(), limits, sinks, options);
+        ProtocolHandler handler = new DefaultProtocolHandler(shell, authenticator, shell.stager(), limits, sinks, options,
+                detacher);
         scheduler = pings;
         return handler;
     }
@@ -198,14 +213,16 @@ public final class Besh implements AutoCloseable {
     /**
      * Stops serving. A server from {@link #start} is stopped and its requests are cancelled.
      *
-     * <p>A handler from {@link #handler} is closed for good: a request that would run or complete a script gets a 500
-     * and no command runs, also for one that arrives while this method runs; one refused before that point (such as a
-     * 401 or a 428) still gets its refusal. The authorizer, the stager and the completers may still be called, so close
-     * this before the resources they use. A run already going is not cancelled: it goes on,
+     * <p>A handler from {@link #handler} is closed for good: a request that would run, detach or complete a script gets
+     * a 500 and no command runs, also for one that arrives while this method runs; one refused before that point (such
+     * as a 401 or a 428) still gets its refusal. The authorizer, the stager and the completers may still be called, so
+     * close this before the resources they use. A run already going is not cancelled: it goes on,
      * but without pings, so a silent one no longer notices that its client left. The time limit may not end it either:
      * the default executor never interrupts a command at the limit, so one that neither emits nor checks
      * {@code isCancelled()} runs past it. To stop a run, interrupt the thread that called {@code handle}; the
      * interrupt is passed on to the command, which must heed it. Stop routing requests to the handler before closing.
+     *
+     * <p>Scripts already handed to the {@link Detacher} are the host's: this does not stop them.
      */
     @Override
     public synchronized void close() {
