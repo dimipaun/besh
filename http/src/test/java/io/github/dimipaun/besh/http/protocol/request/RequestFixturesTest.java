@@ -177,6 +177,7 @@ class RequestFixturesTest {
                     case Event.Err r -> n.put("message", r.message());
                     case Event.File f -> n.put("name", f.name()).put("download", f.download());
                     case Event.Candidate c -> n.put("text", c.text()).put("description", c.description());
+                    case Event.Detached j -> n.put("id", j.id());
                     case Event.End d -> n.put("status", d.status()).set("vars", MAPPER.valueToTree(d.vars()));
                     case Event.LocalFile l -> { }
                     case Event.Ping p -> { }

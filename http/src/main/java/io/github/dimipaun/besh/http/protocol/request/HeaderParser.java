@@ -56,6 +56,8 @@ final class HeaderParser {
         String render = null;
         String complete = null;
         int completeLine = 0;
+        String detach = null;
+        int detachLine = 0;
         int pos = 0;
         int lineNo = 0;
         while (true) {
@@ -99,8 +101,18 @@ final class HeaderParser {
                     complete = once(complete, "Complete", value, lineNo);
                     completeLine = lineNo;
                 }
+                case "Detach" -> {
+                    if (!value.equals("true")) {
+                        throw Refusal.headerAt("invalid Detach value", lineNo);
+                    }
+                    detach = once(detach, "Detach", value, lineNo);
+                    detachLine = lineNo;
+                }
                 default -> throw Refusal.headerAt("unknown header", lineNo);
             }
+        }
+        if (detach != null && (complete != null || render != null)) {
+            throw Refusal.headerAt("Detach cannot be combined with Complete or Render", detachLine);
         }
         if (s.length() - pos > limits.maxScriptLength()) {
             throw Refusal.script("script too long", null, null);
@@ -110,7 +122,7 @@ final class HeaderParser {
         if (complete != null) {
             offset = offset(complete, script, completeLine);
         }
-        return new ScriptRequest(script, vars, files, flags, confirm, render != null, offset);
+        return new ScriptRequest(script, vars, files, flags, confirm, render != null, offset, detach != null);
     }
 
     private static String decode(byte[] body) {

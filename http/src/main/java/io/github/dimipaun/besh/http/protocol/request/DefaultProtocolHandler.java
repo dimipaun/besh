@@ -14,6 +14,7 @@ import io.github.dimipaun.besh.http.wire.Missing;
 import io.github.dimipaun.besh.http.wire.ProtocolHandler;
 import io.github.dimipaun.besh.http.wire.ScriptRequest;
 import io.github.dimipaun.besh.spi.Authenticator;
+import io.github.dimipaun.besh.spi.Detacher;
 import io.github.dimipaun.besh.spi.FileStager;
 import io.github.dimipaun.besh.spi.FileStager.Direction;
 import io.github.dimipaun.besh.spi.Limits;
@@ -22,9 +23,12 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * The request side of the Besh protocol (docs/protocol.md). It is the authentication, SSRF and CSRF boundary:
@@ -45,7 +49,8 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
     private final ConcurrencyGate gate;
     private final ConfirmToken tokens;
     private final HeaderParser parser;
-    private final java.util.function.Consumer<String> log;
+    private final Consumer<String> log;
+    private final Detacher detacher;
 
     /**
      * Creates the handler.
@@ -59,7 +64,23 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
      */
     public DefaultProtocolHandler(ShellService service, Authenticator authenticator, FileStager stager, Limits limits,
             EventSinkFactory sinks, RequestOptions options) {
-        this(service, authenticator, stager, limits, sinks, options,
+        this(service, authenticator, stager, limits, sinks, options, (Detacher) null);
+    }
+
+    /**
+     * Creates the handler of a host that runs scripts in the background.
+     *
+     * @param service the engine
+     * @param authenticator identifies the caller from transport credentials only
+     * @param stager mints upload targets and validates handles
+     * @param limits the request bounds
+     * @param sinks builds the event writer of a 200 response
+     * @param options the host settings
+     * @param detacher takes the scripts sent with {@code Detach: true}; null refuses that header
+     */
+    public DefaultProtocolHandler(ShellService service, Authenticator authenticator, FileStager stager, Limits limits,
+            EventSinkFactory sinks, RequestOptions options, Detacher detacher) {
+        this(service, authenticator, stager, limits, sinks, options, detacher,
                 m -> System.getLogger(DefaultProtocolHandler.class.getName()).log(System.Logger.Level.WARNING, m));
     }
 
@@ -75,12 +96,18 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
      * @param log receives one line per swallowed engine failure: the exception class name only, never request data
      */
     public DefaultProtocolHandler(ShellService service, Authenticator authenticator, FileStager stager, Limits limits,
-            EventSinkFactory sinks, RequestOptions options, java.util.function.Consumer<String> log) {
+            EventSinkFactory sinks, RequestOptions options, Consumer<String> log) {
+        this(service, authenticator, stager, limits, sinks, options, null, log);
+    }
+
+    DefaultProtocolHandler(ShellService service, Authenticator authenticator, FileStager stager, Limits limits,
+            EventSinkFactory sinks, RequestOptions options, Detacher detacher, Consumer<String> log) {
         if (limits.maxOutputBytes() < NdjsonEventWriter.MIN_OUTPUT_BYTES) { // the writer would refuse it on every request
             throw new IllegalArgumentException("maxOutputBytes must be at least " + NdjsonEventWriter.MIN_OUTPUT_BYTES
                     + ", was " + limits.maxOutputBytes());
         }
         this.log = log;
+        this.detacher = detacher;
         this.service = service;
         this.authenticator = authenticator;
         this.stager = stager;
@@ -158,6 +185,9 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
 
     private void serve(String user, byte[] bytes, Response response, Map<String, String> cors) throws IOException {
         ScriptRequest req = parser.parse(bytes);
+        if (req.detach() && detacher == null) {
+            throw Refusal.header("Detach is not supported");
+        }
         if (req.completeOffset() != null) {
             complete(user, req, response, cors);
             return;
@@ -169,10 +199,15 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
                 landed.put(path, h);
             }
         });
-        boolean confirmed = tokens.verify(req.confirmToken(), user, req.script(), req.vars(), handles, req.flags());
+        Set<String> flags = req.flags();
+        if (req.detach()) { // under the token, so a confirmation is good only for the kind of run it was given for (F78)
+            flags = new LinkedHashSet<>(flags);
+            flags.add(ShellService.DETACH);
+        }
+        boolean confirmed = tokens.verify(req.confirmToken(), user, req.script(), req.vars(), handles, flags);
         Prepared p;
         try {
-            p = service.prepare(user, req.script(), req.vars(), landed, req.flags(), confirmed);
+            p = service.prepare(user, req.script(), req.vars(), landed, flags, confirmed);
         } catch (Exception e) { // includes a checked throwable the shell rethrows
             throw Refusal.of(500, "internal error");
         }
@@ -181,8 +216,14 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
             case Prepared.Denied d -> {
                 throw Refusal.denied(d.commands());
             }
-            case Prepared.Missing m -> reply(response, 428, Map.of("missing", missing(user, req, handles, m.items())), headers(cors, Map.of()));
-            case Prepared.Ready r -> run(user, req, confirmed, landed, response, cors);
+            case Prepared.Missing m -> reply(response, 428, Map.of("missing", missing(user, req, handles, flags, m.items())), headers(cors, Map.of()));
+            case Prepared.Ready r -> {
+                if (req.detach()) {
+                    detach(user, req, response, cors);
+                } else {
+                    run(user, req, confirmed, landed, response, cors);
+                }
+            }
         }
     }
 
@@ -222,7 +263,8 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         }
     }
 
-    private List<Missing> missing(String user, ScriptRequest req, Map<String, String> handles, List<Item> items) {
+    private List<Missing> missing(String user, ScriptRequest req, Map<String, String> handles, Set<String> flags,
+            List<Item> items) {
         List<Missing> out = new ArrayList<>();
         String token = null;
         for (Item i : items) {
@@ -231,7 +273,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
                 case VARIABLE -> out.add(Missing.variable(i.name()));
                 case CONFIRM -> {
                     if (token == null) {
-                        token = tokens.mint(user, req.script(), req.vars(), handles, req.flags());
+                        token = tokens.mint(user, req.script(), req.vars(), handles, flags);
                     }
                     out.add(Missing.confirm(i.name(), i.prompt(), token));
                 }
@@ -272,14 +314,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         } catch (Exception e) {
             throw Refusal.of(500, "internal error");
         }
-        Lazy out = new Lazy(response, headers(cors, Map.of()));
-        EventSink sink = open(out, req.renderText());
-        if (sink == null) {
-            return;
-        }
-        boolean refuse = false;
-        Throwable failure = null;
-        try {
+        answer("sink", req, response, cors, sink -> {
             boolean live = true;
             if (c.localFile()) {
                 live = sink.send(new Event.LocalFile());
@@ -291,11 +326,45 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
             if (live) {
                 sink.send(new Event.End(0, Map.of()));
             }
+        });
+    }
+
+    /** Hands a ready script to the host. The client's own flags go with it: {@code DETACH} is only for planning. */
+    private void detach(String user, ScriptRequest req, Response response, Map<String, String> cors) throws IOException {
+        answer("detach", req, response, cors, sink -> {
+            if (sink.abandoned()) {
+                return; // nobody would learn the id
+            }
+            String id = detacher.detach(user, req.script(), req.vars(), req.flags());
+            if (id == null || id.isBlank()) {
+                throw new IllegalStateException("no job id");
+            }
+            if (sink.send(new Event.Detached(id))) {
+                sink.send(new Event.End(0, req.vars()));
+            }
+        });
+    }
+
+    /**
+     * Opens the sink, then lets {@code events} send a short answer. A failure is a 500 if no byte is out yet; otherwise
+     * the stream stops without an end event. Only the exception's class is logged, after {@code what}.
+     */
+    private void answer(String what, ScriptRequest req, Response response, Map<String, String> cors,
+            Consumer<EventSink> events) throws IOException {
+        Lazy out = new Lazy(response, headers(cors, Map.of()));
+        EventSink sink = open(out, req.renderText());
+        if (sink == null) {
+            return;
+        }
+        boolean refuse = false;
+        Throwable failure = null;
+        try {
+            events.accept(sink);
         } catch (Throwable e) { // an Error is rethrown after the response is finished
             failure = e;
             refuse = !out.started(); // else bytes are out: close, and the client sees a cut-off stream
             try { // refuse is set first and a throwing logger is kept as suppressed: either way the client gets its 500
-                log.accept("sink failed: " + e.getClass().getName());
+                log.accept(what + " failed: " + e.getClass().getName());
             } catch (Throwable t) {
                 e.addSuppressed(t);
             }

@@ -18,9 +18,10 @@ import java.util.Set;
  * @param confirmToken the {@code Confirm} token, or null
  * @param renderText true for {@code Render: text}
  * @param completeOffset the {@code Complete} cursor offset, or null when this is not a completion request
+ * @param detach true for {@code Detach: true}: the host runs the script later
  */
 public record ScriptRequest(String script, Map<String, Object> vars, Map<String, String> files, Set<String> flags,
-        String confirmToken, boolean renderText, Integer completeOffset) {
+        String confirmToken, boolean renderText, Integer completeOffset, boolean detach) {
 
     /** Deepest nesting {@link #copy} accepts; the depth limit of the JSON codec ({@code RecordJson.DEFAULT}). */
     public static final int MAX_DEPTH = 1000;
@@ -30,6 +31,22 @@ public record ScriptRequest(String script, Map<String, Object> vars, Map<String,
         vars = copy(vars);
         files = Map.copyOf(files);
         flags = Set.copyOf(flags);
+    }
+
+    /**
+     * Creates a request without {@code Detach}.
+     *
+     * @param script the script text
+     * @param vars the variables
+     * @param files path to handle
+     * @param flags the {@code Set} flags
+     * @param confirmToken the token, or null
+     * @param renderText true for {@code Render: text}
+     * @param completeOffset the cursor offset, or null
+     */
+    public ScriptRequest(String script, Map<String, Object> vars, Map<String, String> files, Set<String> flags,
+            String confirmToken, boolean renderText, Integer completeOffset) {
+        this(script, vars, files, flags, confirmToken, renderText, completeOffset, false);
     }
 
     /**

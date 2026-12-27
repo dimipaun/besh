@@ -45,13 +45,15 @@ class NdjsonEventWriterTest {
         s.writer.send(new Event.File("./o.json", "https://h/d/abc"));
         s.writer.send(new Event.Candidate("cat", null));
         s.writer.send(new Event.LocalFile());
+        s.writer.send(new Event.Detached("job \"1\""));
         assertThat(s.lines()).containsExactly(
                 "{\"type\":\"out\",\"record\":{\"n\":1,\"inner\":{\"x\":\"y\"}}}",
                 "{\"type\":\"out\",\"record\":{\"line\":\"hi\"}}",
                 "{\"type\":\"err\",\"message\":\"oops\"}",
                 "{\"type\":\"file\",\"name\":\"./o.json\",\"download\":\"https://h/d/abc\"}",
                 "{\"type\":\"candidate\",\"text\":\"cat\",\"description\":null}",
-                "{\"type\":\"localFile\"}");
+                "{\"type\":\"localFile\"}",
+                "{\"type\":\"detached\",\"id\":\"job \\\"1\\\"\"}");
     }
 
     @Test
