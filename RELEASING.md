@@ -13,7 +13,17 @@ Artifacts: `io.github.dimipaun:besh-core` and `io.github.dimipaun:besh-http`, pu
 
 ## Each release
 
-`git tag v0.1.0 && git push origin v0.1.0` (the tag must be `vMAJOR.MINOR.PATCH` on a commit already in `main`; the copy of the workflow on `main` refuses anything else, but a tag on another commit runs that commit's own workflow file, so the `release` environment's `v*` rule and required reviewer are what actually protect the secrets). The `publish` job builds, strips the `v` to set the version and runs `publishToMavenCentral` (signs and uploads the bundle as a user-managed deployment and does not release; the Gradle task skips waiting for validation, Central validates after the upload); it holds the secrets and only `contents: read`. The `release` job then creates the GitHub release and holds only `contents: write`.
+First replace "unreleased" with the date in that version's section of [CHANGELOG.md](CHANGELOG.md), and merge it. Then update your checkout, because the tag goes on the commit you have checked out: `git switch main && git pull --ff-only`, and check with `git log -1` that it is the commit you want to release.
+
+`git tag vX.Y.Z && git push origin vX.Y.Z` (the tag must be `vMAJOR.MINOR.PATCH` on a commit already in `main`; the copy of the workflow on `main` refuses anything else, but a tag on another commit runs that commit's own workflow file, so the `release` environment's `v*` rule and required reviewer are what actually protect the secrets). The `publish` job builds, strips the `v` to set the version and runs `publishToMavenCentral` (signs and uploads the bundle as a user-managed deployment and does not release; the Gradle task skips waiting for validation, Central validates after the upload); it holds the secrets and only `contents: read`. The `release` job then creates the GitHub release and holds only `contents: write`.
+
+That release holds only the generated list of pull requests. Replace it with the version's section of `CHANGELOG.md`, which says what a host must check before it upgrades. From an up-to-date checkout of `main`, for 0.2.0:
+
+```
+awk -v v=0.2.0 '/^## /{p = ($2 == v); next} p' CHANGELOG.md > /tmp/release-notes.md
+cat /tmp/release-notes.md    # read it: it must not be empty
+gh release edit v0.2.0 --notes-file /tmp/release-notes.md
+```
 
 Then sign in to https://central.sonatype.com, open Deployments, wait for the deployment to pass validation, check it holds `besh-core` and `besh-http` at the right version, signed, and click Publish. The release is manual on purpose: a Central release is irreversible (versions cannot be deleted or replaced), so a human looks at the staged artifacts first. Drop the deployment in the portal instead if something is wrong. The GitHub release is created before this manual Publish, so if you drop the deployment you must also delete the GitHub release and the tag (`gh release delete vX.Y.Z --cleanup-tag`).
 
