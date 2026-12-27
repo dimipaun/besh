@@ -2,7 +2,9 @@
 
 Changes a host can notice, for `besh-core` and `besh-http`.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-27)
+
+Every public method and constructor of 0.2.0 is still there, and nothing changes for clients that do not send the new header.
 
 ### New
 
