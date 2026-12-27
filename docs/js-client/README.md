@@ -1,6 +1,6 @@
 # JavaScript client: a published npm package for the protocol
 
-**Status: implemented on 2026-12-27 in pull requests #97 to #111. The request id (D40) came after it. Publishing 0.1.0 is still to be done by the owner: see [`RELEASING.md`](../../RELEASING.md).**
+**Status: implemented on 2026-12-27 in pull requests #97 to #111. The request id (D40) came after it. The owner published 0.1.0 the same day. For the next release see [`RELEASING.md`](../../RELEASING.md).**
 
 - Owner: Dimi Paun
 - Date: 2026-12-27
