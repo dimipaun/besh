@@ -20,7 +20,6 @@ import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Evaluates statements in one variable scope. {@code checked} is true where errexit must not fire (conditions
@@ -219,7 +218,6 @@ final class Run {
         }
     }
 
-    /** Resolves, authorizes and binds each stage in order, then executes; a denied or unknown command runs nothing. */
     /** A condition the budget cut reads as neither true nor false: the run ends (its pipeline already said why). */
     private void failIfRefused(int status, long refusalsBefore, Position pos) {
         if (!fatal && refusals.get() > refusalsBefore) { // a fatal condition already said why
@@ -227,6 +225,10 @@ final class Run {
         }
     }
 
+    /**
+     * Expands, finds, rewrites, authorizes and binds each stage in order, then executes; a denied or unknown
+     * command runs nothing. Planning already authorized every name, so no rewrite sees a command denied by name (F52).
+     */
     private int pipeline(List<Node> els, boolean checked) {
         if (els.size() > s.cfg.limits.maxPipelineDepth()) {
             throw new ScriptError(els.get(0).position(), "pipeline has too many stages", true);
@@ -246,27 +248,35 @@ final class Run {
                     continue;
                 }
                 List<Object> args = ex.words(c.args());
-                // authorize first, whether or not the command exists, so unknown and denied look the same (F50)
-                Optional<CommandInfo> info = Optional.empty();
+                CommandInfo info = null;
+                try {
+                    info = s.cfg.registry.find(c.name()).orElse(null);
+                } catch (RuntimeException e) { // a throwing lookup is an unknown command, whatever it says
+                }
+                String name = info == null ? c.name() : info.name(); // canonical, so an alias is judged as its command
+                if (info != null) {
+                    try {
+                        args = s.cfg.registry.rewrite(name, args);
+                    } catch (RuntimeException e) {
+                        throw invalidArguments(c, name, e);
+                    }
+                }
+                // ask whether or not the command exists, so unknown and denied look the same (F50)
                 boolean ok;
                 try {
-                    ok = s.cfg.authorizer.mayRun(s.req.user(), c.name(), args);
-                    if (ok) {
-                        info = s.cfg.registry.find(c.name());
-                        ok = info.isPresent();
-                    }
+                    ok = s.cfg.authorizer.mayRun(s.req.user(), name, args) && info != null;
                 } catch (RuntimeException e) { // a throwing check is a deny, whatever it says
                     ok = false;
                 }
                 if (!ok) {
-                    out.err(c.position() + ": not available: " + c.name());
+                    out.err(c.position() + ": not available: " + c.name()); // as typed (F59)
                     return finish(EXIT_NOT_AVAILABLE, checked);
                 }
                 ShellCommand bound;
                 try {
-                    bound = s.cfg.registry.instantiate(c.name(), args);
-                } catch (RuntimeException e) { // fixed text: a binder's message may echo argument values
-                    throw new ScriptError(c.position(), c.name() + ": invalid arguments", false);
+                    bound = s.cfg.registry.instantiate(name, args);
+                } catch (RuntimeException e) {
+                    throw invalidArguments(c, name, e);
                 }
                 // redirects open only after the command bound, so a bad command leaves its target untouched
                 Redirect second = c.redirects().stream().filter(r -> r.kind() != RedirectKind.IN).skip(1).findFirst().orElse(null);
@@ -282,7 +292,7 @@ final class Run {
                         if (!first) {
                             throw new ScriptError(r.position(), "input redirect is only allowed on the first command", false);
                         }
-                        boolean recs = info.get().accepts() == InputKind.RECORDS;
+                        boolean recs = info.accepts() == InputKind.RECORDS;
                         stages.add(source(sc -> inputSource(r, recs, sc), r.position()));
                     } else {
                         if (!lastStage) {
@@ -293,7 +303,7 @@ final class Run {
                         finalOut = file;
                     }
                 }
-                stages.add(stage(new AuditedCommand(bound, s.cfg.auditor, s.req.user(), c.name(), args, c.position()), args, c.position()));
+                stages.add(stage(new AuditedCommand(bound, s.cfg.auditor, s.req.user(), name, args, c.position()), args, c.position()));
             }
             int st;
             boolean crashed = false;
@@ -343,6 +353,11 @@ final class Run {
                 file.close();
             }
         }
+    }
+
+    /** Only {@code explain}'s text: the exception's own message may echo argument values. */
+    private ScriptError invalidArguments(Command c, String name, RuntimeException e) {
+        return new ScriptError(c.position(), name + ": " + s.cfg.registry.explain(name, e), false);
     }
 
     /** Stores a value if the whole store stays within the budget; otherwise nothing changes. */
