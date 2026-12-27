@@ -2,7 +2,7 @@
 
 Checked against `origin/main` at `5a6c5ae` on 2026-12-27, by reading the code and by probes on Node 20.9.0, 22.12.0, 22.13.0 and 24.19.0 and TypeScript 5.9.3, 6.0.3 and 7.1.2. Owner: Dimi Paun.
 
-This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** It continues the numbering of [`../host-control/reconciliation.md`](../host-control/reconciliation.md): decisions `D33`–`D39`, findings `F87`–`F119`, unverified `U10`–`U14`, open items `O10`–`O13`, assumptions `A11`–`A14`. Lower numbers refer to the earlier documents.
+This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** It continues the numbering of [`../host-control/reconciliation.md`](../host-control/reconciliation.md): decisions `D33`–`D40`, findings `F87`–`F120`, unverified `U10`–`U14`, open items `O10`–`O14`, assumptions `A11`–`A14`. Lower numbers refer to the earlier documents.
 
 The spec is one capability (one package, one consumer interface), so there is no capability map.
 
@@ -59,7 +59,8 @@ The spec is one capability (one package, one consumer interface), so there is no
 | F116 | Gap | Effects of D39 (probed): on Node 22.12.0 `require` works but Node prints an `ExperimentalWarning`; 22.13.0 is silent. A CommonJS TypeScript project with `module: node16` fails with TS1479; `node20`, `nodenext`, and `commonjs` with `moduleResolution: node` pass. | All five are test cases, the failing one with its workaround in the README. The client itself still prints nothing. |
 | F117 | Gap | `.gitignore` covers neither `node_modules/` nor `dist/` nor `*.tgz`; `npm pack` takes a `LICENSE` only from the package's own folder. | The scaffold adds the ignores and a copy of `LICENSE`; a test compares the two. |
 | F118 | Rule | `DocSnippetsTest` fails on a backticked name in section 9 of `agents.md` that `protocol.md` lacks. `examples/node/README.md` and the root `README.md` name the example as the client. | The documents task adds the package name to the test's list of platform names. |
-| F119 | Wrong | Rule 1, "never run a script twice by itself", cannot be promised in a browser. Chrome resends a POST by itself when a reused connection closes before any response header arrives (probed: two `fetch` calls, three POSTs at the server, and the page saw only success). Node does not. A confirmed request can repeat, because the server accepts an identical replay for 60 s (F44), and with `Detach` it can start two jobs. No `fetch` option is known to prevent it over HTTP/1.1. | The rule covers the client's own POSTs. The README warns browser hosts to make destructive commands safe to repeat. A real fix is a request id the server checks, which is a protocol change: O13. |
+| F119 | Wrong | Rule 1, "never run a script twice by itself", cannot be promised in a browser. Chrome resends a POST by itself when a reused connection closes before any response header arrives (probed: two `fetch` calls, three POSTs at the server, and the page saw only success). Node does not: only after a 421 does it post again, with an empty body, so the script is not sent twice (probed after the build on Node 22.12, 22.13 and 24.19; the result is `cutOff` with `started: true`). A confirmed request can repeat, because the server accepts an identical replay for 60 s (F44), and with `Detach` it can start two jobs. No `fetch` option is known to prevent it over HTTP/1.1. | The rule covers the client's own POSTs. The README warns browser hosts to make destructive commands safe to repeat. A real fix is a request id the server checks, which is a protocol change: O13. |
+| F120 | Gap | Follows F119, after the build (O13). The server cannot tell a repeat from a new request. An id in the body would be read only after the count of concurrent requests, so a repeat of a running request would get a 429, which says that nothing ran. | D40. The HTTP header `Besh-Request-Id`, checked after the 401 and before the 429. The server forgets the id when nothing ran. The client sends a new one with every POST, except that the retry after a 401 keeps it, and reports a 409 with `started: true`. The ids are in the memory of one process: O14. |
 
 ## Decisions
 
@@ -73,7 +74,8 @@ All answers were given on 2026-12-27 by Dimi Paun.
 | D36 | `> @path` (F92) | `end`, listing the files | **`end` with `skippedFiles`**, the names the server sent, always present and usually empty, each name once and at most 200 (the cap of rule 10). The download URL is never exposed. |
 | D37 | How a release reaches npm | Staged, the owner approves | **Staged.** `npm stage publish` from the workflow; the owner approves with 2FA. |
 | D38 | Rebuild the example on the package later? (spec question 2) | Later, with file transfer | **Later.** Not in this version. |
-| D39 | Oldest Node (F88) | Node 20, two builds | **Node 22.12, ES module only.** Not the recommendation. The CommonJS build, the Node 20 tests and the "Node 20" in the spec's "done" line go. `main` and `types` stay. |
+| D39 | Oldest Node (F88) | Node 20, two builds | **Node 22.12, ES module only.** Not the recommendation. Raised to 22.13 the same day, after the build (O10). The CommonJS build, the Node 20 tests and the "Node 20" in the spec's "done" line go. `main` and `types` stay. |
+| D40 | A request id (O13), asked after the build | Add it | **Add it**, so that the server refuses a repeated request (F120). It needs besh 0.3.0. |
 
 ### Results, as amended
 
@@ -103,10 +105,11 @@ None. D39 and the spec's "works with both `import` and `require`" agree from Nod
 
 ## Open items
 
-- O10. The owner may prefer 22.13 as the minimum, which would avoid the warning of F116.
+- O10. Closed on 2026-12-27: the owner raised the minimum to Node 22.13, which avoids the warning of F116.
 - O11. An idle limit (F112), if a host needs one.
 - O12. The follow-ups: `besh-client/files`, then the example rebuilt on the package (D38).
-- O13. **For the owner:** whether the protocol should get a request id, so that the server refuses a repeated POST (F119). Not in this version.
+- O13. Closed on 2026-12-27 by D40.
+- O14. Sharing the request ids between several nodes, through an interface the host implements, if a host needs it. Until then: sticky sessions.
 
 ## UNVERIFIED
 

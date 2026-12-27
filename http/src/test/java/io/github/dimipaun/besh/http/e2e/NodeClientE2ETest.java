@@ -23,7 +23,7 @@ class NodeClientE2ETest {
     /**
      * Fixtures the Node client skips against the real server: 15 needs a 64-byte body limit and 16 a held request,
      * which the shared demo server (default limits) cannot give. The client has no case for 18, which to a
-     * client is fixtures 04 and 05 again, nor for 19, because it never sends Detach. FixtureReplayTest replays all 19.
+     * client is fixtures 04 and 05 again, nor for 19 and 20, because it never sends Detach or Besh-Request-Id. FixtureReplayTest replays all 20.
      * (--test-skip-pattern needs Node 22.1.)
      */
     private static final String SKIP = "15-too-large|16-too-many";

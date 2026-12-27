@@ -4,7 +4,7 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 
 ## Status
 
-**The owner approved every task on 2026-12-27**, on the condition that the reviews of these documents are finished, to be built by local agents. Nothing is implemented yet. Publishing stays with the owner. The answers that shaped it: D33 (name), D34 (a rejected variable stops the run), D35 (exact numbers), D36 (`skippedFiles`), D37 (staged publishing), D38 (the example later), D39 (Node 22.12, ES module only).
+**The owner approved every task on 2026-12-27**, on the condition that the reviews of these documents are finished, to be built by local agents. Nothing was implemented at that point. After the build the owner raised the minimum to Node 22.13 (O10); the tasks below still say 22.12. Publishing stays with the owner. The answers that shaped it: D33 (name), D34 (a rejected variable stops the run), D35 (exact numbers), D36 (`skippedFiles`), D37 (staged publishing), D38 (the example later), D39 (Node 22.12, ES module only).
 
 ## Conventions every part follows
 
@@ -280,7 +280,7 @@ Considered and declined: a CommonJS build (D39), an idle limit (F112), a `declin
 
 - U10, U14: the owner, on the first stages.
 - U11: the owner's host, with its React page.
-- O13: the owner, on the request id.
+- O13: closed after the build by D40.
 - U12: the first run of `client.yml`.
 - U13: nobody yet; the README names the tested browser.
 

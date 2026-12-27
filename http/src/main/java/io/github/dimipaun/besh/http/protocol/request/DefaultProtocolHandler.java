@@ -29,14 +29,17 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * The request side of the Besh protocol (docs/protocol.md). It is the authentication, SSRF and CSRF boundary:
- * Origin and Content-Type first, then 401, 429, 413, header and parse errors, denial (403), then 428.
+ * Origin and Content-Type first, then 401, a bad request id (400), 409, 429, 413, header and parse errors, denial (403), then 428.
  * It never dereferences a {@code File} value and never trusts a {@code Confirm} token it did not mint.
  */
 public final class DefaultProtocolHandler implements ProtocolHandler {
     private static final String CONTENT_TYPE = "application/x-besh";
+    private static final String REQUEST_ID = "Besh-Request-Id";
+    private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     private static final ObjectMapper JSON = new ObjectMapper().setSerializationInclusion(JsonInclude.Include.NON_NULL);
 
     private final ShellService service;
@@ -47,6 +50,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
     private final RequestOptions options;
     private final OriginGuard origins;
     private final ConcurrencyGate gate;
+    private final RequestIds ids;
     private final ConfirmToken tokens;
     private final HeaderParser parser;
     private final Consumer<String> log;
@@ -116,6 +120,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         this.options = options;
         this.origins = new OriginGuard(options);
         this.gate = new ConcurrencyGate(limits.maxConcurrentRequestsPerUser(), limits.maxConcurrentRequests());
+        this.ids = new RequestIds(options.clock(), RequestIds.MAX);
         this.tokens = new ConfirmToken(options.confirmKey(), options.clock());
         this.parser = new HeaderParser(limits);
     }
@@ -145,13 +150,19 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
                 throw Refusal.header("Content-Type must be application/x-besh");
             }
             String user = authenticate(headers);
-            if (!gate.tryAcquire(user)) {
-                throw Refusal.of(429, "too many concurrent requests").with("Retry-After", "1");
-            }
-            try {
-                serve(user, readBounded(body), response, cors);
-            } finally {
-                gate.release(user);
+            // Before the 429: that says nothing ran, which is wrong for a repeat of a request that is still running.
+            try (RequestIds.Claim claim = ids.claim(user, requestId(headers))) {
+                if (claim == null) {
+                    throw Refusal.of(409, "this request was already received");
+                }
+                if (!gate.tryAcquire(user)) {
+                    throw Refusal.of(429, "too many concurrent requests").with("Retry-After", "1");
+                }
+                try {
+                    serve(user, readBounded(body), response, cors, claim);
+                } finally {
+                    gate.release(user);
+                }
             }
         } catch (Refusal r) {
             reply(response, r.status, r.body, merge(cors, r.headers));
@@ -169,6 +180,17 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
                 () -> Refusal.of(401, "authentication required").with("WWW-Authenticate", options.wwwAuthenticate()));
     }
 
+    private static String requestId(Map<String, List<String>> headers) {
+        List<String> values = headers.get(REQUEST_ID);
+        if (values == null || values.isEmpty()) {
+            return null;
+        }
+        if (values.size() > 1 || !ID.matcher(values.getFirst()).matches()) {
+            throw Refusal.header("invalid " + REQUEST_ID);
+        }
+        return values.getFirst();
+    }
+
     /** Reads at most the body limit plus one byte, so an oversize body is refused before it is held. */
     private byte[] readBounded(InputStream in) throws IOException {
         return readBounded(in, limits.maxBodyBytes(), Integer.MAX_VALUE - 8);
@@ -183,7 +205,8 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
         return b;
     }
 
-    private void serve(String user, byte[] bytes, Response response, Map<String, String> cors) throws IOException {
+    private void serve(String user, byte[] bytes, Response response, Map<String, String> cors, RequestIds.Claim claim)
+            throws IOException {
         ScriptRequest req = parser.parse(bytes);
         if (req.detach() && detacher == null) {
             throw Refusal.header("Detach is not supported");
@@ -218,6 +241,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
             }
             case Prepared.Missing m -> reply(response, 428, Map.of("missing", missing(user, req, handles, flags, m.items())), headers(cors, Map.of()));
             case Prepared.Ready r -> {
+                claim.ran();
                 if (req.detach()) {
                     detach(user, req, response, cors);
                 } else {

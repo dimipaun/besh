@@ -26,7 +26,8 @@ import java.util.Set;
  *
  * <p><b>A request can arrive twice.</b> A confirmed request may be repeated until its token expires, 60 seconds
  * after it was issued, and one that needs no confirmation at any time, so a client that retries can queue the same
- * job twice. A host that cannot tolerate that must refuse a duplicate itself.
+ * job twice. besh-http refuses a repeat that has the same {@code Besh-Request-Id}, but not every client sends one, and
+ * it remembers the ids only in the memory of one process. A host that cannot tolerate a duplicate must refuse it itself.
  *
  * <p><b>The client may not learn the id.</b> Once this method has returned, the job stays queued even if the answer
  * does not arrive: the client may have left meanwhile, or the answer could not be sent, and it then sees a failure or

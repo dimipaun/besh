@@ -115,7 +115,7 @@ class CsrfTest {
         assertThat(r.status()).isEqualTo(204);
         assertThat(r.headers()).containsEntry("Access-Control-Allow-Origin", OK)
                 .containsEntry("Access-Control-Allow-Methods", "POST")
-                .containsEntry("Access-Control-Allow-Headers", "Content-Type, Authorization")
+                .containsEntry("Access-Control-Allow-Headers", "Content-Type, Besh-Request-Id, Authorization")
                 .containsKey("Access-Control-Max-Age").containsEntry("Vary", "Origin")
                 .containsEntry("Access-Control-Allow-Credentials", "true");
     }

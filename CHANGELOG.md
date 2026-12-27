@@ -2,6 +2,12 @@
 
 Changes a host can notice, for `besh-core` and `besh-http`.
 
+## 0.3.0 (unreleased)
+
+### New
+
+- **A repeated request does not run twice.** A client can give each request an id in the HTTP header `Besh-Request-Id`; a second request with the same id is a 409 and does not run. Browsers can repeat a request by themselves when a connection breaks. Requests without the header work as before. If something in front of besh answers the CORS preflight or filters request headers, let this one through. The ids are kept for 10 minutes in the memory of one process: see "Repeated requests" in [docs/embedding.md](https://github.com/dimipaun/besh/blob/main/docs/embedding.md).
+
 ## 0.2.0 (2026-12-26)
 
 Every public method and constructor of 0.1.0 is still there. The first list is ordered by how likely you are to notice the change.
