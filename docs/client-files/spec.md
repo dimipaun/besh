@@ -1,10 +1,10 @@
 # File transfer for `besh-client` (0.2.0)
 
-**Status: approved by the owner on 2026-12-27. T54 to T57 of [the plan](implementation-plan.md) are implemented. The release of 0.2.0 and the example (T58) are not.**
+**Status: approved by the owner on 2026-12-27. T54 to T58 of [the plan](implementation-plan.md) are implemented. 0.2.0 was released on 2026-12-27.**
 
 ## Goal
 
-A Node script can use `cat @./users.csv` and `users > @./out.json`, and the repository keeps one client instead of two. This is the follow-up O12 of [the first version](../js-client/reconciliation.md).
+A Node script can use `cat @./users.csv` and `users > @./out.json`, and the repository keeps one client instead of two. This was the follow-up O12 of [the first version](../js-client/reconciliation.md).
 
 ```js
 import { BeshClient } from 'besh-client';
@@ -34,7 +34,7 @@ const client = new BeshClient({
 
 1. File transfer in the package, tested on the existing fixtures and the real server.
 2. The owner releases 0.2.0, the first release through `client-release.yml`.
-3. The example becomes a thin terminal program on the package. It then needs `npm install`; today it is one file with no dependencies. The Gradle build runs its tests (`NodeClientE2ETest`), so it needs that step too.
+3. The example becomes a thin terminal program on the package. It then needs `npm ci`; before, it was one file with no dependencies. The Gradle build runs its tests (`NodeClientE2ETest`), so it needs that step too.
 
 ## Not included
 

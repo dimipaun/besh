@@ -5,57 +5,71 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.github.dimipaun.besh.http.demo.Demo;
 import io.github.dimipaun.besh.security.DefaultLimits;
-import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Runs the Node example client's tests ({@code examples/node}) against the real server through {@code BESH_URL},
- * including the download and the 428 retry after an invalid handle. Skips outside CI when Node is missing; with
- * {@code CI=true} a missing Node fails.
+ * Runs the tests of the Node example client ({@code examples/node}). Through {@code BESH_URL} they also run a script, an
+ * upload, a download and a confirmation against the real server; the client's own {@code demo.test.mjs} replays the
+ * fixtures against it. {@code npm ci} takes {@code besh-client} from the npm registry, in a copy of the files, so that
+ * the checkout stays as it is. Skips outside CI when Node or npm is missing; with {@code CI=true} that fails. A failed
+ * {@code npm ci} always fails.
  */
 class NodeClientE2ETest {
-    /**
-     * Fixtures the Node client skips against the real server: 15 needs a 64-byte body limit and 16 a held request,
-     * which the shared demo server (default limits) cannot give. The client has no case for 18, which to a
-     * client is fixtures 04 and 05 again, nor for 19 and 20, because it never sends Detach or Besh-Request-Id. FixtureReplayTest replays all 20.
-     * (--test-skip-pattern needs Node 22.1.)
-     */
-    private static final String SKIP = "15-too-large|16-too-many";
+    @TempDir
+    Path dir;
 
     @Test
     void nodeClientPassesAgainstTheRealServer() throws Exception {
         boolean ci = "true".equals(System.getenv("CI"));
-        boolean node = hasNode();
-        assertThat(node || !ci).as("CI=true requires node on the PATH").isTrue();
-        assumeTrue(node, "node is not installed");
-        Path root = Path.of(System.getProperty("besh.repoRoot"));
-        Path log = Files.createTempFile("node-e2e", ".log");
+        boolean node = has("node") && has("npm");
+        assertThat(node || !ci).as("CI=true requires node and npm on the PATH").isTrue();
+        assumeTrue(node, "node or npm is not installed");
+        // The layout of the repository, because the tests import support.mjs and it reads the fixtures by relative path.
+        for (String path : List.of("examples/node", "client/test/support.mjs", "docs/protocol/fixtures")) {
+            copy(Path.of(System.getProperty("besh.repoRoot")), path);
+        }
         try (Demo demo = Demo.start(DefaultLimits.defaults(), Duration.ofMillis(1500))) {
-            ProcessBuilder pb = new ProcessBuilder("node", "--test", "--test-skip-pattern=" + SKIP,
-                    root.resolve("examples/node/besh.test.mjs").toString());
-            pb.directory(root.toFile());
-            pb.environment().put("BESH_URL", demo.base() + "/besh");
-            pb.redirectErrorStream(true).redirectOutput(log.toFile());
-            Process p = pb.start();
-            boolean done = p.waitFor(180, TimeUnit.SECONDS);
-            if (!done) {
-                p.destroyForcibly();
-            }
-            assertThat(done && p.exitValue() == 0).as(Files.readString(log, StandardCharsets.UTF_8)).isTrue();
-        } finally {
-            Files.deleteIfExists(log);
+            run(demo, "npm", "ci", "--ignore-scripts");
+            run(demo, "node", "--test");
         }
     }
 
-    private static boolean hasNode() {
+    /** Copies a file or a folder of the repository to the same place in the temporary folder, without {@code node_modules}. */
+    private void copy(Path root, String path) throws IOException {
+        try (Stream<Path> files = Files.walk(root.resolve(path))) {
+            for (Path file : files.filter(Files::isRegularFile).map(root::relativize).toList()) {
+                if (!file.startsWith("examples/node/node_modules")) {
+                    Files.createDirectories(dir.resolve(file).getParent());
+                    Files.copy(root.resolve(file), dir.resolve(file));
+                }
+            }
+        }
+    }
+
+    private void run(Demo demo, String... command) throws Exception {
+        Path log = dir.resolve(command[0] + ".log");
+        ProcessBuilder pb = new ProcessBuilder(command).directory(dir.resolve("examples/node").toFile());
+        pb.environment().put("BESH_URL", demo.base() + "/besh");
+        Process p = pb.redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        boolean done = p.waitFor(180, TimeUnit.SECONDS);
+        if (!done) {
+            p.destroyForcibly().waitFor();
+        }
+        assertThat(done && p.exitValue() == 0).as(String.join(" ", command) + (done ? "\n" : " timed out after 180 s\n") + Files.readString(log, StandardCharsets.UTF_8)).isTrue();
+    }
+
+    private static boolean has(String program) {
         try {
-            Process p = new ProcessBuilder("node", "--version").redirectErrorStream(true).start();
+            Process p = new ProcessBuilder(program, "--version").redirectErrorStream(true).start();
             p.getInputStream().readAllBytes();
             return p.waitFor() == 0;
         } catch (IOException | InterruptedException e) {

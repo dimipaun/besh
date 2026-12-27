@@ -8,7 +8,7 @@
 
 **Tech stack:** TypeScript 5.9.3 by plain `tsc`, `node:test`, Node 22.13 or later. No runtime dependency.
 
-**Spec:** [`spec.md`](spec.md). **Status: the owner approved T54 to T57 on 2026-12-27, each built by a fresh agent and reviewed independently. They are implemented. The release of 0.2.0 and T58 are not done, and neither they nor the merges are approved.**
+**Spec:** [`spec.md`](spec.md). **Status: T54 to T58 are implemented, each built by a fresh agent. 0.2.0 was released on 2026-12-27.** The functions of `examples/node/besh.mjs` that T55 and T56 name are now in `client/src`; the file as it was is in commit 5d0e6aa.
 
 ## Conventions
 
@@ -141,7 +141,7 @@ export function stageUrl(url: string, endpoint: string): URL;
 
 ### T58: the example on the package
 
-- **Starts when** 0.2.0 is on npm.
+- **Started when** 0.2.0 was on npm.
 - **Files:** `examples/node/besh.mjs`, `besh.test.mjs`, `README.md`, `package.json` (new), `package-lock.json` (new); `NodeClientE2ETest.java`; `docs/agents.md`, `README.md`, `.gitignore` if `node_modules` is not covered.
 - **Code:** `besh.mjs` keeps the terminal: arguments, `BESH_URL`, `BESH_TOKEN`, the typed-ahead queue, the prompts, Ctrl-C. `Client`, `typedPaths`, `group`, `safeUrl`, `redact`, `safePath`, `readBounded`, `depthOf` and its own `clean` go. It uses `localFiles({ folder: process.cwd(), overwrite, maxBytes })`. `package.json` is `private`, `type: module`, with the one dependency `besh-client` `^0.2.0`.
 - **Two visible changes, noted in its README:** it needs `npm ci` first, and a variable the server rejects stops the run instead of being dropped (D34).

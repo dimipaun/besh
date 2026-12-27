@@ -1,5 +1,5 @@
 // Test support: the reader of docs/protocol/fixtures (format: docs/protocol.md, "Fixture format") and a fake besh server.
-// Copied from examples/node/besh.test.mjs, which runs its tests on import; D38 removes the copy.
+// examples/node/besh.test.mjs uses it too.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { readFileSync, readdirSync } from 'node:fs';

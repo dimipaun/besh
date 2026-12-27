@@ -15,7 +15,7 @@ Artifacts: `io.github.dimipaun:besh-core` and `io.github.dimipaun:besh-http`, pu
 
 First replace "unreleased" with the date in that version's section of [CHANGELOG.md](CHANGELOG.md), and merge it. Then update your checkout, because the tag goes on the commit you have checked out: `git switch main && git pull --ff-only`, and check with `git log -1` that it is the commit you want to release.
 
-`git tag vX.Y.Z && git push origin vX.Y.Z` (the tag must be `vMAJOR.MINOR.PATCH` on a commit already in `main`; the copy of the workflow on `main` refuses anything else, but a tag on another commit runs that commit's own workflow file, so the `release` environment's `v*` rule and required reviewer are what actually protect the secrets). The `publish` job builds, strips the `v` to set the version and runs `publishToMavenCentral` (signs and uploads the bundle as a user-managed deployment and does not release; the Gradle task skips waiting for validation, Central validates after the upload); it holds the secrets and only `contents: read`. The `release` job then creates the GitHub release and holds only `contents: write`.
+`git tag vX.Y.Z && git push origin vX.Y.Z` (the tag must be `vMAJOR.MINOR.PATCH` on a commit already in `main`; the copy of the workflow on `main` refuses anything else, but a tag on another commit runs that commit's own workflow file, so the `release` environment's `v*` rule and required reviewer are what actually protect the secrets). The `publish` job builds (its tests run `npm ci`, so the npm registry must be reachable), strips the `v` to set the version and runs `publishToMavenCentral` (signs and uploads the bundle as a user-managed deployment and does not release; the Gradle task skips waiting for validation, Central validates after the upload); it holds the secrets and only `contents: read`. The tests in that job run the `besh-client` pinned by hash in `examples/node/package-lock.json`, so a change to that file deserves the same care as a change to the workflow. The `release` job then creates the GitHub release and holds only `contents: write`.
 
 That release holds only the generated list of pull requests. Replace it with the version's section of `CHANGELOG.md`, which says what a host must check before it upgrades. From an up-to-date checkout of `main`, for 0.3.0:
 
@@ -42,9 +42,9 @@ The npm package `besh-client` (`client/`) has its own version, its own notes in 
 
 ### Before the second release: the trusted publisher
 
-Do this only when the next release is merged and ready to tag. **A new trusted publisher expires if its first publish does not succeed within 2 days**, and npm does not say whether a stage alone counts, so tag, stage and approve within that time. If it expires, delete it and add it again.
+Done on 2026-12-27: the trusted publisher was added, and the release of 0.2.0 validated it. On npmjs.com, under the settings of `besh-client` > Trusted Publisher > GitHub Actions, it has user `dimipaun`, repository `besh`, workflow filename `client-release.yml` and environment `npm`. `npm publish` and `npm dist-tag` are unchecked under the allowed actions, so that the workflow can only stage. With that release live, "Require two-factor authentication and disallow tokens" belongs under Publishing access: choose it if it is not set.
 
-On npmjs.com, open the settings of `besh-client` > Trusted Publisher > GitHub Actions, and enter user `dimipaun`, repository `besh`, workflow filename `client-release.yml`, environment `npm`. Leave `npm publish` and `npm dist-tag` unchecked under the allowed actions, so that the workflow can only stage. npm does not check these values when you save them; a wrong one shows up as a failed stage: delete the publisher, add it again and re-run the failed `stage` job, without a new tag. Once the first release from the workflow is live, choose "Require two-factor authentication and disallow tokens" under Publishing access.
+If it must be made again, for example because the workflow file was renamed, delete it and add it with these values when a release is merged and ready to tag. **A new trusted publisher expires if its first publish does not succeed within 2 days**, and npm does not say whether a stage alone counts, so tag, stage and approve within that time. npm does not check the values when you save them; a wrong one shows up as a failed stage: delete the publisher, add it again and re-run the failed `stage` job, without a new tag.
 
 ### Each release
 
@@ -63,7 +63,7 @@ npm stage approve <stage-id>     # asks for 2FA; `npm stage reject <stage-id>` d
 npm view besh-client dist-tags   # `latest` must be the new version
 ```
 
-The Staged Packages tab on npmjs.com does the same. A published version cannot be replaced, so look first. Before you approve the first version staged by the workflow, look for "Provenance statement published" in the log of the `stage` job; npm's documentation does not say that a staged version gets provenance (U10). If you reject a version that the workflow staged, delete its tag (`git push origin --delete client-vX.Y.Z`), fix it on `main` and release the next version number.
+The Staged Packages tab on npmjs.com does the same. A published version cannot be replaced, so look first. The log of the `stage` job says "Provenance statement published": a version staged by the workflow gets provenance, and 0.2.0 has it on npm. If you reject a version that the workflow staged, delete its tag (`git push origin --delete client-vX.Y.Z`), fix it on `main` and release the next version number.
 
 ## Verified against live documentation (U2), 2026-12-15
 

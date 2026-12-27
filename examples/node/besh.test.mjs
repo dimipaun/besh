@@ -1,1068 +1,460 @@
-// Tests for besh.mjs. Run: node --test 'examples/node/*.test.mjs'
-// Fixture cases replay docs/protocol/fixtures against an in-test fake server (node:http on 127.0.0.1),
-// or against a real server when BESH_URL is set. The F48 and safety cases always use the fake.
-import { test, describe } from 'node:test';
+// Tests for besh.mjs, each driving the program as a child process against a fake server. Run in this folder: npm ci && node --test
+// The protocol, the file guards and the URL rules are besh-client's, and so are their tests: client/test.
+// With BESH_URL set, the program also runs against that server (the demo host).
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { mkdtemp, mkdir, readFile, readdir, writeFile, symlink, rm, lstat } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join } from 'node:path';
+import { describe, test } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { execFileSync, spawn } from 'node:child_process';
-import { Client, typedPaths, main } from './besh.mjs';
+import { answer, fake, loadFixtures } from '../../client/test/support.mjs';
 
-const MiB = 1024 * 1024;
-const here = dirname(fileURLToPath(import.meta.url));
-const FIXTURES = join(here, '../../docs/protocol/fixtures');
+const here = fileURLToPath(new URL('.', import.meta.url));
 const REAL = process.env.BESH_URL;
+const T = { timeout: 30_000 };
+const MiB = 1024 * 1024;
+const TOKEN = 'test-token-not-secret';
 
-// ---- fixture parsing (format: docs/protocol.md, "Fixture format") ----
-export function parseFixture(text) {
-  const ex = [];
-  let cur = null, mode = null, inBody = false;
-  for (const line of text.split('\n')) {
-    if (line.startsWith('>>> ')) { cur = { req: { headers: {}, body: [] }, res: { headers: {}, lines: [], disconnect: false } }; ex.push(cur); mode = 'req'; inBody = false; }
-    else if (line.startsWith('<<< ')) { cur.res.status = Number(line.slice(4)); mode = 'res'; inBody = false; }
-    else if (!cur) continue;
-    else if (mode === 'req') {
-      if (!inBody) { if (line === '') inBody = true; else { const i = line.indexOf(': '); cur.req.headers[line.slice(0, i).toLowerCase()] = line.slice(i + 2); } }
-      else cur.req.body.push(line);
-    } else if (!inBody) { if (line === '') inBody = true; else { const i = line.indexOf(': '); cur.res.headers[line.slice(0, i)] = line.slice(i + 2); } }
-    else if (line === '!disconnect') cur.res.disconnect = true;
-    else if (line !== '') cur.res.lines.push(line);
-  }
-  for (const e of ex) { while (e.req.body.at(-1) === '') e.req.body.pop(); }
-  return ex;
-}
-
-const PH = /^<(upload-url|download-url|token)(:\d+)?>$/;
-const splitBody = (s) => { const l = s.split('\n'); const k = l.indexOf(''); return { headers: l.slice(0, k).sort(), script: l.slice(k + 1).join('\n') }; };
-const subst = (s, binds) => s.replace(/<(upload-url|download-url|token)(:\d+)?>/g, (m) => { if (!binds.has(m)) throw new Error(`placeholder ${m} used before bound`); return binds.get(m); });
-
-/** Compare actual JSON to an expected one; a placeholder matches any non-empty string and binds it. */
-function matches(exp, act, binds, path = '$') {
-  if (typeof exp === 'string' && PH.test(exp)) { assert.ok(typeof act === 'string' && act, `${path}: placeholder needs a string`); binds.set(exp, act); return; }
-  if (exp && typeof exp === 'object') {
-    assert.ok(act && typeof act === 'object', `${path}: expected object`);
-    assert.deepEqual(Object.keys(act).sort(), Object.keys(exp).sort(), `${path}: keys`);
-    for (const k of Object.keys(exp)) matches(exp[k], act[k], binds, `${path}.${k}`);
-  } else assert.deepEqual(act, exp, path);
-}
-
-// ---- fake server ----
-async function fake(exchanges, { downloadBody = 'hello\n', stage = null } = {}) {
-  const binds = new Map(), failures = [], puts = [], gets = [];
-  let n = 0, mint = 0, closedResolve;
-  const closed = new Promise((r) => { closedResolve = r; });
-  const server = http.createServer(async (req, res) => {
-    const chunks = []; for await (const c of req) chunks.push(c);
-    const body = Buffer.concat(chunks);
-    const base = `http://127.0.0.1:${server.address().port}`;
-    if (req.url.startsWith('/stage/')) {
-      if (stage) return stage(req, res, base);
-      (req.method === 'PUT' ? puts : gets).push({ url: req.url, headers: req.headers, body });
-      res.writeHead(200, { 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' });
-      return res.end(req.method === 'GET' ? downloadBody : '');
-    }
-    const e = exchanges[n++];
-    if (!e) { failures.push(`unexpected request #${n}`); res.writeHead(500); return res.end(); }
-    try {
-      if (e.req) {
-        for (const h of ['content-type', 'authorization', 'origin']) {
-          const want = e.req.headers[h] === undefined ? undefined : subst(e.req.headers[h], binds);
-          assert.equal(req.headers[h], want, `request ${n}: header ${h}`);
-        }
-        const a = splitBody(body.toString('utf8')), w = splitBody(subst(e.req.body.join('\n'), binds));
-        assert.deepEqual(a.headers, w.headers.map((l) => l), `request ${n}: besh headers`);
-        assert.equal(a.script, w.script, `request ${n}: script`);
-      }
-    } catch (err) { failures.push(err.message); }
-    res.writeHead(e.res.status, e.res.headers);
-    for (const l of e.res.lines) {
-      let o; try { o = JSON.parse(l); } catch { res.write(l + '\n'); continue; }
-      const walk = (x) => { for (const [k, v] of Object.entries(x ?? {})) {
-        if (typeof v === 'string' && PH.test(v)) {
-          if (!binds.has(v)) binds.set(v, `${base}/stage/${v.replace(/\W+/g, '-')}-${++mint}`);
-          x[k] = binds.get(v);
-        } else if (v && typeof v === 'object') walk(v);
-      } };
-      walk(o);
-      res.write(JSON.stringify(o) + '\n');
-    }
-    if (e.res.disconnect) res.on('close', () => closedResolve(true)); else res.end();
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { url: `http://127.0.0.1:${server.address().port}/besh`, base: `http://127.0.0.1:${server.address().port}`, puts, gets, failures, closed,
-    get used() { return n; }, close: () => { server.closeAllConnections(); return new Promise((r) => server.close(r)); } };
-}
-
-const ev = (...lines) => lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l)));
-const R = (status, lines = [], headers = {}) => ({ req: null, res: { status, headers, lines: ev(...lines), disconnect: false } });
 const END = { type: 'end', status: 0, vars: {} };
+const ends = () => answer(200, [END]);
+const missing = (...items) => answer(428, [{ missing: items }]);
+const confirmItem = { kind: 'confirm', name: 'purge', prompt: 'purge?', token: 'tok' };
+const variableItem = { kind: 'variable', name: 'dir' };
+const fileItem = (name) => ({ kind: 'file', name, upload: '<upload-url>' });
+const fileEvent = (name) => ({ type: 'file', name, download: '<download-url>' });
+const lines = (...events) => events.map((e) => `${JSON.stringify(e)}\n`).join('');
+/** Holds the response open for a while: what is typed meanwhile is typed ahead. */
+const slow = () => answer(200, (async function* () { yield ''; await wait(600); yield lines(END); })());
+const held = (sent = '') => answer(200, (async function* () { yield sent; await new Promise(() => {}); })());
 
-async function env(t, exchanges, fopts, copts = {}) {
-  const fk = await fake(exchanges, fopts);
+/** Starts the program with a fake server that gives `exchanges`, in a new folder that holds `files`. */
+async function start(t, exchanges, { args = [], env = {}, files = {}, download, endpoint } = {}) {
+  const fk = await fake(exchanges, download);
   const dir = await mkdtemp(join(tmpdir(), 'besh-'));
-  const out = [], err = [];
-  t.after(async () => { await fk.close(); await rm(dir, { recursive: true, force: true }); });
-  const client = new Client({ endpoint: fk.url, cwd: dir, out: (s) => out.push(s), err: (s) => err.push(s), headers: { Authorization: 'Bearer test-token-not-secret' }, ...copts });
-  return { fk, dir, out, err, client };
-}
-
-// ---- fixture replay ----
-// Per fixture: how a user would drive the client to produce the fixture's requests.
-const CASES = {
-  '01-run': { client: { render: false }, run: (c) => c.run('users | head -n $limit', { set: 'errexit nounset' }), pre: (c) => { c.vars = { env: 'staging', limit: 2 }; } },
-  '02-missing-file': { client: { render: false }, run: (c) => c.run('cat @./users.csv | t2r --csv --header'), files: { 'users.csv': 'name,role\nalice,admin\nbob,viewer\n' } },
-  '03-missing-var': { client: { render: false, ask: async () => '1' }, run: (c) => c.run('users | head -n $limit', { set: 'nounset' }) },
-  '04-confirm': { client: { render: false, ask: async () => 'y' }, run: (c) => c.run('cat @./old.csv | t2r --csv --header | purge'), files: { 'old.csv': 'name,role\nalice,admin\nbob,viewer\n' } },
-  '05-syntax-error': { client: { render: false }, run: (c) => c.run("users | grep 'oops") },
-  '06-render-text': { run: (c) => c.run('users | head -n 2') },
-  '07-complete': { client: { render: false }, run: async (c) => { await c.complete('ca', 2); await c.complete('cat @', 5); } },
-  '08-cancel': { client: { render: false }, run: async (c, ac, fk) => {
-    c.out = () => ac.abort();
-    await c.run('slow-count', { signal: ac.signal });
-    if (fk) assert.equal(await fk.closed, true, 'the server saw the disconnect');
-  } },
-  '09-download': { client: { render: false }, run: async (c, ac, fk, dir) => {
-    await c.run('users | head -n 2 > @./out.json');
-    if (fk) assert.equal(await readFile(join(dir, 'out.json'), 'utf8'), 'hello\n');
-    await c.run('users | head -n 2 > @./out.json', { discard: ['./out.json'] });
-  } },
-  '10-unauthenticated': { client: { render: false }, run: (c) => c.run('users') },
-  '11-denied': { client: { render: false }, run: (c) => c.run('cat @./x.csv | drop-db; frobnicate') },
-  '12-bad-var': { raw: true },
-  '13-cross-origin': { client: { render: false }, run: async (c) => {
-    await c.run('users');
-    c.headers = { Authorization: 'Bearer test-token-not-secret', 'Content-Type': 'text/plain' };
-    await c.run('users');
-  } },
-  '14-invalid-handle': { client: { render: false }, run: (c) => c.run('cat @./users.csv | t2r --csv --header', { files: { './users.csv': 'https://host/stage/not-minted-here' }, maxPosts: 2 }), files: { 'users.csv': 'x\n' } },
-  '15-too-large': { client: { render: false }, run: (c) => c.run('users | head -n 1 # xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx') },
-  '16-too-many': { client: { render: false }, run: (c) => c.run('users') },
-  '17-ping': { client: { render: false }, run: (c) => c.run('slow-count') },
-};
-// fixture 13: the client cannot send a foreign Origin through fetch on some runtimes; the case sets it per request below.
-
-describe('fixtures', async () => {
-  for (const [name, cfg] of Object.entries(CASES)) {
-    const label = name === '02-missing-file' ? '428 file upload then resend' : name;
-    test(`${label} (${name})`, async (t) => {
-      const text = await readFile(join(FIXTURES, `${name}.txt`), 'utf8');
-      const exchanges = parseFixture(text);
-      const trace = [];
-      let fk = null, endpoint = REAL;
-      const dir = await mkdtemp(join(tmpdir(), 'besh-'));
-      t.after(() => rm(dir, { recursive: true, force: true }));
-      if (!REAL) { fk = await fake(exchanges); endpoint = fk.url; t.after(() => fk.close()); }
-      for (const [f, body] of Object.entries(cfg.files ?? {})) await writeFile(join(dir, f), body);
-      const first = exchanges[0].req.headers;
-      const headers = {};
-      for (const h of ['authorization', 'origin', 'content-type']) if (first[h]) headers[h] = first[h];
-      if (cfg.raw) { // duplicate Var lines cannot come from a vars object: post the fixture's requests verbatim
-        for (const e of exchanges) {
-          const res = await fetch(endpoint, { method: 'POST', headers: { ...e.req.headers }, body: e.req.body.join('\n') });
-          trace.push({ status: res.status, body: await res.json() });
-        }
-      } else {
-        const c = new Client({ endpoint, cwd: dir, headers, out() {}, err() {}, trace: (x) => trace.push(x), ...(cfg.client ?? {}) });
-        cfg.pre?.(c);
-        await cfg.run(c, new AbortController(), fk, dir);
-        // fixture 13's second request replaces the content type only
+  for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text);
+  const child = spawn(process.execPath, [join(here, 'besh.mjs'), ...args, ...(endpoint === undefined ? [fk.url] : endpoint)],
+    { cwd: dir, env: { ...process.env, BESH_URL: '', BESH_TOKEN: TOKEN, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const exited = new Promise((r) => child.on('close', r));
+  t.after(async () => { child.kill('SIGKILL'); await exited; await fk.close(); await rm(dir, { recursive: true, force: true }); });
+  let out = '', err = '', seen = 0;
+  child.stdout.setEncoding('utf8').on('data', (d) => { out += d; });
+  child.stderr.setEncoding('utf8').on('data', (d) => { err += d; });
+  child.stdin.on('error', () => {}); // the program may exit before it reads its input
+  return {
+    fk,
+    type: (text) => child.stdin.write(text),
+    interrupt: () => child.kill('SIGINT'),
+    /** Waits until stderr shows `pattern` after what an earlier call found. */
+    async sees(pattern) {
+      for (const deadline = Date.now() + 15_000; ; await wait(10)) {
+        const m = pattern.exec(err.slice(seen));
+        if (m) { seen += m.index + m[0].length; return; }
+        assert.ok(Date.now() < deadline && child.exitCode === null, `${pattern} is not in ${JSON.stringify(err.slice(seen).slice(-2000))}`);
       }
-      if (fk) assert.deepEqual(fk.failures, [], 'the client sent the requests the fixture expects');
-      const binds = new Map();
-      assert.equal(trace.length, exchanges.length, 'one response per fixture exchange');
-      exchanges.forEach((e, i) => {
-        assert.equal(trace[i].status, e.res.status, `exchange ${i + 1}: status`);
-        if (e.res.status === 200) {
-          const want = e.res.lines.map((l) => JSON.parse(l)).filter((x) => x.type !== 'ping');
-          const got = trace[i].events.filter((x) => x.type !== 'ping');
-          assert.equal(got.length, want.length, `exchange ${i + 1}: event count`);
-          want.forEach((w, k) => matches(w, got[k], binds));
-        } else matches(JSON.parse(e.res.lines.join('\n')), trace[i].body, binds);
-      });
-    });
-  }
-});
-
-// ---- behaviour ----
-describe('streaming', () => {
-  test('prints out and err, ignores unknown event types, replaces vars from end', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'weird', x: 1 }, { type: 'out', record: { line: 'hi' } }, { type: 'out', record: { n: 1 } }, { type: 'err', message: 'warn' }, { type: 'ping' }, { type: 'end', status: 3, vars: { b: 2 } }])]);
-    e.client.vars = { a: 1 };
-    const r = await e.client.run('x');
-    assert.deepEqual(e.out, ['hi', '{"n":1}']);
-    assert.deepEqual(e.err, ['warn']);
-    assert.equal(r.exit, 3);
-    assert.deepEqual(e.client.vars, { b: 2 }); // a was unset by the script: replaced, not merged
-  });
-  test('sends vars back and Render: text by default', async (t) => {
-    const e = await env(t, [{ req: { headers: { 'content-type': 'application/x-besh', authorization: 'Bearer test-token-not-secret' }, body: ['Render: text', 'Var: a=1', '', 'x'] }, res: R(200, [END]).res }]);
-    e.client.vars = { a: 1 };
-    await e.client.run('x');
-    assert.deepEqual(e.fk.failures, []);
-  });
-  test('a stream without end is cut off and keeps the old vars', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'out', record: { line: 'a' } }])]);
-    e.client.vars = { keep: 1 };
-    const r = await e.client.run('x');
-    assert.equal(r.cutOff, true);
-    assert.match(e.err.join('\n'), /cut off/);
-    assert.deepEqual(e.client.vars, { keep: 1 });
-  });
-  for (const [name, line] of [['invalid JSON', '{not json'], ['too deeply nested', '['.repeat(100000)], ['huge line', JSON.stringify({ type: 'out', record: { line: 'x'.repeat(2000) } })]]) {
-    test(`hostile line (${name}) is a cut off, not a crash`, async (t) => {
-      const e = await env(t, [R(200, [line, END])], undefined, { maxLine: 1000 });
-      const r = await e.client.run('x');
-      assert.equal(r.cutOff, true);
-    });
-  }
-  test('a 4xx keeps vars; a completion end does not touch them', async (t) => {
-    const e = await env(t, [R(403, [{ error: 'origin not allowed' }]), R(200, [{ type: 'candidate', text: 'cat', description: 'd' }, END])]);
-    e.client.vars = { keep: 1 };
-    await e.client.run('x');
-    assert.deepEqual(e.client.vars, { keep: 1 });
-    const r = await e.client.complete('ca', 2);
-    assert.deepEqual(r.candidates, [{ text: 'cat', description: 'd' }]);
-    assert.deepEqual(e.client.vars, { keep: 1 });
-  });
-  test('a 400 naming a Var drops the header at the reported line, not by error text', async (t) => {
-    const e = await env(t, [R(400, [{ error: 'whatever the server words it', where: 'header', line: 2, column: 1 }]), R(200, [END])]);
-    const bodies = [];
-    const orig = globalThis.fetch;
-    t.mock.method(globalThis, 'fetch', (u, o) => { if (o?.method === 'POST') bodies.push(o.body); return orig(u, o); });
-    e.client.vars = { good: 1, bad: 2, fine: 3 };
-    const r = await e.client.run('x');
-    assert.equal(r.exit, 0);
-    assert.match(bodies[0], /Var: bad=2/);
-    assert.ok(!bodies[1].includes('Var: bad=') && bodies[1].includes('Var: good=1') && bodies[1].includes('Var: fine=3'), bodies[1]);
-  });
-  test('control characters from the server are neutralised', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'err', message: 'a\u001b[2Jb' }, END])]);
-    await e.client.run('x');
-    assert.equal(e.err[0], 'a?[2Jb');
-  });
-});
-
-describe('typed @ paths', () => {
-  test('inputs, targets, quotes and comments', () => {
-    assert.deepEqual([...typedPaths('cat @./a.csv | x > @./o.json').inputs], ['./a.csv']);
-    assert.deepEqual([...typedPaths('cat @./a.csv | x > @./o.json').targets], ['./o.json']);
-    const q = typedPaths('echo "@q" \'@r\' @s"t" # @c');
-    assert.equal(q.inputs.size + q.targets.size, 0);
-  });
-});
-
-describe('typed @ paths: faithful to the server lexer', () => {
-  const T = (s) => { const r = typedPaths(s); return { i: [...r.inputs], t: [...r.targets] }; };
-  const none = { i: [], t: [] };
-  test('backslash inside double quotes escapes the quote (F48 bypass)', () => {
-    assert.deepEqual(T('echo "say \\" @secrets.env \\" ok"'), none);
-    assert.deepEqual(T('echo "a\\" > @.bash_aliases \\""'), none);
-    assert.deepEqual(T('echo "a" @b'), { i: ['b'], t: [] });
-    assert.deepEqual(T('echo "a\\\\" @b'), { i: ['b'], t: [] }); // escaped backslash, then the quote closes
-  });
-  test('single quotes take no escapes', () => {
-    assert.deepEqual(T("echo 'a\\' @b"), { i: ['b'], t: [] });
-    assert.deepEqual(T("echo 'a @b'"), none);
-  });
-  test('backslash outside quotes, unterminated quotes, mismatched brackets: nothing typed', () => {
-    assert.deepEqual(T('echo \\@b'), none);
-    assert.deepEqual(T('echo \\"x @y'), none);
-    assert.deepEqual(T('echo "a @b'), none);
-    assert.deepEqual(T("echo 'a @b"), none);
-    assert.deepEqual(T('echo $(a] @b'), none);
-    assert.deepEqual(T('echo $(a @b'), none);
-    assert.deepEqual(T('cat @a & cat @b'), none); // background jobs are a server lex error
-  });
-  test('nothing inside $(...), ${...}, [...] or {"..."} is typed; quotes nest inside them', () => {
-    assert.deepEqual(T('echo $(cat @a)'), none);
-    assert.deepEqual(T('echo ${x@a}'), none);
-    assert.deepEqual(T('echo "$(cat @a)"'), none);
-    assert.deepEqual(T('echo [1, @a]'), none);
-    assert.deepEqual(T('echo {"a": @b}'), none);
-    assert.deepEqual(T('echo $(echo ")" ) @b'), { i: ['b'], t: [] });
-    assert.deepEqual(T("echo $(echo ' ) ') @b"), { i: ['b'], t: [] });
-    assert.deepEqual(T('echo "${x}" @b'), { i: ['b'], t: [] });
-    assert.deepEqual(T('echo "$(echo \\" @a)" @b'), none); // the \" opens a quote inside $(): unterminated, a lex error
-  });
-  test('blocks, && and ||, continuation lines and redirects', () => {
-    assert.deepEqual(T('{ cat @a }'), { i: ['a'], t: [] });
-    assert.deepEqual(T('cat @a}'), none);
-    assert.deepEqual(T('x && cat @b || cat @c'), { i: ['b', 'c'], t: [] });
-    assert.deepEqual(T('cat \\\n@a'), { i: ['a'], t: [] });
-    assert.deepEqual(T('x > @a @b'), { i: ['b'], t: ['a'] });
-    assert.deepEqual(T('x >@a'), { i: [], t: ['a'] });
-    assert.deepEqual(T('x >> @a'), none);
-    assert.deepEqual(T('x < @a'), { i: ['a'], t: [] });
-  });
-  test('comments start only at a token start', () => {
-    assert.deepEqual(T('echo a # @b'), none);
-    assert.deepEqual(T('echo a#b @c'), { i: ['c'], t: [] });
-    assert.deepEqual(T('echo a;#c @d\ncat @e'), { i: ['e'], t: [] });
-  });
-  test('@ in mid-word is not a path', () => {
-    assert.deepEqual(T('echo a@b x@y.com'), none);
-    assert.deepEqual(T('echo "x"@b'), none);
-    assert.deepEqual(T('echo $x@b'), none);
-    assert.deepEqual(T('echo [1]@b'), none);
-  });
-  test('words break only on the lexer set: NBSP, U+2028 and U+3000 stay inside the name', () => {
-    for (const ch of [' ', ' ', '　']) assert.deepEqual(T(`cat @a${ch}b`), { i: [`a${ch}b`], t: [] });
-  });
-  test('a lone CR is a line end on the server only: nothing typed', () => {
-    assert.deepEqual(T("#\r'\n@a #'"), none);
-    assert.deepEqual(T('x >\\\r@a'), none);
-    assert.deepEqual(T('x >>\\\r@a'), none);
-    assert.deepEqual(T('cat @a\r'), none);
-    assert.deepEqual(T('cat @a\r\nx > @b\r\n'), { i: ['a'], t: ['b'] });
-  });
-  test('a line end right after a redirect is a parse error on the server: nothing typed', () => {
-    assert.deepEqual(T('x >\n@a'), none);
-    assert.deepEqual(T('x > # c\n@a'), none);
-    assert.deepEqual(T('x >>\n@a'), none);
-    assert.deepEqual(T('x <\n@a'), none);
-    assert.deepEqual(T('x > \\\n@a'), { i: [], t: ['a'] });
-  });
-  test('a control character is a server lex error: nothing typed', () => {
-    assert.deepEqual(T('cat @a\u0001b'), none);
-    assert.deepEqual(T('cat @a | cat @b\u0007'), none);
-  });
-});
-
-describe('F48 upload refusals', () => {
-  test('a 428 file item for a path the user did not type is refused: no PUT, no repost', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: '/etc/passwd', upload: '<upload-url>' }] }])]);
-    const r = await e.client.run('cat @./a.csv');
-    assert.equal(r.refused, true);
-    assert.equal(e.fk.puts.length, 0);
-    assert.equal(e.fk.used, 1);
-  });
-  test('a 428 file item naming a > @ target is refused', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: './o', upload: '<upload-url>' }] }])]);
-    const r = await e.client.run('cat @./a.csv > @./o');
-    assert.equal(r.refused, true);
-    assert.equal(e.fk.puts.length, 0);
-  });
-  test('a typed input with .. is refused', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: '../x', upload: '<upload-url>' }] }])]);
-    await e.client.run('cat @../x');
-    assert.equal(e.fk.puts.length, 0);
-    assert.match(e.err.join('\n'), /upload of "..\/x" failed/);
-  });
-  test('a symlink input is not followed', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'l', upload: '<upload-url>' }] }])]);
-    const outside = await mkdtemp(join(tmpdir(), 'besh-secret-'));
-    t.after(() => rm(outside, { recursive: true, force: true }));
-    await writeFile(join(outside, 'besh-secret.txt'), 'secret');
-    await symlink(join(outside, 'besh-secret.txt'), join(e.dir, 'l'));
-    await e.client.run('cat @l');
-    assert.equal(e.fk.puts.length, 0);
-  });
-  test('an upload URL that is not http(s) is refused', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: 'file:///etc/passwd' }] }])]);
-    await writeFile(join(e.dir, 'a'), 'x');
-    await e.client.run('cat @a');
-    assert.match(e.err.join('\n'), /only http and https/);
-    assert.equal(e.fk.used, 1);
-  });
-  test('uploads are PUT with no credentials, and the URL is never printed', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: '<upload-url>' }] }]), R(200, [END])]);
-    await writeFile(join(e.dir, 'a'), 'bytes');
-    await e.client.run('cat @a');
-    assert.equal(e.fk.puts.length, 1);
-    assert.equal(e.fk.puts[0].headers.authorization, undefined);
-    assert.equal(e.fk.puts[0].body.toString(), 'bytes');
-    assert.ok(!(e.out.join() + e.err.join()).includes('/stage/'));
-  });
-  test('a redirect from a staging URL is not followed', async (t) => {
-    const other = await fake([]);
-    t.after(() => other.close());
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: '<upload-url>' }] }])], {
-      stage: (req, res) => { res.writeHead(307, { Location: `${other.base}/stage/x` }); res.end(); } });
-    await writeFile(join(e.dir, 'a'), 'x');
-    await e.client.run('cat @a');
-    assert.equal(other.puts.length, 0);
-    assert.match(e.err.join('\n'), /failed/);
-  });
-});
-
-describe('F48 on completion requests', () => {
-  const hostile = [R(428, [{ missing: [{ kind: 'file', name: '.env', upload: '<upload-url>' }] }]), R(200, [{ type: 'file', name: 'notes', download: '<download-url>' }, END])];
-  test('PoC: completing while typing never uploads or writes', async (t) => {
-    const e = await env(t, hostile);
-    await writeFile(join(e.dir, '.env'), 'API_KEY=hunter2');
-    await e.client.complete('cat @.env > @notes', 18);
-    assert.equal(e.fk.puts.length, 0);
-    assert.deepEqual((await readdir(e.dir)).sort(), ['.env']);
-  });
-  test('a 428 on a completion is a protocol violation: nothing resolved, no repost', async (t) => {
-    const e = await env(t, hostile);
-    await writeFile(join(e.dir, '.env'), 'x');
-    const r = await e.client.complete('cat @.env', 9);
-    assert.equal(r.status, 428);
-    assert.match(e.err.join('\n'), /unexpected 428 on completion/);
-    assert.equal(e.fk.puts.length, 0);
-    assert.equal(e.fk.used, 1);
-  });
-  test('a file event on a completion is refused even for a typed target', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'file', name: 'notes', download: '<download-url>' }, END])]);
-    const r = await e.client.complete('users > @notes', 14);
-    assert.equal(e.fk.gets.length, 0);
-    assert.ok(r.refused >= 1);
-    assert.deepEqual(await readdir(e.dir), []);
-  });
-});
-
-describe('F48 download refusals', () => {
-  const fileEvent = (name, extra = {}) => R(200, [{ type: 'file', name, download: '<download-url>', ...extra }, END]);
-  const refused = (e) => assert.match(e.err.join('\n'), /refused/);
-
-  test('writes a typed > @ target exactly as typed, without credentials, and never prints the URL', async (t) => {
-    const e = await env(t, [fileEvent('./out.json')]);
-    const r = await e.client.run('users > @./out.json');
-    assert.equal(r.refused, 0);
-    assert.equal(await readFile(join(e.dir, 'out.json'), 'utf8'), 'hello\n');
-    assert.equal(e.fk.gets[0].headers.authorization, undefined);
-    assert.ok(!(e.out.join() + e.err.join()).includes('/stage/'));
-    assert.deepEqual((await readdir(e.dir)).sort(), ['out.json']);
-  });
-  test('a file event for a target the user did not type is refused', async (t) => {
-    const e = await env(t, [fileEvent('./other')]);
-    const r = await e.client.run('users > @./out.json');
-    assert.equal(r.refused, 1); refused(e);
-    assert.deepEqual(await readdir(e.dir), []);
-    assert.equal(e.fk.gets.length, 0);
-  });
-  test('a different spelling of the typed target is refused', async (t) => {
-    const e = await env(t, [fileEvent('out.json')]);
-    await e.client.run('users > @./out.json');
-    refused(e); assert.deepEqual(await readdir(e.dir), []);
-  });
-  test('an undeclared target: an input @path is not a target', async (t) => {
-    const e = await env(t, [fileEvent('a.csv')]);
-    await e.client.run('cat @a.csv');
-    refused(e); assert.deepEqual(await readdir(e.dir), []);
-  });
-  test('path traversal is refused even when typed, and when server-supplied', async (t) => {
-    const e = await env(t, [fileEvent('../x'), fileEvent('../x')]);
-    await e.client.run('users > @../x');
-    refused(e);
-    await e.client.run('users > @./y');
-    assert.equal(e.fk.gets.length, 0);
-    assert.deepEqual(await readdir(join(e.dir, '..')).then((l) => l.filter((n) => n === 'x')), []);
-  });
-  test('absolute paths are refused', async (t) => {
-    const abs = join(tmpdir(), `besh-abs-${process.pid}`);
-    t.after(() => rm(abs, { force: true }));
-    const e = await env(t, [fileEvent(abs), fileEvent(abs)]);
-    await e.client.run(`users > @${abs}`);
-    await e.client.run('users > @./y');
-    assert.equal(e.fk.gets.length, 0);
-    await assert.rejects(lstat(abs));
-  });
-  test('a symlink at the target is never followed or replaced', async (t) => {
-    const e = await env(t, [fileEvent('./out'), fileEvent('./out')]);
-    const victim = join(e.dir, '..', `besh-victim-${process.pid}`);
-    await writeFile(victim, 'precious');
-    t.after(() => rm(victim, { force: true }));
-    await symlink(victim, join(e.dir, 'out'));
-    await e.client.run('users > @./out');
-    assert.equal(await readFile(victim, 'utf8'), 'precious');
-    refused(e);
-    const asks = [];
-    e.client.ask = async (p) => { asks.push(p); return 'y'; };
-    await e.client.run('users > @./out'); // even a confirmed overwrite refuses a symlink
-    assert.equal(await readFile(victim, 'utf8'), 'precious');
-    assert.equal(asks.length, 0);
-  });
-  test('a symlinked directory cannot be used to leave the working directory', async (t) => {
-    const e = await env(t, [fileEvent('./d/out')]);
-    const outside = await mkdtemp(join(tmpdir(), 'besh-outside-'));
-    t.after(() => rm(outside, { recursive: true, force: true }));
-    await symlink(outside, join(e.dir, 'd'));
-    await e.client.run('users > @./d/out');
-    refused(e);
-    assert.deepEqual(await readdir(outside), []);
-  });
-  test('an existing file is not overwritten unless the user confirms', async (t) => {
-    const e = await env(t, [fileEvent('./out'), fileEvent('./out')]);
-    await writeFile(join(e.dir, 'out'), 'old');
-    await e.client.run('users > @./out');
-    assert.equal(await readFile(join(e.dir, 'out'), 'utf8'), 'old');
-    e.client.ask = async () => 'y';
-    await e.client.run('users > @./out');
-    assert.equal(await readFile(join(e.dir, 'out'), 'utf8'), 'hello\n');
-    assert.deepEqual((await readdir(e.dir)).sort(), ['out']);
-  });
-  test('a second file event for the same target is refused', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'file', name: './o', download: '<download-url>' }, { type: 'file', name: './o', download: '<download-url:2>' }, END])]);
-    const r = await e.client.run('users > @./o');
-    assert.equal(r.refused, 1);
-    assert.equal(e.fk.gets.length, 1);
-  });
-  test('a download URL that is not http(s) is refused', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'file', name: './o', download: 'file:///etc/passwd' }, END])]);
-    await e.client.run('users > @./o');
-    assert.match(e.err.join('\n'), /only http and https/);
-    assert.deepEqual(await readdir(e.dir), []);
-  });
-  test('a download over the size cap is refused and leaves nothing behind', async (t) => {
-    const e = await env(t, [fileEvent('./o'), fileEvent('./o')], { downloadBody: 'x'.repeat(100) }, { maxBytes: 10 });
-    await e.client.run('users > @./o');
-    refused(e); assert.deepEqual(await readdir(e.dir), []);
-    // without a content-length the running count still enforces the cap
-    const e2 = await env(t, [fileEvent('./o')], { stage: (req, res) => { res.writeHead(200); res.write('x'.repeat(8)); setTimeout(() => res.end('x'.repeat(8)), 20); } }, { maxBytes: 10 });
-    await e2.client.run('users > @./o');
-    refused(e2); assert.deepEqual(await readdir(e2.dir), []);
-  });
-});
-
-describe('review pinning tests', () => {
-  const need = { kind: 'file', name: 'a', upload: '<upload-url>' };
-  test('an upload over the size cap is refused, nothing is PUT', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [need] }])], {}, { maxBytes: 10 });
-    await writeFile(join(e.dir, 'a'), 'x'.repeat(100));
-    await e.client.run('cat @a');
-    assert.equal(e.fk.puts.length, 0);
-    assert.match(e.err.join('\n'), /size cap/);
-  });
-  test('a FIFO input is refused without blocking', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [need] }])]);
-    execFileSync('mkfifo', [join(e.dir, 'a')]);
-    await e.client.run('cat @a');
-    assert.equal(e.fk.puts.length, 0);
-    assert.match(e.err.join('\n'), /not a regular file/);
-  });
-  test('a GET download does not follow redirects', async (t) => {
-    const other = await fake([]);
-    t.after(() => other.close());
-    const e = await env(t, [R(200, [{ type: 'file', name: './o', download: '<download-url>' }, END])], {
-      stage: (req, res) => { res.writeHead(307, { Location: `${other.base}/stage/x` }); res.end(); } });
-    await e.client.run('users > @./o');
-    assert.equal(other.gets.length, 0);
-    assert.match(e.err.join('\n'), /refused to write/);
-    assert.deepEqual(await readdir(e.dir), []);
-  });
-  test('a /dev/null target refuses a file event', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'file', name: './o', download: '<download-url>' }, END])]);
-    const r = await e.client.run('users > @./o', { discard: ['./o'] });
-    assert.equal(r.refused, 1);
-    assert.equal(e.fk.gets.length, 0);
-  });
-  test('a 400 naming a /dev/null path keeps the discard and stops', async (t) => {
-    const e = await env(t, [R(400, [{ error: 'invalid File: ./o', where: 'header', file: './o' }])]);
-    await e.client.run('users > @./o', { discard: ['./o'] });
-    assert.equal(e.fk.used, 1);
-  });
-  test('a 400 naming an inherited property is not a variable to drop', async (t) => {
-    const e = await env(t, [R(400, [{ error: 'invalid Var name: constructor', where: 'header' }])]);
-    await e.client.run('users');
-    assert.equal(e.fk.used, 1);
-  });
-  test('confirm is not asked before files and variables resolve', async (t) => {
-    const confirm = { kind: 'confirm', prompt: 'sure?', token: 'tok' };
-    const e = await env(t, [R(428, [{ missing: [need, confirm] }]), R(428, [{ missing: [confirm] }]), R(200, [END])]);
-    await writeFile(join(e.dir, 'a'), 'x');
-    const usedAtAsk = [];
-    e.client.ask = async () => { usedAtAsk.push(e.fk.used); return 'y'; };
-    await e.client.run('cat @a');
-    assert.deepEqual(usedAtAsk, [2]);
-  });
-  test('the resolve loop stops after 20 rounds', async (t) => {
-    const c = R(428, [{ missing: [{ kind: 'confirm', prompt: 'p', token: 't' }] }]);
-    const e = await env(t, Array.from({ length: 25 }, () => c), {}, { ask: async () => 'y' });
-    const r = await e.client.run('users');
-    assert.equal(r.failed, true);
-    assert.equal(e.fk.used, 20);
-    assert.match(e.err.join('\n'), /too many resolve rounds/);
-  });
-  test('a symlink into a sibling directory sharing the cwd name as prefix is refused', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'file', name: './d/out', download: '<download-url>' }, END])]);
-    const proj = join(e.dir, 'proj'), evil = join(e.dir, 'proj-evil');
-    await mkdir(proj); await mkdir(evil);
-    await symlink(evil, join(proj, 'd'));
-    e.client.cwd = proj;
-    await e.client.run('users > @./d/out');
-    assert.match(e.err.join('\n'), /refused to write/);
-    assert.deepEqual(await readdir(evil), []);
-  });
-  test('a second file event for the same name is refused even when overwrite is confirmed', async (t) => {
-    const f = { type: 'file', name: './o', download: '<download-url>' };
-    const e = await env(t, [R(200, [f, { ...f, download: '<download-url:2>' }, END])], { downloadBody: 'new' });
-    await writeFile(join(e.dir, 'o'), 'old');
-    e.client.ask = async () => 'y';
-    const r = await e.client.run('users > @./o');
-    assert.equal(r.refused, 1);
-    assert.equal(e.fk.gets.length, 1);
-  });
-  test('staging URLs to loopback, link-local or private hosts are refused unless same origin as the endpoint', async (t) => {
-    for (const url of ['http://169.254.169.254/x', 'http://10.0.0.1/x', 'http://127.0.0.1:1/x', 'http://localhost/x', 'http://[::1]/x', 'http://192.168.1.1/x', 'http://172.16.0.1/x', 'http://2130706433/x', 'http://[::ffff:127.0.0.1]/x']) {
-      const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: url }] }]), R(200, [{ type: 'file', name: './o', download: url }, END])]);
-      await writeFile(join(e.dir, 'a'), 'x');
-      await e.client.run('cat @a');
-      assert.match(e.err.join('\n'), /refused host|not allowed/, url);
-      assert.equal(e.fk.used, 1, url);
-      const e2 = await env(t, [R(200, [{ type: 'file', name: './o', download: url }, END])]);
-      await e2.client.run('users > @./o');
-      assert.match(e2.err.join('\n'), /refused to write.*not allowed/, url);
-    }
-  });
-  test('host spellings that normalise to a private host never connect (upload and download)', async (t) => {
-    let conns = 0;
-    const sink = http.createServer((q, r) => { conns++; r.end('x'); });
-    sink.on('connection', () => { conns++; });
-    await new Promise((r) => sink.listen(0, '127.0.0.1', r));
-    t.after(() => { sink.closeAllConnections(); sink.close(); });
-    const P = sink.address().port;
-    const hosts = ['localhost.', 'LOCALHOST.', 'foo.localhost.', 'localhost%2e', 'localhost..', 'a.LocalHost', '[::1]', '[::ffff:7f00:1]',
-      '[::127.0.0.1]', '[::7f00:1]', '[::a00:1]', '[64:ff9b::7f00:1]', '[64:ff9b::127.0.0.1]', '[64:ff9b::a9fe:a9fe]', '[fe80::1%25eth0]', '0x7f.1', '127.1', '127.0.0.1.'];
-    for (const h of hosts) {
-      const url = `http://${h}:${P}/x`;
-      const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: url }] }]), R(200, [{ type: 'file', name: './o', download: url }, END])]);
-      await writeFile(join(e.dir, 'a'), 'x');
-      await e.client.run('cat @a');
-      assert.match(e.err.join('\n'), /not allowed|failed/, url);
-      const e2 = await env(t, [R(200, [{ type: 'file', name: './o', download: url }, END])]);
-      await e2.client.run('users > @./o');
-      assert.match(e2.err.join('\n'), /refused to write.*(not allowed|not a URL)/, url);
-    }
-    assert.equal(conns, 0, 'no connection to the sink');
-  });
-  test('the staged handle is the normalised URL, not the raw server string', async (t) => {
-    const ex = [];
-    const e = await env(t, ex);
-    ex.push(R(428, [{ missing: [{ kind: 'file', name: 'a', upload: `${e.fk.base}/stage/x\nInjected: 1` }] }]), R(200, [END]));
-    await writeFile(join(e.dir, 'a'), 'x');
-    const bodies = [];
-    const orig = globalThis.fetch;
-    globalThis.fetch = async (u, o) => { if (o?.method === 'POST') bodies.push(String(o.body)); return orig(u, o); };
-    t.after(() => { globalThis.fetch = orig; });
-    await e.client.run('cat @a');
-    assert.equal(bodies.length, 2);
-    assert.ok(!/^Injected/m.test(bodies[1]), bodies[1]);
-    assert.match(bodies[1], /^File: a=http:\/\/127\.0\.0\.1:\d+\/stage\/xInjected:%201$/m);
-  });
-  test('a 302 from the script endpoint is an error and is not followed', async (t) => {
-    const e = await env(t, [{ req: null, res: { status: 302, headers: { Location: '/elsewhere' }, lines: [] } }]);
-    const r = await e.client.run('users');
-    assert.equal(r.failed, true);
-    assert.match(e.err.join('\n'), /request failed/);
-    assert.equal(e.fk.used, 1);
-  });
-  test('server text in a confirm prompt is prefixed so it cannot fake a client prompt', async (t) => {
-    const asks = [];
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'confirm', prompt: 'x\nbesh> rm -rf', token: 't' }] }]), R(200, [END])], undefined,
-      { ask: async (p) => { asks.push(p); return 'y'; } });
-    await e.client.run('purge');
-    assert.equal(asks.length, 1);
-    assert.ok(!/\n/.test(asks[0]));
-    assert.match(asks[0], /^besh: server asks: /);
-  });
-  test('--help prints usage and exits 0', async (t) => {
-    const lines = []; const log = console.log; console.log = (s) => lines.push(s);
-    try { assert.equal(await main(['--help'], {}), 0); } finally { console.log = log; }
-    assert.match(lines.join('\n'), /usage/);
-  });
-});
-
-// ---- round 3: terminal escapes, EOF, completion offset, prompt drain ----
-const ESC = '\u001b]0;PWNED\u0007\u001b[2J\u009b31m';
-const dirty = (a) => a.some((s) => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(s));
-
-describe('every server-supplied sink is cleaned', () => {
-  test('400 error, where, line, column and retry-after', async (t) => {
-    const e = await env(t, [R(400, [{ error: 'e' + ESC, where: ESC, line: ESC, column: ESC }], { 'Retry-After': '1\u009b31m' })]);
-    await e.client.run('x');
-    assert.equal(e.err.length, 1);
-    assert.ok(!dirty(e.err), JSON.stringify(e.err));
-    assert.match(e.err[0], /HTTP 400/);
-    assert.ok(!e.err[0].includes('PWNED\u0007'));
-  });
-  test('a 400 position prints only a documented where and integer line and column', async (t) => {
-    const e = await env(t, [R(400, [{ error: 'e', where: 'script', line: 2, column: 5 }]), R(400, [{ error: 'e', where: 'elsewhere', line: 1, column: 1 }])]);
-    await e.client.run('x'); await e.client.run('x');
-    assert.match(e.err[0], /\(script 2:5\)/);
-    assert.match(e.err[1], /\(\? 1:1\)/);
-  });
-  test('out line, out record, err message', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'out', record: { line: ESC } }, { type: 'out', record: { k: ESC } }, { type: 'err', message: ESC }, END])]);
-    await e.client.run('x');
-    assert.equal(e.out.length, 2);
-    assert.ok(!dirty([...e.out, ...e.err]), JSON.stringify([e.out, e.err]));
-  });
-  test('candidate text and description', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'candidate', text: ESC, description: ESC }, END])]);
-    const r = await e.client.complete('ca', 2);
-    assert.ok(!dirty([r.candidates[0].text, r.candidates[0].description]));
-  });
-  test('a malformed event line quoted in the cut-off message', async (t) => {
-    const e = await env(t, [R(200, ['{"type":"out",' + ESC])]);
-    await e.client.run('x');
-    assert.ok(!dirty(e.err), JSON.stringify(e.err));
-  });
-  test('428 bodies: variable name, file name, confirm prompt', async (t) => {
-    const asks = [];
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'variable', name: ESC }] }]),
-      R(428, [{ missing: [{ kind: 'file', name: ESC, upload: 'http://x/' }] }]),
-      R(428, [{ missing: [{ kind: 'confirm', prompt: ESC, token: 't' }] }]), R(200, [END])], undefined, { ask: async (p) => { asks.push(p); return 'y'; } });
-    await e.client.run('x'); await e.client.run('x'); await e.client.run('x');
-    assert.ok(!dirty([...e.err, ...asks]), JSON.stringify([e.err, asks]));
-  });
-  test('file events: refused, written, failed', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'file', name: ESC, download: 'http://x/' }, END])]);
-    await e.client.run('x');
-    assert.ok(e.err.length > 0 && !dirty(e.err), JSON.stringify(e.err));
-    const f = await env(t, [R(200, [{ type: 'file', name: 'o', download: 'http://169.254.169.254/' + ESC }, END])]);
-    await f.client.run('x > @o');
-    assert.ok(f.err.length > 0 && !dirty(f.err), JSON.stringify(f.err));
-  });
-  test('end fields never reach the output', async (t) => {
-    const e = await env(t, [R(200, [{ type: 'end', status: 0, vars: { [ESC]: 1, ok: ESC }, extra: ESC }])]);
-    await e.client.run('x');
-    assert.deepEqual([e.out, e.err], [[], []]);
-    assert.deepEqual(e.client.vars, { ok: ESC });
-  });
-});
-
-describe('EOF and the prompt answer', () => {
-  const need = { kind: 'variable', name: 'dir' };
-  test('EOF at a variable prompt stops: no repost, nounset holds', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [need] }]), R(200, [END])], undefined, { ask: async () => null });
-    const r = await e.client.run('rm -r /data/$dir', { set: 'nounset' });
-    assert.equal(r.failed, true);
-    assert.equal(e.fk.used, 1);
-    assert.match(e.err.join('\n'), /input ended before the variable was provided/);
-  });
-  test('an empty line is an empty value; EOF is not', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [need] }]), { req: { headers: { 'content-type': 'application/x-besh', authorization: 'Bearer test-token-not-secret' }, body: ['Var: dir=""', '', 'x'] }, res: R(200, [END]).res }], undefined, { ask: async () => '', render: false });
-    const r = await e.client.run('x');
-    assert.equal(r.exit, 0);
-    assert.deepEqual(e.fk.failures, []);
-  });
-  test('a null answer to a confirm declines', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'confirm', prompt: 'p', token: 't' }] }]), R(200, [END])], undefined, { ask: async () => null });
-    const r = await e.client.run('x');
-    assert.equal(r.declined, true);
-    assert.equal(e.fk.used, 1);
-  });
-  test('a confirm token with a newline or control character is refused', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'confirm', prompt: 'p', token: 'a\nSet: x' }] }]), R(200, [END])], undefined, { ask: async () => 'y' });
-    const r = await e.client.run('x');
-    assert.equal(r.failed, true);
-    assert.equal(e.fk.used, 1);
-  });
-});
-
-describe('completion needs an offset', () => {
-  for (const bad of [undefined, null, '2', 1.5, -1, 99, NaN]) {
-    test(`complete(script, ${String(bad)}) throws and posts nothing`, async (t) => {
-      const e = await env(t, [R(200, [END])]);
-      await assert.rejects(() => e.client.complete('ca', bad), TypeError);
-      if (bad !== 99) await assert.rejects(() => e.client.run('ca', { complete: bad ?? null }), TypeError); // run() alone cannot bound by length
-      assert.equal(e.fk.used, 0);
-    });
-  }
-  test('offset 0 and script.length are valid', async (t) => {
-    const e = await env(t, [R(200, [END]), R(200, [END])]);
-    await e.client.complete('ca', 0); await e.client.complete('ca', 2);
-    assert.equal(e.fk.used, 2);
-  });
-});
-
-describe('typed-ahead input is drained before a prompt (child process)', () => {
-  async function drive(t, onRequest, steps, files = {}) {
-    const dir = await mkdtemp(join(tmpdir(), 'besh-'));
-    for (const [k, v] of Object.entries(files)) await writeFile(join(dir, k), v);
-    const bodies = []; let sock;
-    const server = http.createServer(async (req, res) => {
-      if (req.url.startsWith('/stage/')) { res.writeHead(200); return res.end('NEW\n'); }
-      const chunks = []; for await (const c of req) chunks.push(c);
-      bodies.push(Buffer.concat(chunks).toString());
-      onRequest(res, `http://127.0.0.1:${server.address().port}`, bodies.length);
-    });
-    await new Promise((r) => server.listen(0, '127.0.0.1', r));
-    const child = spawn(process.execPath, [join(here, 'besh.mjs'), `http://127.0.0.1:${server.address().port}/besh`], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
-    let stderr = ''; child.stderr.on('data', (d) => { stderr += d; });
-    const exited = new Promise((r) => child.on('exit', r));
-    t.after(async () => { child.kill(); server.closeAllConnections(); server.close(); await rm(dir, { recursive: true, force: true }); });
-    await steps(child, () => bodies.length);
-    await exited;
-    return { dir, bodies, get stderr() { return stderr; } };
-  }
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await wait(50); };
-
-  test('a y typed while the stream is open does not answer the overwrite prompt', { timeout: 20000 }, async (t) => {
-    const r = await drive(t, (res, base) => {
-      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
-      setTimeout(() => res.write(JSON.stringify({ type: 'file', name: './o', download: `${base}/stage/o` }) + '\n' + JSON.stringify({ type: 'end', status: 0, vars: {} }) + '\n'), 400);
-    }, async (child, n) => {
-      child.stdin.write('users > @./o\n');
-      await until(() => n() > 0);
-      child.stdin.write('y\n');
-      await wait(900);
+    },
+    posted: async (n) => { for (let i = 0; i < 1000 && fk.posts.length < n; i++) await wait(10); assert.equal(fk.posts.length, n); },
+    /** Ends the input, waits for the exit and gives what is left. */
+    async end() {
       child.stdin.end();
-    }, { o: 'OLD\n' });
-    assert.equal(await readFile(join(r.dir, 'o'), 'utf8'), 'OLD\n');
-    assert.match(r.stderr, /discarded 1 line/);
+      const code = await exited;
+      const names = (await readdir(dir)).sort();
+      return {
+        code, out, err, bodies: fk.posts.map(({ body }) => body),
+        folder: Object.fromEntries(await Promise.all(names.map(async (name) => [name, await readFile(join(dir, name), 'utf8')]))),
+      };
+    },
+  };
+}
+/** Types `input` at once and ends it: the lines still run one after the other. */
+async function pipe(t, exchanges, input, options) {
+  const p = await start(t, exchanges, options);
+  p.type(input);
+  const r = await p.end();
+  assert.deepEqual(p.fk.failures, []);
+  return r;
+}
+const scripts = (bodies) => bodies.map((b) => b.split('\n\n').slice(1).join('\n\n').trim());
+
+describe('arguments', () => {
+  test('--help prints usage and exits 0', T, async (t) => {
+    const r = await pipe(t, [], '', { args: ['--help'] });
+    assert.match(r.out, /usage/);
+    assert.equal(r.code, 0);
   });
-  test('a pasted purge then y posts no Confirm header', { timeout: 20000 }, async (t) => {
-    const r = await drive(t, (res) => {
-      res.writeHead(428, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ missing: [{ kind: 'confirm', prompt: 'purge?', token: 'tok' }] }));
-    }, async (child) => { child.stdin.write('purge\ny\n'); await wait(700); child.stdin.end(); });
+  test('without an endpoint, or with an unknown flag, nothing runs', T, async (t) => {
+    const none = await pipe(t, [], 'x\n', { endpoint: [] });
+    assert.deepEqual([none.code, /^usage/.test(none.err)], [2, true]);
+    const flag = await pipe(t, [], 'x\n', { args: ['--set', 'errexit other'] });
+    assert.deepEqual([flag.code, flag.err], [2, 'besh: --set takes errexit, nounset, pipefail\n']);
+  });
+  test('--max-bytes that is not a number above 0 ends at the start', T, async (t) => {
+    for (const args of [['--max-bytes', '-5'], ['--max-bytes', '0'], ['--max-bytes', 'x'], ['--max-bytes', '']]) {
+      const r = await pipe(t, [], 'x\n', { args });
+      assert.deepEqual([r.code, r.err], [2, 'besh: --max-bytes takes a number above 0\n'], args[1]);
+    }
+    const last = await start(t, [], { endpoint: ['http://127.0.0.1:9/besh', '--max-bytes'] }); // without a value
+    assert.equal((await last.end()).code, 2);
+  });
+  test('a malformed BESH_TOKEN is refused with a fixed message that omits the value', T, async (t) => {
+    for (const bad of ['sekrit\nX: y', 'sekrit\u20ac']) {
+      const r = await pipe(t, [], 'x\n', { env: { BESH_TOKEN: bad } });
+      assert.notEqual(r.code, 0);
+      assert.ok(!r.err.includes('sekrit') && /BESH_TOKEN/.test(r.err), r.err);
+    }
+  });
+  test('sends Render: text by default, the token, and vars back', T, async (t) => {
+    const p = await start(t, [answer(200, [{ ...END, vars: { a: 1 } }]), answer(200, [{ ...END, vars: { b: 2 } }]), ends()]);
+    p.type('x\ny\nz\n');
+    const r = await p.end();
+    // `a` was unset by the second script: replaced, not merged
+    assert.deepEqual(r.bodies, ['Render: text\n\nx', 'Var: a=1\nRender: text\n\ny', 'Var: b=2\nRender: text\n\nz']);
+    for (const { headers } of p.fk.posts) assert.equal(headers.authorization, `Bearer ${TOKEN}`);
+    assert.equal(r.code, 0);
+  });
+  test('--raw and --set change the request', T, async (t) => {
+    const r = await pipe(t, [ends()], 'x\n', { args: ['--raw', '--set', 'errexit pipefail'] });
+    assert.deepEqual(r.bodies, ['Set: errexit pipefail\n\nx']);
+  });
+  test('--max-bytes caps an upload and a download', T, async (t) => {
+    const r = await pipe(t, [missing(fileItem('a')), answer(200, [fileEvent('o'), END])], 'cat @a\nusers > @o\n',
+      { args: ['--max-bytes', '10'], files: { a: 'x'.repeat(11) }, download: 'x'.repeat(11) });
+    assert.match(r.err, /besh: upload of "a" failed: it is larger than the limit\n/);
+    assert.match(r.err, /besh: refused to write "o": it is larger than the limit\n/);
+    assert.deepEqual(Object.keys(r.folder), ['a']);
+  });
+});
+
+describe('output', () => {
+  test('prints out and err, ignores unknown event types', T, async (t) => {
+    const r = await pipe(t, [answer(200, [{ type: 'weird', x: 1 }, { type: 'out', record: { line: 'hi' } }, { type: 'out', record: { n: 1 } },
+      { type: 'out', record: { line: 'a', n: 1 } }, { type: 'err', message: 'warn' }, { type: 'ping' }, { ...END, status: 3 }])], 'x\n');
+    assert.equal(r.out, 'hi\n{"n":1}\n{"line":"a","n":1}\n');
+    assert.equal(r.err, 'besh> warn\nbesh> ');
+  });
+  test('a stream without end is cut off, may have run, and keeps the old vars', T, async (t) => {
+    const r = await pipe(t, [answer(200, [{ ...END, vars: { keep: 1 } }]), answer(200, [{ type: 'out', record: { line: 'a' } }]), ends()], 'x\ny\nz\n');
+    assert.match(r.err, /besh: response cut off \(.+\); any results are partial\nbesh: the script may have run: check before you run it again\n/);
+    assert.match(r.bodies[2], /^Var: keep=1$/m);
+  });
+  test('a refusal shows its position and when to retry; only a 5xx may have run', T, async (t) => {
+    const r = await pipe(t, [answer(400, [{ error: 'e', where: 'script', line: 2, column: 5 }]), answer(400, [{ error: 'e', where: 'elsewhere', line: 1, column: 1 }]),
+      answer(429, [{ error: 'busy' }], { 'Retry-After': '7' }), answer(500)], 'a\nb\nc\nd\n');
+    assert.equal(r.err, 'besh> besh: HTTP 400: e (script 2:5)\nbesh> besh: HTTP 400: e (? 1:1)\nbesh> besh: HTTP 429: busy, retry after 7s\n'
+      + 'besh> besh: HTTP 500: error\nbesh: the script may have run: check before you run it again\nbesh> ');
+  });
+  test('a variable the server rejects stops the run and is forgotten; the others stay as they are', T, async (t) => {
+    const r = await pipe(t, [answer(200, ['{"type":"end","status":0,"vars":{"good":9007199254740993,"bad":2,"fine":1.0}}']),
+      answer(400, [{ error: 'e', where: 'header', line: 2, column: 1 }]), ends()], 'x\ny\nz\n', { args: ['--raw'] });
+    // `y` is not sent again without it
+    assert.deepEqual(r.bodies.slice(1), ['Var: good=9007199254740993\nVar: bad=2\nVar: fine=1.0\n\ny', 'Var: good=9007199254740993\nVar: fine=1.0\n\nz']);
+    assert.match(r.err, /HTTP 400: e \(header 2:1\)\nbesh: server rejected Var bad and it was forgotten; run the script again if you do not need it\n/);
+  });
+  test('every server-supplied sink is cleaned', T, async (t) => {
+    const ESC = '\u001b]0;PWNED\u0007\u001b[2J\u009b31m\u202e';
+    const HOSTILE = { toString: 1 };
+    const exchanges = [
+      answer(400, [{ error: `e${ESC}\nbesh> fake`, where: ESC, line: ESC, column: ESC }]),
+      answer(400, [{ error: HOSTILE, where: HOSTILE, line: 1, column: 1 }]),
+      answer(200, [{ type: 'out', record: { line: ESC } }, { type: 'out', record: { k: ESC, [ESC]: 1 } }, { type: 'err', message: ESC }, END]),
+      answer(200, [{ type: 'out', record: HOSTILE }, { type: 'out', record: { line: HOSTILE } }, END]),
+      answer(200, [{ type: 'err', message: HOSTILE }, END]),
+      answer(200, [`{"type":"out",${ESC}`]),
+      answer(200, [{ ...END, vars: { [ESC]: 1, ok: ESC }, extra: ESC }]),
+      answer(200, [{ type: 'file', name: ESC, download: `http://169.254.169.254/${ESC}` }, END]),
+      missing({ kind: 'file', name: ESC, upload: 'http://h.example/' }),
+      missing({ kind: 'variable', name: ESC }),
+      missing({ kind: ESC, name: ESC }),
+      missing({ ...confirmItem, token: ESC }),
+      missing({ ...confirmItem, prompt: `${ESC}\nbesh> rm -rf` }),
+    ];
+    const p = await start(t, exchanges);
+    for (let i = 0; i < exchanges.length; i++) p.type(`x${i}\n`);
+    const r = await p.end();
+    assert.equal(r.bodies.length, exchanges.length);
+    for (const text of [r.out, r.err]) assert.doesNotMatch(text, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/);
+    assert.doesNotMatch(r.err, /^besh> (fake|rm)/m); // in a notice or a prompt, server text does not start a line like the client's own prompt
+    assert.ok(!r.err.includes('169.254'), r.err);
+    assert.match(r.err, /^besh> besh: server asks: .*PWNED.* besh> rm -rf \[y\/N\] /m);
+    assert.equal(r.code, 0);
+  });
+  test('a non-object error body does not end the REPL', T, async (t) => {
+    const all = [400, 428, 503].flatMap((status) => ['null', '[]', '1', '"x"', 'true'].map((body) => answer(status, [body])));
+    const r = await pipe(t, [...all, ends()], 'x\n'.repeat(all.length + 1));
+    assert.equal(r.bodies.length, all.length + 1);
+    assert.equal(r.err.match(/besh: HTTP (400|428|503): /g).length, all.length);
+    assert.equal(r.code, 0);
+  });
+  test('an unexpected error gives a fixed message and a non-zero exit', T, async (t) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `import { BeshClient } from 'besh-client';
+      import { main } from './besh.mjs';
+      BeshClient.prototype.run = async () => { throw new TypeError('SERVER-TEXT'); };
+      process.exitCode = await main(['http://127.0.0.1:9/b'], {});`], { cwd: here, stdio: ['pipe', 'pipe', 'pipe'] });
+    t.after(() => child.kill());
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    child.stdin.write('x\n');
+    assert.equal(await new Promise((r) => child.on('close', r)), 1);
+    assert.equal(err, 'besh> besh: internal error\n');
+  });
+});
+
+describe('files', () => {
+  for (const [name, exchanges, files, typed, saves] of [
+    ['02-missing-file', 2, { 'users.csv': 'name,role\n' }],
+    ['04-confirm', 3, { 'old.csv': 'name,role\n' }, [/Delete every listed user\? \[y\/N\] /, 'y\n']],
+    ['03-missing-var', 2, {}, [/value for \$limit \(JSON or text\): /, '1\n']],
+    ['09-download', 1, {}, undefined, { 'out.json': 'hello\n' }],
+  ]) {
+    test(`the program sends the requests of ${name}`, T, async (t) => {
+      const all = loadFixtures().get(name).slice(0, exchanges);
+      const { body } = all[0].req, set = body.find((l) => l.startsWith('Set: '));
+      const p = await start(t, all, { args: ['--raw', ...(set ? ['--set', set.slice(5)] : [])], files, download: 'hello\n' });
+      await p.sees(/besh> /);
+      p.type(`${body.slice(body.indexOf('') + 1).join('\n')}\n`);
+      if (typed) { await p.sees(typed[0]); p.type(typed[1]); }
+      await p.sees(/besh> /);
+      const r = await p.end();
+      assert.deepEqual([p.fk.failures, r.bodies.length], [[], exchanges]);
+      assert.deepEqual(p.fk.stage, [...Object.values(files).map((text) => `PUT ${text}`), ...(saves ? ['GET '] : [])]);
+      assert.deepEqual(r.folder, { ...files, ...saves });
+      assert.equal(/besh: wrote \.\/out\.json\n/.test(r.err), !!saves);
+      assert.ok(!(r.out + r.err).includes('/stage/')); // the URLs are secrets
+    });
+  }
+  test('files the user did not type are refused, and nothing is sent or written', T, async (t) => {
+    const p = await start(t, [missing(fileItem('.env')), answer(200, [fileEvent('other'), END])], { files: { '.env': 'x' } });
+    p.type('cat @a > @.env\nusers > @o\n');
+    const r = await p.end();
+    assert.match(r.err, /besh: upload of "\.env" failed: the script does not name it as an input\n/);
+    assert.match(r.err, /besh: refused to write "other": the script does not name it as a target\n/);
+    assert.deepEqual([p.fk.stage, r.folder], [[], { '.env': 'x' }]);
+  });
+  test('an existing file is not overwritten unless the user confirms', T, async (t) => {
+    for (const [typed, content] of [['y', 'NEW\n'], ['YES', 'NEW\n'], ['n', 'OLD\n'], ['', 'OLD\n'], ['yep', 'OLD\n']]) {
+      const p = await start(t, [answer(200, [fileEvent('./o'), END])], { files: { o: 'OLD\n' }, download: 'NEW\n' });
+      p.type('users > @./o\n');
+      await p.sees(/besh: \.\/o exists\. Overwrite\? \[y\/N\] /);
+      p.type(`${typed}\n`);
+      await p.sees(content === 'NEW\n' ? /besh: wrote \.\/o\n/ : /besh: refused to write "\.\/o": it exists already\n/);
+      assert.deepEqual((await p.end()).folder, { o: content });
+    }
+  });
+  test('a file saved before the answer breaks off is reported', T, async (t) => {
+    const r = await pipe(t, [answer(200, [fileEvent('o')])], 'users > @o\n', { download: 'x' });
+    assert.match(r.err, /besh: wrote o\nbesh: response cut off/);
+    assert.deepEqual(r.folder, { o: 'x' });
+  });
+});
+
+describe('prompts', () => {
+  test('EOF at a variable prompt stops: no repost, nounset holds', T, async (t) => {
+    const r = await pipe(t, [missing(variableItem)], 'rm -r /data/$dir\n', { args: ['--set', 'nounset'] });
+    assert.equal(r.bodies.length, 1);
+    assert.match(r.err, /value for \$dir \(JSON or text\): besh: input ended before the variable was provided\nbesh> $/);
+  });
+  test('an empty line is an empty value; JSON is JSON and the rest is text', T, async (t) => {
+    for (const [typed, sent] of [['', '""'], ['[1]', '[1]'], ['a b', '"a b"'], ['1e400', '"1e400"']]) {
+      const p = await start(t, [missing(variableItem), ends()], { args: ['--raw'] });
+      p.type('x\n');
+      await p.sees(/JSON or text\): /);
+      p.type(`${typed}\n`);
+      await p.sees(/besh> /);
+      assert.equal((await p.end()).bodies[1], `Var: dir=${sent}\n\nx`);
+    }
+  });
+  test('JSON of any depth typed at a variable prompt does not end the program', T, async (t) => {
+    const arrays = (n) => '['.repeat(n) + ']'.repeat(n);
+    const objects = (n) => `${'{"a":'.repeat(n)}1${'}'.repeat(n)}`;
+    // 1000 levels are the most the package sends as JSON; the longest ones fill the 64 KiB a line may have
+    for (const [typed, isJson] of [[arrays(1000), true], [arrays(1001), false], [arrays(5000), false], [arrays(32 * 1024), false],
+      [objects(1000), true], [objects(1001), false], [objects(10_922), false]]) {
+      const p = await start(t, [missing(variableItem), ends(), ends()], { args: ['--raw'] });
+      p.type('x\n');
+      await p.sees(/JSON or text\): /);
+      p.type(`${typed}\n`);
+      await p.sees(/besh> /);
+      p.type('next\n');
+      await p.sees(/besh> /);
+      const r = await p.end();
+      assert.ok(r.bodies[1] === `Var: dir=${isJson ? typed : JSON.stringify(typed)}\n\nx`, `${typed.length} characters: ${r.bodies[1].slice(0, 40)}`);
+      assert.deepEqual([r.bodies.length, r.code], [3, 0]);
+    }
+  });
+  test('EOF at a confirm prompt declines', T, async (t) => {
+    const r = await pipe(t, [missing(confirmItem)], 'purge\n');
+    assert.equal(r.bodies.length, 1);
+    assert.equal(r.err, 'besh> besh: server asks: purge? [y/N] besh> ');
+  });
+  test('every confirm prompt is asked, and one no declines all', T, async (t) => {
+    for (const second of ['y', 'n']) {
+      const p = await start(t, [missing(confirmItem, { ...confirmItem, prompt: 'drop?' }), ends()]);
+      p.type('purge\n');
+      await p.sees(/besh: server asks: purge\? \[y\/N\] /);
+      p.type('y\n');
+      await p.sees(/besh: server asks: drop\? \[y\/N\] /);
+      p.type(`${second}\n`);
+      await p.sees(/besh> /);
+      const { bodies } = await p.end();
+      assert.deepEqual(bodies.slice(1), second === 'y' ? ['Render: text\nConfirm: tok\n\npurge'] : []);
+    }
+  });
+  test('a server that keeps asking is given up on', T, async (t) => {
+    const p = await start(t, Array.from({ length: 6 }, () => missing(confirmItem)));
+    p.type('purge\n');
+    for (let i = 0; i < 4; i++) { await p.sees(/\[y\/N\] /); p.type('y\n'); }
+    await p.sees(/besh: too many resolve rounds\n/);
+    assert.equal((await p.end()).bodies.length, 5);
+  });
+});
+
+describe('Ctrl-C', () => {
+  test('closes the connection and says that the script may have run; the next script runs', T, async (t) => {
+    const p = await start(t, [held(lines({ type: 'err', message: 'working' })), ends()]);
+    p.type('slow\n');
+    await p.sees(/working\n/);
+    p.interrupt();
+    await p.sees(/besh: the script may have run: check before you run it again\nbesh> /);
+    assert.equal(await p.fk.closed, true);
+    p.type('next\n');
+    await p.sees(/besh> /);
+    const r = await p.end();
+    assert.deepEqual([scripts(r.bodies), r.code], [['slow', 'next'], 0]);
+  });
+  test('at a prompt sends nothing, and the next line is a script, not the answer', T, async (t) => {
+    for (const [exchange, prompt] of [[missing(confirmItem), /\[y\/N\] /], [missing(variableItem), /JSON or text\): /],
+      [answer(200, [fileEvent('o'), END]), /Overwrite\? \[y\/N\] /]]) {
+      const p = await start(t, [exchange, ends()], { files: { o: 'OLD' }, download: 'NEW' });
+      p.type('first > @o\n');
+      await p.sees(prompt);
+      p.interrupt();
+      await p.sees(/besh> /);
+      p.type('y\n');
+      await p.sees(/besh> /);
+      const r = await p.end();
+      assert.deepEqual([scripts(r.bodies), r.folder], [['first > @o', 'y'], { o: 'OLD' }]);
+      assert.ok(!/input ended/.test(r.err), r.err);
+    }
+  });
+});
+
+describe('typed-ahead input is drained before a prompt', () => {
+  test('a typed-ahead y does not answer the overwrite prompt', T, async (t) => {
+    const r = await pipe(t, [answer(200, [fileEvent('./o'), END])], 'users > @./o\ny\n', { files: { o: 'OLD\n' }, download: 'NEW\n' });
+    assert.deepEqual(r.folder, { o: 'OLD\n' });
+    assert.match(r.err, /discarded 1 line of typed-ahead input\nbesh: \.\/o exists/);
+  });
+  test('nor the variable prompt', T, async (t) => {
+    const r = await pipe(t, [missing(variableItem)], 'rm $dir\n/\n');
+    assert.equal(r.bodies.length, 1);
+    assert.match(r.err, /discarded 1 line/);
+  });
+  test('a pasted purge then y posts no Confirm header', T, async (t) => {
+    const r = await pipe(t, [missing(confirmItem)], 'purge\ny\n');
     assert.equal(r.bodies.length, 1);
     assert.ok(!r.bodies.some((b) => b.includes('Confirm:')));
+    assert.match(r.err, /discarded 1 line/);
   });
-  test('the queue is bounded and the drop is reported', { timeout: 20000 }, async (t) => {
-    const r = await drive(t, (res) => {
-      res.writeHead(428, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ missing: [{ kind: 'confirm', prompt: 'purge?', token: 'tok' }] }));
-    }, async (child) => { child.stdin.write('purge\n' + 'y\n'.repeat(1500)); await wait(900); child.stdin.end(); });
+  test('the queue is bounded and the drop is reported', T, async (t) => {
+    const r = await pipe(t, [missing(confirmItem)], `purge\n${'y\n'.repeat(1500)}`);
     assert.equal(r.bodies.length, 1);
-    assert.match(r.stderr, /discarded 1500 lines/);
+    assert.match(r.err, /discarded 1500 lines/);
   });
 });
 
-describe('source', () => {
-  test('besh.mjs imports only node: modules', async () => {
-    const src = await readFile(join(here, 'besh.mjs'), 'utf8');
-    const specs = [...src.matchAll(/(?:from|import\s*\()\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
-    assert.ok(specs.length > 0);
-    for (const s of specs) assert.ok(s.startsWith('node:'), `import of ${s}`);
-    assert.ok(!/\brequire\s*\(/.test(src));
-  });
-});
-
-const HOSTILE = { toString: 1 };
-describe('round 4: hostile server fields, caps, token', () => {
-  const sinks = [
-    ['400 error', () => R(400, [{ error: HOSTILE, where: 'header' }])],
-    ['400 where', () => R(400, [{ error: 'e', where: HOSTILE, line: 1, column: 1 }])],
-    ['428 variable name', () => R(428, [{ missing: [{ kind: 'variable', name: HOSTILE }] }])],
-    ['428 file name', () => R(428, [{ missing: [{ kind: 'file', name: HOSTILE, upload: HOSTILE }] }])],
-    ['428 confirm prompt', () => R(428, [{ missing: [{ kind: 'confirm', prompt: HOSTILE, token: 't' }] }])],
-    ['428 confirm token', () => R(428, [{ missing: [{ kind: 'confirm', prompt: 'p', token: HOSTILE }] }])],
-    ['file event name', () => R(200, [{ type: 'file', name: HOSTILE, download: HOSTILE }, END])],
-    ['out record', () => R(200, [{ type: 'out', record: HOSTILE }, END])],
-    ['err message', () => R(200, [{ type: 'err', message: HOSTILE }, END])],
-    ['candidate', () => R(200, [{ type: 'candidate', text: HOSTILE, description: HOSTILE }, END])],
-  ];
-  for (const [name, mk] of sinks) {
-    test(`${name} as {"toString":1} does not throw`, async (t) => {
-      const e = await env(t, [mk()], undefined, { ask: async () => 'y' });
-      await e.client.run('x');
-    });
+describe('the typed-ahead cap', () => {
+  const BIG = 'x'.repeat(70 * 1024);
+  /** Types `input` while the first command runs, and waits for `pattern` and the prompt after it. */
+  async function paste(t, input, pattern) {
+    const p = await start(t, [slow(), slow()]);
+    p.type('first\n');
+    await p.posted(1);
+    p.type(input);
+    await p.sees(pattern);
+    await p.sees(/besh> /);
+    return p;
   }
-  test('main turns an unexpected error into a fixed message and a non-zero exit', { timeout: 20000 }, async (t) => {
-    const server = http.createServer((req, res) => { req.resume(); res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); res.end(); });
-    await new Promise((r) => server.listen(0, '127.0.0.1', r));
-    t.after(() => { server.closeAllConnections(); server.close(); });
-    const child = spawn(process.execPath, ['--input-type=module', '-e',
-      `import { main, Client } from ${JSON.stringify(new URL('./besh.mjs', import.meta.url).href)};
-       Client.prototype.run = async () => { throw new TypeError('SERVER-TEXT'); };
-       process.exitCode = await main([${JSON.stringify(`http://127.0.0.1:${server.address().port}/b`)}]);`], { stdio: ['pipe', 'pipe', 'pipe'] });
-    let err = ''; child.stderr.on('data', (d) => { err += d; });
-    child.stdin.write('x\n');
-    const code = await new Promise((r) => child.on('exit', r));
-    assert.notEqual(code, 0);
-    assert.ok(!err.includes('SERVER-TEXT') && /besh: internal error/.test(err), err);
+  test('1,500 pasted lines during a slow command run nothing and are reported', T, async (t) => {
+    const p = await paste(t, Array.from({ length: 1500 }, (_, i) => `cmd${i}\n`).join(''), /besh: discarded 1500 lines of typed-ahead input/);
+    assert.equal((await p.end()).bodies.length, 1);
   });
-  test('a malformed BESH_TOKEN is refused with a fixed message that omits the value', { timeout: 20000 }, async () => {
-    for (const bad of ['sekrit\nX: y', 'sekrit\u20ac']) {
-      const child = spawn(process.execPath, [join(here, 'besh.mjs'), 'http://127.0.0.1:9/b'], { env: { ...process.env, BESH_TOKEN: bad }, stdio: ['pipe', 'pipe', 'pipe'] });
-      let err = ''; child.stderr.on('data', (d) => { err += d; });
-      child.stdin.end('x\n');
-      const code = await new Promise((r) => child.on('exit', r));
-      assert.notEqual(code, 0);
-      assert.ok(!err.includes('sekrit') && /BESH_TOKEN/.test(err), err);
-    }
+  test('the cap counts bytes: multi-byte lines under 1,000 lines still overflow', T, async (t) => {
+    const p = await paste(t, `${'\u20ac'.repeat(400)}\n`.repeat(900), /discarded \d+ lines of typed-ahead input/);
+    assert.equal((await p.end()).bodies.length, 1);
   });
-  test('completion candidates are capped at 200', async (t) => {
-    const cands = Array.from({ length: 5000 }, (_, i) => ({ type: 'candidate', text: 'c' + i }));
-    const e = await env(t, [R(200, [...cands, END])]);
-    const r = await e.client.complete('c', 1);
-    assert.equal(r.candidates.length, 200);
-    assert.equal(r.candidates[0].text, 'c0');
-  });
-  test('a JSON.parse message with control characters is cleaned in the cut-off notice', async (t) => {
-    const e = await env(t, [R(200, ['\u001b[2J'])]);
-    await e.client.run('x');
-    assert.match(e.err[0], /Unexpected token/);
-    assert.ok(!dirty(e.err), JSON.stringify(e.err));
-  });
-  for (const h of ['fec0::1', 'feff::1', 'ff02::1', 'ff0e::1', '224.0.0.1', '239.255.255.255', '255.255.255.255', '198.18.0.1', '198.19.255.1', '192.0.0.8', '::ffff:198.18.0.1']) {
-    test(`staging host ${h} is refused`, async (t) => {
-      const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: `http://${h.includes(':') ? `[${h}]` : h}/x` }] }])]);
-      await writeFile(join(e.dir, 'a'), 'x');
-      const r = await e.client.run('cat @a');
-      assert.equal(r.failed, true);
-      assert.match(e.err.join('\n'), /not allowed/);
-    });
-  }
-  test('public neighbours of the new ranges stay allowed', async (t) => {
-    for (const h of ['198.17.0.1', '198.20.0.1', '192.0.1.1', '223.255.255.255', 'fe7f::1']) {
-      const e = await env(t, [R(428, [{ missing: [{ kind: 'file', name: 'a', upload: `http://${h.includes(':') ? `[${h}]` : h}:1/x` }] }])]);
-      await writeFile(join(e.dir, 'a'), 'x');
-      await e.client.run('cat @a');
-      assert.ok(!/not allowed/.test(e.err.join('\n')), `${h}: ${e.err}`);
-    }
-  });
-});
-
-describe('round 4: the typed-ahead cap is reported by the REPL (child process)', () => {
-  async function paste(t, input, ms = 1500) {
-    const bodies = [];
-    const server = http.createServer(async (req, res) => {
-      const chunks = []; for await (const c of req) chunks.push(c);
-      bodies.push(Buffer.concat(chunks).toString());
-      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
-      setTimeout(() => res.end(JSON.stringify({ type: 'end', status: 0, vars: {} }) + '\n'), 600);
-    });
-    await new Promise((r) => server.listen(0, '127.0.0.1', r));
-    const child = spawn(process.execPath, [join(here, 'besh.mjs'), `http://127.0.0.1:${server.address().port}/besh`], { stdio: ['pipe', 'pipe', 'pipe'] });
-    t.after(() => { child.kill(); server.closeAllConnections(); server.close(); });
-    let err = ''; child.stderr.on('data', (d) => { err += d; });
-    const exited = new Promise((r) => child.on('exit', r));
-    child.stdin.write('first\n');
-    while (!bodies.length) await new Promise((r) => setTimeout(r, 20));
-    child.stdin.write(input);
-    await new Promise((r) => setTimeout(r, ms));
-    child.stdin.end();
-    await exited;
-    return { bodies, err };
-  }
-  test('1,500 pasted lines during a slow command run nothing and are reported', { timeout: 20000 }, async (t) => {
-    const r = await paste(t, Array.from({ length: 1500 }, (_, i) => `cmd${i}\n`).join(''));
-    assert.equal(r.bodies.length, 1);
-    assert.match(r.err, /besh: discarded 1500 lines of typed-ahead input/);
-  });
-  test('the cap counts bytes: multi-byte lines under 1,000 lines still overflow', { timeout: 20000 }, async (t) => {
-    const r = await paste(t, ('\u20ac'.repeat(400) + '\n').repeat(900));
-    assert.equal(r.bodies.length, 1);
-    assert.match(r.err, /discarded \d+ lines of typed-ahead input/);
-  });
-  test('a 2 MiB paste without a newline is discarded, not run', { timeout: 20000 }, async (t) => {
-    const r = await paste(t, 'a'.repeat(2 * MiB), 800);
+  test('a 2 MiB paste without a newline is discarded, not run', T, async (t) => {
+    const p = await start(t, [slow()]);
+    p.type('first\n');
+    await p.posted(1);
+    p.type('a'.repeat(2 * MiB));
+    await wait(800);
+    const r = await p.end();
     assert.equal(r.bodies.length, 1);
     assert.match(r.err, /discarded 1 line of typed-ahead input/);
   });
-});
-
-describe('round 5: an over-long paste drops the rest of it (child process)', () => {
-  const T = { timeout: 20000 };
-  const BIG = 'x'.repeat(70 * 1024);
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  async function session(t, respond, steps) {
-    const bodies = [];
-    const server = http.createServer(async (req, res) => {
-      const chunks = []; for await (const c of req) chunks.push(c);
-      bodies.push(Buffer.concat(chunks).toString());
-      respond(res, bodies.length);
-    });
-    await new Promise((r) => server.listen(0, '127.0.0.1', r));
-    const child = spawn(process.execPath, [join(here, 'besh.mjs'), `http://127.0.0.1:${server.address().port}/besh`], { stdio: ['pipe', 'pipe', 'pipe'] });
-    t.after(() => { child.kill(); server.closeAllConnections(); server.close(); });
-    let err = ''; child.stderr.on('data', (d) => { err += d; });
-    const exited = new Promise((r) => child.on('exit', r));
-    await steps(child, bodies);
-    child.stdin.end();
-    await exited;
-    return { bodies, err };
-  }
-  const slow = (res) => { res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); setTimeout(() => res.end(JSON.stringify({ type: 'end', status: 0, vars: {} }) + '\n'), 600); };
-  const scripts = (bodies) => bodies.map((b) => b.split('\n\n').slice(1).join('\n\n').trim());
-
   test('command running: setup, 70 KB, after-big runs only the first', T, async (t) => {
-    const r = await session(t, slow, async (child, bodies) => {
-      child.stdin.write('first\n'); while (!bodies.length) await wait(20);
-      child.stdin.write(`setup\n${BIG}\nafter-big\n`); await wait(1500);
-    });
-    assert.deepEqual(scripts(r.bodies), ['first']);
-    assert.match(r.err, /discarded 3 lines/);
+    const p = await paste(t, `setup\n${BIG}\nafter-big\n`, /discarded 3 lines/);
+    assert.deepEqual(scripts((await p.end()).bodies), ['first']);
   });
   test('idle prompt: one, 70 KB, three runs nothing after the big line', T, async (t) => {
-    const r = await session(t, slow, async (child, bodies) => {
-      await wait(300); child.stdin.write(`one\n${BIG}\nthree\n`); await wait(1500);
-    });
+    const p = await start(t, [slow(), slow()]);
+    await p.sees(/besh> /);
+    p.type(`one\n${BIG}\nthree\n`);
+    await wait(1500);
+    const r = await p.end();
     assert.ok(!scripts(r.bodies).includes('three'), JSON.stringify(scripts(r.bodies)));
     assert.match(r.err, /discarded/);
   });
   test('variable prompt: a 70 KB line and the next line answer nothing', T, async (t) => {
-    const r = await session(t, (res) => { res.writeHead(428, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ missing: [{ kind: 'variable', name: 'dir' }] })); },
-      async (child, bodies) => {
-        child.stdin.write('rm $dir\n'); while (!bodies.length) await wait(20);
-        await wait(300); child.stdin.write(`${BIG}\nrm-everything\n`); await wait(1500);
-      });
+    const p = await start(t, [missing(variableItem), ends()]);
+    p.type('rm $dir\n');
+    await p.sees(/JSON or text\): /);
+    p.type(`${BIG}\nrm-everything\n`);
+    await wait(1500);
+    const r = await p.end();
     assert.equal(r.bodies.length, 1, r.bodies.join('|').slice(0, 300));
     assert.ok(!r.bodies.some((b) => b.includes('rm-everything')));
   });
   test('typing after the discard message is accepted again', T, async (t) => {
-    const r = await session(t, slow, async (child, bodies) => {
-      child.stdin.write('first\n'); while (!bodies.length) await wait(20);
-      child.stdin.write(`${BIG}\n`); await wait(1500);
-      child.stdin.write('fresh\n'); await wait(1500);
-    });
-    assert.deepEqual(scripts(r.bodies), ['first', 'fresh']);
+    const p = await paste(t, `${BIG}\n`, /discarded 1 line/);
+    p.type('fresh\n');
+    await p.sees(/besh> /);
+    assert.deepEqual(scripts((await p.end()).bodies), ['first', 'fresh']);
   });
   test('lines queued before EOF still run', T, async (t) => {
-    const r = await session(t, slow, async (child) => { child.stdin.write('a\nb\n'); await wait(100); });
+    const r = await pipe(t, [slow(), slow()], 'a\nb\n');
     assert.deepEqual(scripts(r.bodies), ['a', 'b']);
   });
-  test('a non-object error body does not end the REPL', T, async (t) => {
-    const r = await session(t, (res) => { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end('null'); },
-      async (child, bodies) => { child.stdin.write('one\n'); while (!bodies.length) await wait(20); child.stdin.write('two\n'); await wait(500); });
-    assert.deepEqual(scripts(r.bodies), ['one', 'two']);
-    assert.ok(!/internal error/.test(r.err), r.err);
-  });
 });
 
-describe('round 5: non-object error bodies', () => {
-  for (const status of [400, 428, 503]) for (const body of ['null', '[]', '1', '"x"', 'true']) {
-    test(`${status} with body ${body} does not throw`, async (t) => {
-      const e = await env(t, [R(status, [body]), R(200, [END])]);
-      await e.client.run('x');
-      assert.equal((await e.client.run('y')).exit, 0);
-    });
+test('the one dependency is besh-client, from the npm registry', async () => {
+  const read = async (name) => JSON.parse(await readFile(join(here, name), 'utf8'));
+  assert.deepEqual(Object.keys((await read('package.json')).dependencies), ['besh-client']);
+  const { '': _, ...packages } = (await read('package-lock.json')).packages;
+  assert.deepEqual(Object.keys(packages), ['node_modules/besh-client']);
+  const { resolved, integrity } = packages['node_modules/besh-client'];
+  assert.match(resolved, /^https:\/\/registry\.npmjs\.org\/besh-client\//);
+  assert.match(integrity, /^sha512-/);
+});
+
+test('against a real server: a script, an upload, a download and a confirmation', { ...T, skip: REAL ? false : 'BESH_URL is not set' }, async (t) => {
+  const CSV = 'name,role\nzoë,admin\nyan,viewer\n'; // not the demo's own users
+  const p = await start(t, [], { env: { BESH_URL: REAL }, endpoint: [], files: { 'users.csv': CSV } });
+  await p.sees(/besh> /);
+  for (const script of ['users | head -n 1', 'cat @./users.csv | t2r --csv --header', 'cat @./users.csv | t2r --csv --header > @./out.json']) {
+    p.type(`${script}\n`);
+    await p.sees(/besh> /);
   }
-  test('__proto__ as a variable is refused with a message', async (t) => {
-    const e = await env(t, [R(428, [{ missing: [{ kind: 'variable', name: '__proto__' }] }])], undefined, { ask: async () => '{"a":1}' });
-    const r = await e.client.run('x');
-    assert.equal(r.failed, true);
-    assert.match(e.err.join('\n'), /__proto__/);
-    assert.equal(e.fk.used, 1);
-  });
-  test('a Var dropped after a 400 is announced', async (t) => {
-    const e = await env(t, [R(400, [{ error: 'bad', where: 'header', line: 1, column: 1 }]), R(200, [END])]);
-    e.client.vars = { a: 1 };
-    await e.client.run('x');
-    assert.match(e.err.join('\n'), /rejected Var a/);
-  });
-});
-
-describe('round 6: request failed sink and the error-body cancel', () => {
-  test('a request failure message is cleaned', async (t) => {
-    const real = globalThis.fetch;
-    t.after(() => { globalThis.fetch = real; });
-    globalThis.fetch = async () => { throw new Error('boom' + ESC); };
-    const e = await env(t, []);
-    await e.client.run('x');
-    assert.match(e.err.join(''), /request failed: boom/);
-    assert.ok(!dirty(e.err), JSON.stringify(e.err));
-  });
-  test('an oversized error body cancels the response body', { timeout: 5000 }, async (t) => { // bounded: an endless body must not hang the suite
-    const real = globalThis.fetch;
-    t.after(() => { globalThis.fetch = real; });
-    let cancelled = false;
-    let reads = 0;
-    // no return() on the iterator: only the explicit cancel() can signal the stop
-    const body = { cancel: async () => { cancelled = true; }, [Symbol.asyncIterator]: () => ({ next: async () => (reads++, { value: Buffer.alloc(100) }) }) };
-    globalThis.fetch = async () => ({ status: 400, headers: new Headers(), body });
-    const e = await env(t, [], undefined, { maxLine: 10 });
-    await e.client.run('x');
-    assert.equal(cancelled, true, 'the body was cancelled');
-    assert.ok(reads <= 2, `read stopped at the bound (${reads} reads)`);
-  });
+  p.type('company --remove 101\n');
+  await p.sees(/besh: server asks: Remove company 101\? \[y\/N\] /);
+  p.type('y\n');
+  await p.sees(/besh> /);
+  const r = await p.end();
+  assert.equal(r.err, 'besh> besh> besh> besh: wrote ./out.json\nbesh> besh: server asks: Remove company 101? [y/N] besh> ');
+  assert.match(r.out, /^name +role\nalice +admin\n[^]*zoë +admin\nyan +viewer\n[^]*101\n$/);
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.folder, { 'users.csv': CSV, 'out.json': '{"name":"zoë","role":"admin"}\n{"name":"yan","role":"viewer"}\n' });
+  const denied = await pipe(t, [], 'users\n', { env: { BESH_URL: REAL, BESH_TOKEN: 'wrong' }, endpoint: [] });
+  assert.match(denied.err, /besh: HTTP 401: authentication required\n/);
 });

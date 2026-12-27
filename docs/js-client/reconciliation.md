@@ -107,13 +107,13 @@ None. D39 and the spec's "works with both `import` and `require`" agree from Nod
 
 - O10. Closed on 2026-12-27: the owner raised the minimum to Node 22.13, which avoids the warning of F116.
 - O11. An idle limit (F112), if a host needs one.
-- O12. The follow-ups: `besh-client/files`, then the example rebuilt on the package (D38).
+- O12. Closed on 2026-12-27: `besh-client/files` came with 0.2.0, and the example was rebuilt on it (D38; [the plan](../client-files/implementation-plan.md)). What this document names in the example's `besh.mjs` is now in `client/src`; the file as it was is in commit 5d0e6aa.
 - O13. Closed on 2026-12-27 by D40.
 - O14. Sharing the request ids between several nodes, through an interface the host implements, if a host needs it. Until then: sticky sessions.
 
 ## UNVERIFIED
 
-- U10. That staged publishing through a trusted publisher attaches provenance. The documentation does not say. The owner sees it on the first staged version from the workflow.
+- U10. That staged publishing through a trusted publisher attaches provenance. The documentation does not say. Confirmed with 0.2.0, on 2026-12-27: it does.
 - U11. "Done" for a React page: fewer than 60 lines. The repository has no React; the README's browser example is tested, the React page is the host's to confirm.
 - U12. That `ubuntu-latest` has Chrome for the browser test. The first CI run shows it.
 - U13. That a Safari from 18.4 on streams and cancels like Chrome. Only Chrome is tested.
