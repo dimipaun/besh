@@ -5,7 +5,7 @@
 - Owner: Dimi Paun
 - Date: 2026-12-27
 - Checked against: `origin/main` at `5a6c5ae`
-- Numbers taken, continuing [`../host-control`](../host-control/README.md): decisions `D33`–`D39`, findings `F87`–`F118`, unverified `U10`–`U14`, open items `O10`–`O12`, assumptions `A11`–`A14`, tasks `T42`–`T53`.
+- Numbers taken, continuing [`../host-control`](../host-control/README.md): decisions `D33`–`D39`, findings `F87`–`F119`, unverified `U10`–`U14`, open items `O10`–`O13`, assumptions `A11`–`A14`, tasks `T42`–`T53`.
 
 | File | Role |
 | --- | --- |

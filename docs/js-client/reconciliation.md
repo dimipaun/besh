@@ -2,7 +2,7 @@
 
 Checked against `origin/main` at `5a6c5ae` on 2026-12-27, by reading the code and by probes on Node 20.9.0, 22.12.0, 22.13.0 and 24.19.0 and TypeScript 5.9.3, 6.0.3 and 7.1.2. Owner: Dimi Paun.
 
-This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** It continues the numbering of [`../host-control/reconciliation.md`](../host-control/reconciliation.md): decisions `D33`–`D39`, findings `F87`–`F118`, unverified `U10`–`U14`, open items `O10`–`O12`, assumptions `A11`–`A14`. Lower numbers refer to the earlier documents.
+This document amends [`spec.md`](spec.md). **Where the two disagree, this document wins.** It continues the numbering of [`../host-control/reconciliation.md`](../host-control/reconciliation.md): decisions `D33`–`D39`, findings `F87`–`F119`, unverified `U10`–`U14`, open items `O10`–`O13`, assumptions `A11`–`A14`. Lower numbers refer to the earlier documents.
 
 The spec is one capability (one package, one consumer interface), so there is no capability map.
 
@@ -35,11 +35,11 @@ The spec is one capability (one package, one consumer interface), so there is no
 | F92 | Wrong | "The server asked for a file. Nothing ran" is false for `> @path`: the server runs the script and sends a `file` event (fixture 09). | D36. `unsupported` is only for a 428. |
 | F93 | Gap | The spec limits an error body to 64 KiB but does not say what a longer one becomes. | A body over `limits.errorBody` is cut there; `body` holds the cut text and the besh fields are absent. |
 | F94 | Gap | A 428 body can pass 64 KiB: prompts are bounded in total only by `maxOutputBytes` (10 MiB by default). | A 428 is read up to `limits.line` (1 MiB), not `limits.errorBody`. |
-| F95 | Gap | A 428 the client cannot use: no `missing` array, an empty one, wrong field types, a bad variable name, a token with a control character, more than the size limit. | `refused` with `httpStatus` 428 and `started: false`. Nobody is asked anything. |
+| F95 | Gap | A 428 the client cannot use: no `missing` array, an empty one, wrong field types, a bad variable name, a token with a control character, more than the size limit. | `refused` with `httpStatus` 428 and `started: false`. Nobody is asked anything. `body` is empty for every 428, here and in F105: the raw text can hold a token or an upload URL. |
 | F96 | Gap | A 428 with several kinds or an unknown kind. | Any `file` or unknown kind: `unsupported` at once, listing those items, without asking the user. Otherwise variables first; a `confirm` item beside a `variable` is ignored, as `agents.md` says, because the server asks again. |
 | F97 | Gap | JavaScript rounds integers above 2^53, and the server keeps them exact (`RecordJson`). A variable sent back would change silently. | D35. `JSON.parse` with the reviver's `context.source` and `JSON.rawJSON` keep the exact text (probed on 22.12.0), so no scanner is needed. They exist from Chrome 114, Firefox 135, Safari 18.4 and Node 21. The constructor throws a clear error where they are missing. |
-| F98 | Gap | With D35, `client.vars = { ...client.vars, x: 1 }` would write rounded numbers back. | The setter keeps the stored text of every variable whose new value serialises the same as the value the getter showed. The getter returns a fresh copy; changing that copy changes nothing. `result.vars` is such a copy too. A host that saves variables itself and gives them to a new client loses the exact text; documented. |
-| F99 | Gap | `JSON.stringify` turns `NaN` and `Infinity` into `null` and drops `undefined`. | A variable value that is not JSON throws a `TypeError`: `undefined`, a function, a `BigInt`, a number that is not finite, at any depth. |
+| F98 | Gap | With D35, `client.vars = { ...client.vars, x: 1 }` would write rounded numbers back. | The setter keeps the stored text of every variable whose new value serialises the same as the value the getter showed. The getter returns a fresh copy; changing that copy changes nothing. `result.vars` is such a copy too. A host that saves variables itself and gives them to a new client loses the exact text. And setting a variable to exactly the rounded number the getter showed is not seen as a change: remove the variable first, then set it. Both are documented. A value from the `variable` callback always replaces. |
+| F99 | Gap | `JSON.stringify` turns `NaN` and `Infinity` into `null` and drops `undefined`. | A variable value that is not JSON throws a `TypeError`: `undefined`, a function, a `BigInt`, a number that is not finite, at any depth. A number in `end.vars` that JavaScript reads as infinite (`1e400`) makes the event invalid, so `get()` never shows one; the besh server refuses such numbers too (`HeaderParser`). |
 | F100 | Gap | `__proto__` matches the name pattern, so the pattern alone does not refuse it. | Given by the caller: `TypeError`. In a 428: F95. In `end.vars`: dropped, like any name that does not match. |
 | F101 | Gap | A static `headers` object cannot refresh a token. | The 401 retry happens only when `headers` is a function. Otherwise the first 401 is `refused`; fixture 10 has one exchange. The retry is once per run, not once per POST. |
 | F102 | Gap | `Content-Type` must be exactly `application/x-besh`. | The client sets it last; a caller's own is overridden. |
@@ -58,7 +58,8 @@ The spec is one capability (one package, one consumer interface), so there is no
 | F115 | Wrong | "Type-check with `moduleResolution` set to `node`" cannot work with the current compiler: TypeScript 6 deprecates it and 7 removed it (probed). | That one check pins TypeScript 5.9.3, which is also the build compiler. |
 | F116 | Gap | Effects of D39 (probed): on Node 22.12.0 `require` works but Node prints an `ExperimentalWarning`; 22.13.0 is silent. A CommonJS TypeScript project with `module: node16` fails with TS1479; `node20`, `nodenext`, and `commonjs` with `moduleResolution: node` pass. | All five are test cases, the failing one with its workaround in the README. The client itself still prints nothing. |
 | F117 | Gap | `.gitignore` covers neither `node_modules/` nor `dist/` nor `*.tgz`; `npm pack` takes a `LICENSE` only from the package's own folder. | The scaffold adds the ignores and a copy of `LICENSE`; a test compares the two. |
-| F118 | Rule | `DocSnippetsTest` fails on a backticked name in section 9 of `agents.md` that `protocol.md` lacks. `FixtureFormatTest`, `examples/node/README.md` and the root `README.md` name the example as the client. | The documents task adds the package name to the test's list of platform names. |
+| F118 | Rule | `DocSnippetsTest` fails on a backticked name in section 9 of `agents.md` that `protocol.md` lacks. `examples/node/README.md` and the root `README.md` name the example as the client. | The documents task adds the package name to the test's list of platform names. |
+| F119 | Wrong | Rule 1, "never run a script twice by itself", cannot be promised in a browser. Chrome resends a POST by itself when a reused connection closes before any response header arrives (probed: two `fetch` calls, three POSTs at the server, and the page saw only success). Node does not. A confirmed request can repeat, because the server accepts an identical replay for 60 s (F44), and with `Detach` it can start two jobs. No `fetch` option is known to prevent it over HTTP/1.1. | The rule covers the client's own POSTs. The README warns browser hosts to make destructive commands safe to repeat. A real fix is a request id the server checks, which is a protocol change: O13. |
 
 ## Decisions
 
@@ -67,7 +68,7 @@ All answers were given on 2026-12-27 by Dimi Paun.
 | # | Question | Recommendation | Answer |
 | --- | --- | --- | --- |
 | D33 | Package name (spec question 1) | `besh-client` | **`besh-client`.** Free on 2026-12-27 (404). |
-| D34 | A variable the server rejects (F91) | Stop and name it | **Stop and name it.** `refused` gains `variable`: the name of the `Var` line at the reported `line`, when `where` is `header`. No second POST. `protocol.md` changes to "may drop, or report". Reason: without `nounset` a dropped variable is an empty string. |
+| D34 | A variable the server rejects (F91) | Stop and name it | **Stop and name it.** `refused` gains `variable`: the name of the variable on the line the server reported, when `where` is `header` and that line is a `Var`. It is not always the culprit: past the header limit the server reports the first line too many. No second POST. `protocol.md` changes to "may drop, or report". Reason: without `nounset` a dropped variable is an empty string. |
 | D35 | Integers above 2^53 (F97) | Send back the exact text | **Send back the exact text** unless the host replaces the variable. What the host sees is still rounded. |
 | D36 | `> @path` (F92) | `end`, listing the files | **`end` with `skippedFiles`**, the names the server sent, always present and usually empty. The download URL is never exposed. |
 | D37 | How a release reaches npm | Staged, the owner approves | **Staged.** `npm stage publish` from the workflow; the owner approves with 2FA. |
@@ -91,10 +92,10 @@ A caller mistake (`TypeError`) is found before anything is sent. A callback that
 ## Publishing, checked in npm's documentation on 2026-12-27
 
 - Trusted publishing needs npm 11.5.1 and Node 22.14; staged publishing needs npm 11.15.0. It needs a GitHub-hosted runner, `id-token: write`, the workflow's exact file name, and `repository.url` equal to the repository. Provenance is automatic from a public repository.
-- A new trusted publisher allows only staged publishing unless told otherwise, and **expires if it does not publish within 2 days**.
+- A new trusted publisher allows only staged publishing unless told otherwise, and **expires if its first publish does not succeed within 2 days**. The page does not say whether a stage alone counts, so the owner stages and approves within that time.
 - `npm stage publish` may be used for a package that does not exist yet; npm then makes a public `0.0.0-stage` placeholder.
 
-So the owner stages and approves 0.1.0 by hand (without provenance), and adds the trusted publisher just before the next release.
+So the owner stages and approves 0.1.0 by hand (without provenance), and adds the trusted publisher just before the next release. The tag `client-v0.1.0` is not pushed: it would start the workflow for a version that exists.
 
 ## Open tensions
 
@@ -105,6 +106,7 @@ None. D39 and the spec's "works with both `import` and `require`" agree from Nod
 - O10. The owner may prefer 22.13 as the minimum, which would avoid the warning of F116.
 - O11. An idle limit (F112), if a host needs one.
 - O12. The follow-ups: `besh-client/files`, then the example rebuilt on the package (D38).
+- O13. **For the owner:** whether the protocol should get a request id, so that the server refuses a repeated POST (F119). Not in this version.
 
 ## UNVERIFIED
 

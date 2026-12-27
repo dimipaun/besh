@@ -279,6 +279,11 @@
       "task": "T53",
       "needs": "T52",
       "reason": "it links to the README"
+    },
+    {
+      "task": "T51",
+      "needs": "T52",
+      "reason": "it runs the README's browser example"
     }
   ],
   "decoupling": [],

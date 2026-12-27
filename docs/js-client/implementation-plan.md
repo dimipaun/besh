@@ -46,7 +46,7 @@ type Awaitable<T> = T | Promise<T>;
 export type HeaderSource = Record<string, string>
   | ((context: { unauthorized: boolean }) => Awaitable<Record<string, string>>);
 export interface Limits { line: number; depth: number; errorBody: number } // characters, levels, bytes
-export interface ClientOptions { endpoint: string; headers?: HeaderSource; credentials?: RequestCredentials;
+export interface ClientOptions { endpoint: string; headers?: HeaderSource; credentials?: 'omit' | 'same-origin' | 'include';
   fetch?: typeof fetch; vars?: Vars; limits?: Partial<Limits> }
 export interface ConfirmItem { command: string; prompt: string; repeated: boolean }
 export interface MissingItem { kind: string; name: string }
@@ -79,10 +79,10 @@ export type WireEvent = { type: 'out'; record: Record<string, Json> } | { type: 
 - Reviewer tier: standard.
 
 ### T43: text and events
-- Acceptance: `clean` replaces C0 except TAB and LF, DEL, C1, U+202A–U+202E and U+2066–U+2069 with `?`; `oneLine` is `clean` with every run of white space as one space. `readEvents` yields checked events: a stream cut at every byte gives the same events; blank lines, `ping` and unknown types are skipped; a last line without a newline counts when it is complete; nothing after `end` is read. It throws an `Error` with a fixed text (no server text) for a line over the limit (also one that never ends), JSON deeper than the limit, a line that is not a JSON object with a string `type`, a known type with a wrong field, and nothing else. An `end.vars` name that does not match the pattern, and `__proto__`, is dropped (F100); the other values keep their exact text, `9007199254740993` and `1.0` included (F97).
+- Acceptance: `clean` replaces C0 except TAB and LF, DEL, C1, U+202A–U+202E and U+2066–U+2069 with `?`; `oneLine` is `clean` with every run of white space as one space. `readEvents` yields checked events: a stream cut at every byte gives the same events; blank lines, `ping` and unknown types are skipped; a last line without a newline counts when it is complete; nothing after `end` is read. It throws an `Error` with a fixed text (no server text) for a line over the limit (also one that never ends), JSON deeper than the limit, a line that is not a JSON object with a string `type`, a known type with a wrong field, and a number in `end.vars` that is not finite. An error of the body itself (the network) passes through unchanged. An `end.vars` name that does not match the pattern, and `__proto__`, is dropped (F100); the other values keep their exact text, `9007199254740993` and `1.0` included (F97).
 - Files: `client/src/text.ts` (new), `client/src/events.ts` (new), `client/test/text.test.mjs` (new), `client/test/events.test.mjs` (new).
 - Reuses: `clean`, `depthOf` and the loop of `#stream` in `examples/node/besh.mjs`.
-- Interfaces: consumes `WireEvent`, `Limits` (T42). Produces `clean(text: string): string`, `oneLine(text: string): string`; `readEvents(body: ReadableStream<Uint8Array>, limits: Limits): AsyncGenerator<WireEvent>`, which cancels the body when it ends, throws or is returned from; `readText(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<{ text: string; whole: boolean }>`; `parseJson(text: string, depth: number): unknown`, which throws when too deep; and `NAME: RegExp`. It uses `getReader()`, not `for await`, which older Safari lacks on a stream.
+- Interfaces: consumes `WireEvent`, `Limits` (T42). Produces `clean(text: string): string`, `oneLine(text: string): string`; `readEvents(body: ReadableStream<Uint8Array>, limits: Limits): AsyncGenerator<WireEvent>`, which cancels the body when it ends, throws or is returned from; `readText(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<{ text: string; whole: boolean }>`; `parseJson(text: string, depth: number): unknown`, which throws when too deep; and `NAME: RegExp`. It uses `getReader()`, not `for await`, which older Safari lacks on a stream. TypeScript 5.9.3 has no types for `JSON.rawJSON` and the reviver's third argument: use a local cast.
 - Command: `cd client && npm test`
 - Red step: the imports from `../dist/` fail.
 - Depends on: T42 (the types and the build).
@@ -90,7 +90,7 @@ export type WireEvent = { type: 'out'; record: Record<string, Json> } | { type: 
 - Reviewer tier: standard.
 
 ### T44: variables and the request body
-- Acceptance: a body is header lines, one blank line and the script, byte for byte as given. `Vars` keeps the exact JSON text of each value: what came in through `replace` goes out unchanged, and `set({ ...get(), x: 1 })` leaves the other texts untouched (F98). `get()` is a fresh copy. These throw a `TypeError` that never contains the value: a name that does not match or is `__proto__`, a value that is not JSON (F99), an unknown flag, `detach` with `render` or with `complete`, an offset that is not an integer from 0 to the script's length, a token with a control character.
+- Acceptance: a body is header lines, one blank line and the script, byte for byte as given. `Vars` keeps the exact JSON text of each value: what came in through `replace` goes out unchanged, and `set({ ...get(), x: 1 })` leaves the other texts untouched (F98); `put` always replaces. `get()` is a fresh copy. These throw a `TypeError` that never contains the value: a name that does not match or is `__proto__`, a value that is not JSON (F99), an unknown flag, `detach` with `render` or with `complete`, an offset that is not an integer from 0 to the script's length, a token with a control character.
 - Files: `client/src/request.ts` (new), `client/test/request.test.mjs` (new).
 - Reuses: `#headerLines` in `examples/node/besh.mjs`.
 - Interfaces: consumes `Vars` and `Flag` as types (T42). Produces `class VarStore { get(): Vars; set(vars: Vars): void; replace(texts: Map<string, string>): void; put(name: string, value: Json): void; copy(): VarStore; texts(): ReadonlyMap<string, string> }` and `buildBody(script: string, vars: VarStore, options: { set?: Flag[]; render?: 'text'; detach?: boolean; complete?: number; confirm?: string }): { body: string; varAt(line: number): string | undefined }`. `varAt` maps a 1-based body line to the variable on it (D34). `NAME` is a private constant here; T46 does not merge it with T43's.
@@ -115,10 +115,11 @@ export type WireEvent = { type: 'out'; record: Record<string, Json> } | { type: 
 - Acceptance: the results and rules 1 to 12 of the spec as amended. In particular:
   - *Posts.* One POST per answered 428, one more after the first 401 when `headers` is a function (called with `unauthorized: true`), and never one after a 5xx, a 429, a 400 or a lost answer (rule 1, F101). `headers` is called before every POST with `unauthorized: false` otherwise.
   - *`started`* as in F89 and F90: a confirmed POST whose answer is lost gives `cutOff` with `started: true`.
-  - *428* as in F95, F96, F106 and F107. `confirm` must return exactly `true`. The confirmed request has the same script, variables and flags although the caller changed `client.vars` or the options object meanwhile (rule 3).
+  - *`detach: true`* throws a `TypeError` until T47, so that a job never runs in the foreground by mistake.
+  - *428* as in F95, F96, F106 and F107; a test puts a token and an upload URL in an unusable 428 and finds neither in the result. `confirm` must return exactly `true`. The confirmed request has the same script, variables and flags although the caller changed `client.vars` or the options object meanwhile (rule 3).
   - *400* for a variable gives `variable` and no second POST (D34).
   - *Stream.* `onOut` and `onErr` are awaited in order; `file` events fill `skippedFiles` (D36); `client.vars` changes only on `end`, after the callbacks. A second `run` while one is going throws.
-  - *Cancel* resolves at once in every phase (before the start, `headers`, the POST, a question, the stream, a pending `onOut`), closes the connection and calls no further callback. A late rejection of an abandoned callback is swallowed.
+  - *Cancel* resolves at once in every phase (before the start, `headers`, the POST, a question, the stream, a pending `onOut`), closes the connection and calls no further callback. Every POST gets the signal of an internal `AbortController`, and cancelling aborts it: calling `return()` on the event generator while a read is pending does not settle (probed). One test cancels while the server is silent and waits for the fake server's `closed`. A late rejection of an abandoned callback is swallowed.
   - *A throwing callback* closes the connection, then `run` rejects with that error. The client can run again after any outcome.
   - *Constructor:* an endpoint that is not http(s), or that carries a user name or password, throws; a path is accepted where `location` exists. The global `fetch` is looked up at each call and called without a receiver, because a browser throws "Illegal invocation" otherwise.
 - Files: `client/src/client.ts` (new), `client/src/index.ts` (new), `client/test/run.test.mjs` (new), `client/test/rules.test.mjs` (new), `client/test/fixtures.test.mjs` (new).
@@ -134,7 +135,7 @@ export type WireEvent = { type: 'out'; record: Record<string, Json> } | { type: 
 ## Slice 2
 
 ### T47: `Detach` and completion
-- Acceptance: `detach: true` sends `Detach: true`, also on the confirmed POST, and follows F103 and F104; a lost answer is `cutOff` with `started: true` (rule 13). `complete` follows F105, always sends `Complete`, keeps at most 200 candidates, may overlap a run, uses `client.vars` as they are, and never changes them. Fixtures 07 and 19 are replayed.
+- Acceptance: `detach: true` sends `Detach: true`, also on the confirmed POST, and follows F103 and F104; a lost answer is `cutOff` with `started: true` (rule 13); T46's guard goes. `complete` follows F105, always sends `Complete`, keeps at most 200 candidates, may overlap a run, uses `client.vars` as they are, and never changes them. Fixtures 07 and 19 are replayed.
 - Files: `client/src/client.ts`, `client/test/detach.test.mjs` (new), `client/test/complete.test.mjs` (new), `client/test/cases.mjs`.
 - Reuses: the POST, 401 and cancel steps of T46.
 - Interfaces: produces `complete(script: string, offset: number, options?: { signal?: AbortSignal }): Promise<CompleteResult>`.
@@ -147,7 +148,7 @@ export type WireEvent = { type: 'out'; record: Record<string, Json> } | { type: 
 ## Slice 3
 
 ### T49: the demo host as a process
-- Acceptance: `./gradlew -q :http:demo --args='--origin http://localhost:1234'` prints one line, `BESH_URL=http://127.0.0.1:<port>/besh`, and serves until its standard input closes. A preflight from that origin gets a 204, from another a 403. Without `--origin` no origin is allowed. Existing tests are unchanged.
+- Acceptance: `./gradlew -q :http:demo --args='--origin http://localhost:1234'` prints one line, `BESH_URL=http://127.0.0.1:<port>/besh`, and serves until its standard input closes. A preflight from that origin gets a 204, from another a 403. It uses `DefaultLimits.defaults()` and a 1500 ms gap, as `NodeClientE2ETest` does, not the 64-byte body and single request that `protocol.md` names for fixtures 15 and 16. Without `--origin` no origin is allowed. Existing tests are unchanged.
 - Files: `http/src/test/java/io/github/dimipaun/besh/http/demo/Demo.java`, `http/src/test/java/io/github/dimipaun/besh/http/demo/DemoMain.java` (new), `http/src/test/java/io/github/dimipaun/besh/http/demo/DemoMainTest.java` (new), `http/build.gradle.kts`.
 - Reuses: `Demo.start`, `RequestOptions.withOrigins`. The task is a `JavaExec` over the test runtime class path with `standardInput = System.in`.
 - Interfaces: produces the command, the option `--origin` and the printed line.
@@ -158,7 +159,7 @@ export type WireEvent = { type: 'out'; record: Record<string, Json> } | { type: 
 - Reviewer tier: standard.
 
 ### T48: the packed package
-- Acceptance: the test packs `client/` and installs the tarball into an empty folder. `import` and `require` of `BeshClient`, `clean` and `oneLine` work on Node 22.12.0, on 24 and on 26 (the newest LTS), and importing prints nothing with `import`. A small TypeScript consumer passes in these settings: `commonjs` with `node`, `node16` as an ES module, `node20` as CommonJS, `nodenext`, `bundler`; `node16` as CommonJS fails with TS1479, which the README explains (F115, F116). The tarball holds only `dist`, `package.json`, `LICENSE`, and the README and changelog when they exist.
+- Acceptance: the test packs `client/` and installs the tarball into an empty folder. `import` and `require` of `BeshClient`, `clean` and `oneLine` work on Node 22.12.0, on 24 and on 26 (the newest LTS), and importing prints nothing with `import`. A small TypeScript consumer passes in these settings: `commonjs` with `node`, `node16` as an ES module, `node20` as CommonJS, `nodenext`, `bundler`, and once with `lib` ES2022 only, `types: ["node"]` and `skipLibCheck: false` (a project without the DOM library); `node16` as CommonJS fails with TS1479, which the README explains (F115, F116). The tarball holds only `dist`, `package.json`, `LICENSE`, and the README and changelog when they exist.
 - Files: `client/test/e2e/pack.test.mjs` (new).
 - Reuses: the npm package `node` at a fixed version, installed in the temporary folder, gives the other Node versions; the TypeScript 5.9.3 of `client/` compiles.
 - Command: `cd client && npm run test:pack`
@@ -168,7 +169,7 @@ export type WireEvent = { type: 'out'; record: Record<string, Json> } | { type: 
 - Reviewer tier: standard.
 
 ### T50: the workflows and the release steps
-- Acceptance: `client.yml` runs on a push to `main` and on pull requests: `npm ci`, `npm test`, `test:pack`, `test:demo`, `test:browser`, with Java 21 and Node 24. `client-release.yml` runs on tags `client-v*` only, in the GitHub environment `npm`: it checks that the tag is `client-v` plus the version in `client/package.json` and that the commit is on `main`, builds and tests, checks that npm is 11.15.0 or later, and runs `npm stage publish` with `id-token: write` and `contents: read`; no npm token. Actions are pinned by commit, as in `release.yml`. `RELEASING.md` gains a section for the client with the owner's steps: copy the workflows; create the environment with the tag rule `client-v*` and a required reviewer; stage and approve 0.1.0 by hand; add the trusted publisher (workflow `client-release.yml`, environment `npm`, staged only) just before the next release because it expires after 2 days; approve each staged version with 2FA after looking at it.
+- Acceptance: `client.yml` runs on a push to `main` and on pull requests: `npm ci`, `npm test`, `test:pack`, `test:demo`, `test:browser`, with Java 21 and Node 24. `client-release.yml` runs on tags `client-v*` only, in the GitHub environment `npm`: it checks that the tag is `client-v` plus the version in `client/package.json` and that the commit is on `main`, builds and tests, checks that npm is 11.15.0 or later, and runs `npm stage publish` with `id-token: write` and `contents: read`; no npm token. Actions are pinned by commit, as in `release.yml`. `RELEASING.md` gains a section for the client with the owner's steps: copy the workflows; create the environment with the tag rule `client-v*` and a required reviewer; stage and approve 0.1.0 by hand, and do not push the tag `client-v0.1.0`; add the trusted publisher (workflow `client-release.yml`, environment `npm`, staged only) just before the next release because it expires after 2 days, and stage and approve within them; approve each staged version with 2FA after looking at it.
 - Files: `docs/pending-workflows/client.yml` (new), `docs/pending-workflows/client-release.yml` (new), `RELEASING.md`.
 - Reuses: `release.yml`: the tag guard, the pinned actions, `persist-credentials: false`.
 - Interfaces: consumes the script names of T42.
@@ -180,17 +181,17 @@ export type WireEvent = { type: 'out'; record: Record<string, Json> } | { type: 
 - Owner-run: `cp docs/pending-workflows/client*.yml .github/workflows/`, and everything on npmjs.com.
 
 ### T51: the real server and a real browser
-- Acceptance: every script that `client.yml` names runs and passes, in the order it names them. `test:demo` starts T49's process and replays the table of `client/test/cases.mjs` against it, with 15 and 16 and the exchanges F113 names skipped with a reason. `test:browser` serves `dist/` and a blank page from `http://localhost:<port>`, starts the demo host with that origin, and in headless Chrome runs a script whose first record arrives before the server ends (`slow-count`), confirms `company --remove 101`, and cancels `slow-count`. `./gradlew build` needs no npm.
+- Acceptance: every script that `client.yml` names runs and passes, in the order it names them. `test:demo` starts T49's process and replays the table of `client/test/cases.mjs` against it, with 15 and 16 and the exchanges F113 names skipped with a reason. `test:browser` serves `dist/` and a blank page from `http://localhost:<port>`, starts the demo host with that origin, and in headless Chrome runs a script whose first record arrives before the server ends (`slow-count`), confirms `company --remove 101`, and cancels `slow-count`. It also runs the browser example of `client/README.md` as it stands there. `./gradlew build` needs no npm.
 - Files: `client/test/e2e/demo.mjs` (new, starts and stops the process), `client/test/e2e/demo.test.mjs` (new), `client/test/e2e/browser.test.mjs` (new).
 - Reuses: `playwright-core` with `channel: 'chrome'`, so nothing is downloaded.
 - Command: `cd client && npm run test:demo && npm run test:browser`
 - Red step: without `--origin` the browser test gets `cutOff`.
-- Depends on: T42, T49 (the process), T47 (the whole interface), T48 and T50 (it runs what the workflow names).
+- Depends on: T42, T49 (the process), T47 (the whole interface), T48 and T50 (it runs what the workflow names), T52 (it runs the README's browser example).
 - Commit: `test(client): the real server and a real browser (T51)`
 - Reviewer tier: standard.
 
 ### T52: the package's own documents
-- Acceptance: `client/README.md` has: install; which besh version it was tested with (0.2.0); a complete Node example with a confirmation, streaming and a background job, under 60 lines and without protocol parsing; a browser example under 60 lines that inserts server text with `textContent`; the table of results with when to resend and when not; text safety with `clean` and `oneLine`; and the notes of F98, F109, F110, F111, F116 and rule 13 (list the jobs before sending again). `client/CHANGELOG.md` has 0.1.0. The test takes both examples out of the README, checks their length, and runs the Node one against the fake server.
+- Acceptance: `client/README.md` has: install; which besh version it was tested with (0.2.0); a complete Node example with a confirmation, streaming and a background job, under 60 lines and without protocol parsing; a browser example under 60 lines that inserts server text with `textContent`; the table of results with when to resend and when not; text safety with `clean` and `oneLine`; and the notes of F98, F109, F110, F111, F116, F119 and rule 13 (list the jobs before sending again), and that numbers above 2^53 in records are rounded, so a script should carry large ids in a variable or as text. `client/CHANGELOG.md` has 0.1.0. The test takes both examples out of the README, checks their length, and runs the Node one against the fake server; T51 runs the browser one.
 - Files: `client/README.md` (new), `client/CHANGELOG.md` (new), `client/test/readme.test.mjs` (new).
 - Reuses: the idea of `DocSnippetsTest`.
 - Command: `cd client && npm test`
@@ -217,10 +218,10 @@ export type WireEvent = { type: 'out'; record: Record<string, Json> } | { type: 
 | 1 | T43, T44, T50 |
 | 2 | T46 |
 | 3 | T47, T48 |
-| 4 | T51, T52 |
-| 5 | T53 |
+| 4 | T52 |
+| 5 | T51, T53 |
 
-Critical path by task count (6): T42, T43, T46, T47, T52, T53. By weight (7) it is T42, T43 or T44, T46, T47, T51. T46 is the bottleneck, and splitting it would put two writers in `client.ts`.
+Critical path by task count (6): T42, T43, T46, T47, T52, T53. By weight (8) it is T42, T43 or T44, T46, T47, T52, T51. T46 is the bottleneck, and splitting it would put two writers in `client.ts`.
 
 `fugaro plan graph` reads the graph without a refusal. The installed version printed no estimate line on 2026-12-27, so none is quoted.
 
@@ -236,7 +237,9 @@ None. The decoupling pass is on (`planning.decoupling`, the default) and looked 
 - **T48 after T46:** it tests that the exports work once installed.
 - **T52 after T47:** the README's example is run.
 - **T53 after T52:** it links to it; pointing readers at an empty folder helps nobody.
-- **T43 and T44 after T42:** the build and the types.
+- **T43 and T44 after T42:** the build and the types. **T50 after T42:** the script names.
+- **T46 after T45:** its tests use the fake server.
+- **T51 after T42, T47, T48, T49, T50 and T52:** it runs all of them together.
 
 ### Shared files
 
@@ -263,7 +266,7 @@ None, as there is no contract. A change to T42's types reaches T43, T44, T46 and
 | F89, F90, F93, F94, F95, F96, F101, F102, F106, F107, F108 | T46 |
 | F103 | T44, T47 |
 | F104, F105 | T47 |
-| F109, F110, F111 | T52 |
+| F109, F110, F111, F119 | T52 |
 | F112 | Considered and declined (O11) |
 | F113 | T46, T51 |
 | F114 | T49 |
@@ -276,6 +279,7 @@ Considered and declined: a CommonJS build (D39), an idle limit (F112), a `declin
 
 - U10, U14: the owner, on the first stages.
 - U11: the owner's host, with its React page.
+- O13: the owner, on the request id.
 - U12: the first run of `client.yml`.
 - U13: nobody yet; the README names the tested browser.
 
