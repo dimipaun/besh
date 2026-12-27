@@ -472,6 +472,163 @@ class ParsePolicyTest {
                 .hasMessageContaining("give parameter <password> an index");
     }
 
+    // Mixins: picocli hands their parameters over sorted, interactive ones first.
+
+    static class UserPasswordAsks {
+        @Parameters String user;
+        @Parameters(interactive = true) String password;
+    }
+
+    static class UserPasswordPlain {
+        @Parameters String user;
+        @Parameters String password;
+    }
+
+    static class PinHostAsks {
+        @Parameters(interactive = true) String pin;
+        @Parameters String host;
+    }
+
+    static class PinHostPlain {
+        @Parameters String pin;
+        @Parameters String host;
+    }
+
+    static class NestedAsks {
+        @Parameters String first;
+        @Mixin UserPasswordAsks inner;
+        @Parameters(interactive = true) String last;
+    }
+
+    static class NestedPlain {
+        @Parameters String first;
+        @Mixin UserPasswordPlain inner;
+        @Parameters String last;
+    }
+
+    static class IndexedAsks {
+        @Parameters(index = "1", interactive = true) String password;
+        @Parameters(index = "0") String user;
+    }
+
+    static class IndexedPlain {
+        @Parameters(index = "1") String password;
+        @Parameters(index = "0") String user;
+    }
+
+    @Command(name = "x")
+    public static class MixinUserFirstAsks extends Base {
+        @Mixin UserPasswordAsks mixin;
+    }
+
+    @Command(name = "x")
+    public static class MixinUserFirstPlain extends Base {
+        @Mixin UserPasswordPlain mixin;
+    }
+
+    @Command(name = "x")
+    public static class MixinPasswordFirstAsks extends Base {
+        @Mixin PinHostAsks mixin;
+    }
+
+    @Command(name = "x")
+    public static class MixinPasswordFirstPlain extends Base {
+        @Mixin PinHostPlain mixin;
+    }
+
+    @Command(name = "x")
+    public static class TwoMixinsAsks extends Base {
+        @Mixin UserPasswordAsks one;
+        @Mixin PinHostAsks two;
+    }
+
+    @Command(name = "x")
+    public static class TwoMixinsPlain extends Base {
+        @Mixin UserPasswordPlain one;
+        @Mixin PinHostPlain two;
+    }
+
+    @Command(name = "x")
+    public static class NestedMixinAsks extends Base {
+        @Mixin NestedAsks mixin;
+    }
+
+    @Command(name = "x")
+    public static class NestedMixinPlain extends Base {
+        @Mixin NestedPlain mixin;
+    }
+
+    @Command(name = "x")
+    public static class MixinBetweenAsks extends Base {
+        @Parameters(interactive = true) String before;
+        @Mixin UserPasswordAsks mixin;
+        @Parameters String after;
+    }
+
+    @Command(name = "x")
+    public static class MixinBetweenPlain extends Base {
+        @Parameters String before;
+        @Mixin UserPasswordPlain mixin;
+        @Parameters String after;
+    }
+
+    @Command(name = "x")
+    public static class IndexedMixinAsks extends Base {
+        @Mixin IndexedAsks mixin;
+        @Parameters(index = "2") String host;
+    }
+
+    @Command(name = "x")
+    public static class IndexedMixinPlain extends Base {
+        @Mixin IndexedPlain mixin;
+        @Parameters(index = "2") String host;
+    }
+
+    @Command(name = "x")
+    public static class HalfIndexedMixin extends Base {
+        @Mixin IndexedAsks mixin;
+        @Parameters String host;
+    }
+
+    static class GroupedUser {
+        @Parameters(index = "0", paramLabel = "same") String user;
+    }
+
+    /** Picocli's own remove takes the grouped one, which it calls equal, in place of the other. */
+    @Command(name = "x")
+    public static class Alike extends Base {
+        @ArgGroup(multiplicity = "1") GroupedUser group;
+        @Parameters(index = "0", paramLabel = "same") String host;
+        @Parameters(index = "1", interactive = true) String password;
+    }
+
+    @Test
+    void anInteractiveParameterOfAMixinTakesItsDeclaredPlace() throws Exception {
+        var c = (MixinUserFirstAsks) host(null, MixinUserFirstAsks.class).instantiate("x", List.of("ann", "pw"));
+        assertThat(List.of(c.mixin.user, c.mixin.password)).containsExactly("ann", "pw");
+
+        assertThat(sameAsTwin(MixinUserFirstAsks.class, MixinUserFirstPlain.class)).isPositive();
+        assertThat(sameAsTwin(MixinPasswordFirstAsks.class, MixinPasswordFirstPlain.class)).isPositive();
+        assertThat(sameAsTwin(TwoMixinsAsks.class, TwoMixinsPlain.class)).isPositive();
+        assertThat(sameAsTwin(NestedMixinAsks.class, NestedMixinPlain.class)).isPositive();
+        assertThat(sameAsTwin(MixinBetweenAsks.class, MixinBetweenPlain.class)).isPositive();
+        assertThat(sameAsTwin(IndexedMixinAsks.class, IndexedMixinPlain.class)).isPositive();
+    }
+
+    @Test
+    void aMixinWithOnlySomeIndexesFailsBuild() {
+        assertThatThrownBy(() -> Shell.builder().command(HalfIndexedMixin.class).build())
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("command 'x'")
+                .hasMessageContaining("give parameter <host> an index");
+    }
+
+    @Test
+    void twoParametersPicocliCannotTellApartFailBuild() {
+        assertThatThrownBy(() -> Shell.builder().command(Alike.class).build())
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("command 'x'")
+                .hasMessageContaining("same");
+    }
+
     /** Checks that both classes bind, or refuse, the same arguments alike; returns how many lists bound. */
     private static int sameAsTwin(Class<? extends ShellCommand> asks, Class<? extends ShellCommand> plain)
             throws Exception {
@@ -500,8 +657,8 @@ class ParsePolicyTest {
         Map<String, String> out = new TreeMap<>();
         for (var f : o.getClass().getDeclaredFields()) {
             Object v = f.get(o);
-            out.put(f.getName(), v instanceof char[] c ? new String(c)
-                    : v instanceof Names n ? values(n).toString() : String.valueOf(v));
+            out.put(f.getName(), v instanceof char[] c ? new String(c) : v == null || v instanceof String
+                    || v instanceof List ? String.valueOf(v) : values(v).toString()); // a group or a mixin
         }
         return out;
     }

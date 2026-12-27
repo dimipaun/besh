@@ -12,11 +12,14 @@ import io.github.dimipaun.besh.api.*;
 import io.github.dimipaun.besh.spi.ParsePolicy;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
 import picocli.CommandLine;
@@ -126,20 +129,17 @@ final class PicocliAdapter {
             spec.parser().expandAtFiles(false).abbreviatedOptionsAllowed(false).abbreviatedSubcommandsAllowed(false)
                     .trimQuotes(false).endOfOptionsDelimiter("--").collectErrors(false);
             spec.optionsCaseInsensitive(false).subcommandsCaseInsensitive(false);
+            if (renumber) { // before the first removal, because it looks at all of them
+                spec.positionalParameters().forEach(p -> refuseUnclearPlace(spec, p));
+            }
             List<ArgSpec> again = new ArrayList<>();
-            for (ArgSpec arg : List.copyOf(spec.args())) {
+            for (ArgSpec arg : declared(spec)) {
                 if (arg.interactive()) {
                     refuseIrreplaceable(spec, arg);
                 } else if (!renumber || arg.isOption() || arg.group() != null) {
                     continue;
                 }
-                if (arg instanceof PositionalParamSpec p && p.index().isRelative()
-                        && spec.positionalParameters().stream().anyMatch(other -> other.group() != null)) {
-                    // a grouped one cannot be added again, so the numbers would come out differently
-                    throw new IllegalArgumentException("command '" + spec.qualifiedName() + "' has an interactive"
-                            + " parameter and one in an @ArgGroup: give parameter " + p.paramLabel() + " an index");
-                }
-                spec.remove(arg);
+                remove(spec, arg);
                 if (!arg.inherited()) { // adding one with scope INHERIT adds it to the subcommands too
                     again.add(arg.interactive() ? ordinary(arg) : arg);
                 }
@@ -147,6 +147,41 @@ final class PicocliAdapter {
             additions.push(() -> again.forEach(spec::add)); // a subcommand's own before inherited ones, like picocli
         }
         additions.forEach(Runnable::run); // only now: a name still present in a subcommand would clash
+    }
+
+    /**
+     * Returns the arguments in declaration order. {@code args()} has that order, except that picocli adds the
+     * parameters of a mixin sorted, interactive ones first; the mixin's own spec still has them as declared. Both
+     * hold the same objects, so each mixin's arguments are put back in order in the places they take together.
+     */
+    private static List<ArgSpec> declared(CommandSpec spec) {
+        List<ArgSpec> args = new ArrayList<>(spec.args());
+        for (CommandSpec mixin : spec.mixins().values()) {
+            List<ArgSpec> ordered = declared(mixin);
+            ordered.removeIf(arg -> !holds(args, arg)); // a policy may have removed one
+            Iterator<ArgSpec> next = List.copyOf(ordered).iterator();
+            args.replaceAll(arg -> holds(ordered, arg) ? next.next() : arg);
+        }
+        return args;
+    }
+
+    /** By identity: picocli calls two arguments equal when their settings are. */
+    private static boolean holds(Collection<? extends ArgSpec> args, ArgSpec arg) {
+        return args.stream().anyMatch(a -> a == arg);
+    }
+
+    private static void remove(CommandSpec spec, ArgSpec arg) {
+        boolean removed;
+        try {
+            spec.remove(arg);
+            removed = !holds(spec.args(), arg) && !holds(spec.positionalParameters(), arg);
+        } catch (NoSuchElementException ex) {
+            removed = false;
+        }
+        if (!removed) { // picocli took out an equal one instead
+            throw new IllegalArgumentException("command '" + spec.qualifiedName() + "' has an interactive parameter and"
+                    + " two alike: give each parameter " + arg.paramLabel() + " its own index or label");
+        }
     }
 
     /** Copies an interactive option or positional as one that takes its value from the command line. */
@@ -172,6 +207,32 @@ final class PicocliAdapter {
                 throw new IllegalArgumentException(what + "in a repeatable subcommand");
             }
         }
+    }
+
+    /** Fails where a parameter without an index could get another number than if none were interactive. */
+    private static void refuseUnclearPlace(CommandSpec spec, PositionalParamSpec p) {
+        if (!p.index().isRelative() || p.group() != null) {
+            return;
+        }
+        List<PositionalParamSpec> all = spec.positionalParameters();
+        String other;
+        if (all.stream().anyMatch(q -> q.group() != null)) { // a grouped one cannot be added again
+            other = "one in an @ArgGroup";
+        } else if (all.stream().anyMatch(PicocliAdapter::hasIndex)
+                && spec.mixins().values().stream().anyMatch(m -> !m.positionalParameters().isEmpty())) {
+            // picocli numbers a mixin's parameters twice, and with an index among them the result depends on the steps
+            other = "a mixin, and only some parameters have an index";
+        } else {
+            return;
+        }
+        throw new IllegalArgumentException("command '" + spec.qualifiedName() + "' has an interactive parameter and "
+                + other + ": give parameter " + p.paramLabel() + " an index");
+    }
+
+    /** Tells whether the index differs from picocli's defaults, {@code 0+} and, for a list, {@code 0..*}. */
+    private static boolean hasIndex(PositionalParamSpec p) {
+        return p.index().isRelative() ? !"0+".equals(p.index().originalValue())
+                : !"0..*".equals(p.index().toString());
     }
 
     /** Returns the command and all its subcommands, each once: an alias lists one again. */
