@@ -36,6 +36,14 @@ test('varAt names the variable on a body line', () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5].map(varAt), [undefined, 'a', 'b', undefined, undefined, undefined]);
 });
 
+test('a path with a space, = or é is sent as JSON', () => {
+  const files = new Map([['./a.csv', 'u1'], ['a b', 'u2'], ['a=b', 'u3'], ['é', 'u4'], ['a"b', 'u5'], ['a\nConfirm: t', 'u6']]);
+  const { body, varAt } = buildBody('ls', store({ v: '1' }), { set: ['errexit'], files });
+  assert.equal(body, 'Var: v=1\nFile: ./a.csv=u1\nFile: "a b"=u2\nFile: "a=b"=u3\nFile: "é"=u4\nFile: "a\\"b"=u5\n'
+    + 'File: "a\\nConfirm: t"=u6\nSet: errexit\n\nls');
+  assert.deepEqual([1, 2].map(varAt), ['v', undefined]);
+});
+
 test('the exact text goes back, whatever the getter shows', () => {
   const exact = { id: BIG, one: '1.0', deep: `{"rows":[{"id":${BIG}}],"2":0,"1":-0.0}` };
   const vars = store(exact);
