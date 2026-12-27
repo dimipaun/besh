@@ -13,7 +13,7 @@ Artifacts: `io.github.dimipaun:besh-core` and `io.github.dimipaun:besh-http`, pu
 
 ## Each release
 
-First replace "unreleased" with the date in that version's section of [CHANGELOG.md](CHANGELOG.md), and merge it.
+First replace "unreleased" with the date in that version's section of [CHANGELOG.md](CHANGELOG.md), and merge it. Then update your checkout, because the tag goes on the commit you have checked out: `git switch main && git pull --ff-only`, and check with `git log -1` that it is the commit you want to release.
 
 `git tag vX.Y.Z && git push origin vX.Y.Z` (the tag must be `vMAJOR.MINOR.PATCH` on a commit already in `main`; the copy of the workflow on `main` refuses anything else, but a tag on another commit runs that commit's own workflow file, so the `release` environment's `v*` rule and required reviewer are what actually protect the secrets). The `publish` job builds, strips the `v` to set the version and runs `publishToMavenCentral` (signs and uploads the bundle as a user-managed deployment and does not release; the Gradle task skips waiting for validation, Central validates after the upload); it holds the secrets and only `contents: read`. The `release` job then creates the GitHub release and holds only `contents: write`.
 
