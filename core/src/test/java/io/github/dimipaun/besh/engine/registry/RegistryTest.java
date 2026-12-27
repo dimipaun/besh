@@ -101,8 +101,55 @@ class RegistryTest {
         clash(Remove.class, SameAlias.class, "'rm'"); // alias and alias
         clash(Remove.class, NamedRm.class, "'rm'"); // alias, then name
         clash(NamedRm.class, Remove.class, "'rm'"); // name, then alias
-        assertThatThrownBy(() -> new DefaultCommandRegistry().register(OwnAlias.class))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("alias 'own' of command 'own'");
+        clash(OwnAlias.class, OwnAlias.class, "'own'"); // the same class twice
+    }
+
+    @Test
+    void anAliasThatRepeatsItsOwnCommandIsAccepted() {
+        var reg = new DefaultCommandRegistry().register(OwnAlias.class);
+        assertThat(reg.commands()).extracting(CommandInfo::name).containsExactly("own");
+        assertThat(reg.find("own")).isPresent().isEqualTo(reg.find("mine"));
+    }
+
+    @Test
+    void aClashWithEachDoesNotSuggestARename() {
+        for (Class<? extends ShellCommand> type : List.of(HostEach.class, EachAlias.class)) {
+            var reg = builtins();
+            assertThatThrownBy(() -> reg.register(type)).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(type.getName()).hasMessageContaining("the built-in 'each'")
+                    .hasMessageNotContaining("renameBuiltin");
+        }
+    }
+
+    @Test
+    void aRenamedCommandChangesOnlyALeadingNameInErrors() {
+        List<String> seen = new ArrayList<>();
+        Output refusing = new Output() {
+            @Override public boolean emit(io.github.dimipaun.besh.api.Record record) {
+                seen.add("emit " + record.line());
+                return false;
+            }
+
+            @Override public boolean print(String line) {
+                seen.add("print " + line);
+                return false;
+            }
+
+            @Override public void err(String message) {
+                seen.add("err " + message);
+            }
+        };
+        List<Boolean> wanted = new ArrayList<>();
+        ShellCommand delegate = (in, out, ctx) -> {
+            out.err("head: a head: b");
+            out.err("bad head: c");
+            wanted.add(out.print("head: x"));
+            wanted.add(out.emit(io.github.dimipaun.besh.api.Record.text("head: y")));
+            return 7;
+        };
+        assertThat(new RenamedCommand(delegate, "head", "first").run(null, refusing, null)).isEqualTo(7);
+        assertThat(seen).containsExactly("err first: a head: b", "err bad head: c", "print head: x", "emit head: y");
+        assertThat(wanted).containsExactly(false, false);
     }
 
     private static void clash(Class<? extends ShellCommand> first, Class<? extends ShellCommand> second, String name) {
@@ -173,8 +220,16 @@ class RegistryTest {
     public static class NamedRm extends NoAnno {
     }
 
-    @Command(name = "own", aliases = "own")
+    @Command(name = "own", aliases = {"own", "mine", "mine"})
     public static class OwnAlias extends NoAnno {
+    }
+
+    @Command(name = "each")
+    public static class HostEach extends NoAnno {
+    }
+
+    @Command(name = "loop", aliases = "each")
+    public static class EachAlias extends NoAnno {
     }
 
     @Command(name = "t2r")

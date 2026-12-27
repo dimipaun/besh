@@ -61,6 +61,7 @@ public final class DefaultCommandRegistry implements CommandRegistry {
 
     /**
      * Registers the built-ins under their final names. Every rename is checked before anything is registered.
+     * For {@code ShellBuilder}, which lives in another package; hosts call {@code ShellBuilder.renameBuiltin}.
      *
      * @param types the built-in command classes
      * @param renames pairs of a built-in's original name and its new name
@@ -126,11 +127,14 @@ public final class DefaultCommandRegistry implements CommandRegistry {
             return;
         }
         Entry other = entries.get(taken);
-        // an alias of the command itself is a clash too, so say "alias" for it even when it equals the name
-        String mine = other == e ? "alias '" + name + "' of " + e.owner(taken) : e.owner(name);
-        throw new IllegalArgumentException("command '" + name + "' is already registered: " + mine + " clashes with "
-                + other.owner(name) + (e.builtin() == null && other.builtin() == null ? ""
-                        : "; give the built-in another name with ShellBuilder.renameBuiltin"));
+        if (other == e) { // an alias that repeats the command's own name or another of its aliases is harmless
+            return;
+        }
+        Entry builtin = e.builtin() != null ? e : other;
+        boolean renamable = builtin.builtin() != null && !builtin.builtin().equals(BLOCK_COMMAND);
+        throw new IllegalArgumentException("command '" + name + "' is already registered: " + e.owner(name)
+                + " clashes with " + other.owner(name)
+                + (renamable ? "; give the built-in another name with ShellBuilder.renameBuiltin" : ""));
     }
 
     /**
