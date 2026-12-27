@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.dimipaun.besh.Shell;
 import io.github.dimipaun.besh.api.Accepts;
 import io.github.dimipaun.besh.api.BaseCommand;
+import io.github.dimipaun.besh.api.ConfirmWhen;
 import io.github.dimipaun.besh.api.Emits;
 import io.github.dimipaun.besh.api.Input;
 import io.github.dimipaun.besh.api.InputKind;
@@ -82,6 +83,28 @@ class DocSnippetsTest {
         protected int execute() {
             out("user %s", context.user());
             emit(Record.of("ok", true));
+            return 0;
+        }
+    }
+    // end snippet
+
+    // snippet: confirmwhen
+    @Command(name = "company", description = "Show or remove companies")
+    @Accepts(InputKind.NONE)
+    @Emits(OutputKind.TEXT)
+    public static class Company implements ShellCommand, ConfirmWhen {
+        @Option(names = "--remove") boolean remove;
+        @Option(names = "--dry-run") boolean dryRun;
+        @Parameters(arity = "1..*") List<String> ids;
+
+        @Override
+        public Optional<String> confirmPrompt() {
+            return remove && !dryRun ? Optional.of("Remove " + String.join(", ", ids) + "?") : Optional.empty();
+        }
+
+        @Override
+        public int run(Input in, Output out, Context ctx) {
+            ids.forEach(id -> out.print((remove && !dryRun ? "removed " : "company ") + id));
             return 0;
         }
     }
@@ -289,6 +312,26 @@ class DocSnippetsTest {
         }
     }
 
+    /** The cases of the table in embedding.md, "Confirmation that depends on the options". */
+    @Test
+    void embeddingConfirmWhen() throws Exception {
+        assertThat(javaBlocks("docs/embedding.md")).contains(snippets().get("confirmwhen"));
+        String generic = "company: arguments are computed while running; it may need confirmation";
+        AllowListAuthorizer rules = AllowListAuthorizer.of("echo")
+                .allowing("company", args -> !args.contains("7"));
+        Shell shell = Shell.builder().command(Company.class).authorizer(rules).build();
+        try (Besh besh = Besh.http(shell).authenticator(h -> Optional.of("alice"))) {
+            int port = besh.start();
+            assertThat(post(port, "company 5; company --remove --dry-run 5")).contains("\"status\":0");
+            assertThat(post(port, "company --remove 5")).contains("\"prompt\":\"Remove 5?\"");
+            assertThat(post(port, "company --remove $(echo 5)")).contains("\"prompt\":\"Remove <computed>?\"");
+            assertThat(post(port, "company --remove ...$(echo 5)")).contains("\"prompt\":\"" + generic + "\"");
+            assertThat(post(port, "company --remove 7")).contains("\"prompt\":\"company: it may need confirmation\"");
+            assertThat(post(port, "company $(echo --remove) 5"))
+                    .contains("an argument computed while running must not start with '-'").contains("\"status\":125");
+        }
+    }
+
     // snippet: roleauthorizer
     /** Your existing permission model, seen through one method. It must answer from memory (a cache), not a remote call. */
     interface PermissionDirectory {
@@ -316,9 +359,10 @@ class DocSnippetsTest {
         }
 
         /**
-         * Run-time: the RAW tokens after expansion, options included (`head -n 2` arrives as ["-n", "2"]). Values
-         * can be String, Integer, Long, Double, Boolean, null, Map or List; accept only the types you expect. A
-         * command's own options are its contract; this is where you enforce per-user limits. No rule: denied.
+         * Asked while planning, when the arguments are known then, and always before the command runs. Gets the RAW
+         * tokens after expansion, options included (`head -n 2` arrives as ["-n", "2"]). Values can be String, Integer,
+         * Long, Double, Boolean, null, Map or List; accept only the types you expect. A command's own options are its
+         * contract; this is where you enforce per-user limits. No rule: denied.
          */
         @Override
         public boolean mayRun(String user, String command, List<Object> args) {

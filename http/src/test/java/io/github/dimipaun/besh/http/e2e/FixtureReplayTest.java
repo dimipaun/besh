@@ -26,7 +26,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
 /**
- * Replays all 17 protocol fixtures over real HTTP against the demo host, served by Besh and mounted in
+ * Replays all 18 protocol fixtures over real HTTP against the demo host, served by Besh and mounted in
  * a server of the host, so neither can drift from the spec.
  */
 class FixtureReplayTest {
@@ -37,7 +37,7 @@ class FixtureReplayTest {
     @TestFactory
     List<DynamicTest> everyFixture() {
         List<Fixture> all = Fixture.all();
-        assertThat(all).hasSize(17);
+        assertThat(all).hasSize(18);
         return all.stream().flatMap(f -> Stream.of(
                 DynamicTest.dynamicTest(f.name() + " started", () -> replay(f, Demo::start)),
                 DynamicTest.dynamicTest(f.name() + " mounted", () -> replay(f, Demo::mounted)))).toList();

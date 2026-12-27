@@ -2,7 +2,7 @@ package io.github.dimipaun.besh.spi;
 
 import java.time.Duration;
 
-/** Bounds on untrusted input and on work done. Every limit fails closed with a clear error. */
+/** Bounds on untrusted input and on work done. Every limit but {@link #maxExecutionTime} fails closed with a clear error. */
 public interface Limits {
 
     /**
@@ -55,9 +55,14 @@ public interface Limits {
     long maxLoopIterations();
 
     /**
-     * Returns the longest a request may execute.
+     * Returns the longest a script may execute. Planning it gets the same time again, and one HTTP request plans
+     * twice, so it may take up to three times as long.
      *
-     * @return the longest a request may execute
+     * <p>The limit is checked between commands, and when a command emits or asks {@code isCancelled()}. A command
+     * that does neither runs past it under the default {@code SyncExecutor}; {@code VirtualThreadExecutor} interrupts
+     * it. Nothing interrupts a converter or an {@link Authorizer} that hangs while planning.
+     *
+     * @return the longest a script may execute
      */
     Duration maxExecutionTime();
 

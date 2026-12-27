@@ -15,7 +15,9 @@ public interface Authorizer {
     boolean mayRun(String user, String command);
 
     /**
-     * Run-time check just before a command executes, with its resolved arguments.
+     * Check with the resolved arguments, just before a command executes. It is also asked while the script is
+     * planned, for arguments known then: several times for one request, and also for a command that never runs. A
+     * refusal while planning is not reported; the run asks again and refuses the command then.
      *
      * @param user the authenticated user
      * @param command the command name

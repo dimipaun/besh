@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.github.dimipaun.besh.Shell;
 import io.github.dimipaun.besh.api.Accepts;
 import io.github.dimipaun.besh.api.Confirm;
+import io.github.dimipaun.besh.api.ConfirmWhen;
 import io.github.dimipaun.besh.api.Context;
 import io.github.dimipaun.besh.api.Emits;
 import io.github.dimipaun.besh.api.Executor;
@@ -46,6 +47,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import picocli.CommandLine.Command;
+import picocli.CommandLine.Option;
 
 /**
  * The demo host of the protocol fixtures: the commands they use, a fixed clock and confirm key (so placeholders and
@@ -81,8 +83,8 @@ public final class Demo implements AutoCloseable {
 
     /** Builds the demo shell with the fixtures' commands over the given limits and stager. */
     public static Shell shell(Limits limits, FileStager stager, Executor executor) {
-        return Shell.builder().command(Users.class).command(SlowCount.class).command(Purge.class)
-                .authorizer(AllowListAuthorizer.of("users", "slow-count", "purge", "cat", "t2r", "head", "select"))
+        return Shell.builder().command(Users.class).command(SlowCount.class).command(Purge.class).command(Company.class)
+                .authorizer(AllowListAuthorizer.of("users", "slow-count", "purge", "company", "cat", "t2r", "head", "select"))
                 .limits(limits).stager(stager).executor(executor).build();
     }
 
@@ -150,6 +152,26 @@ public final class Demo implements AutoCloseable {
                 n++;
             }
             out.emit(Record.of("purged", n));
+            return 0;
+        }
+    }
+
+    /** {@code company}: {@code --info} is a read, {@code --remove} needs the user's confirmation (fixture 18). */
+    @Command(name = "company")
+    @Accepts(InputKind.NONE)
+    @Emits(OutputKind.RECORDS)
+    public static class Company implements ShellCommand, ConfirmWhen {
+        @Option(names = "--info") Integer info;
+        @Option(names = "--remove") Integer remove;
+
+        @Override
+        public Optional<String> confirmPrompt() {
+            return Optional.ofNullable(remove).map(id -> "Remove company " + id + "?");
+        }
+
+        @Override
+        public int run(Input in, Output out, Context ctx) {
+            out.emit(remove != null ? Record.of("removed", remove) : Record.of("company", info));
             return 0;
         }
     }

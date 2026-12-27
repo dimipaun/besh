@@ -1,0 +1,45 @@
+# 18-confirm-option: a command that asks only for some options (ConfirmWhen). The read runs at once, the destructive form is a 428, and a bad option is a 400 at the position of its command, before anything runs.
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+company --info 101
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"out","record":{"company":101}}
+{"type":"end","status":0,"vars":{}}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+company --info 101; company --remove 101
+<<< 428
+Content-Type: application/json
+
+{"missing":[{"kind":"confirm","name":"company","prompt":"Remove company 101?","token":"<token>"}]}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Confirm: <token>
+
+company --info 101; company --remove 101
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"out","record":{"company":101}}
+{"type":"out","record":{"removed":101}}
+{"type":"end","status":0,"vars":{}}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+company --info 101; company --delete 101
+<<< 400
+Content-Type: application/json
+
+{"error":"company: invalid arguments","where":"script","line":1,"column":21}
