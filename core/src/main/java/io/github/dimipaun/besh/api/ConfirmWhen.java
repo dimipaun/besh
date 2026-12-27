@@ -12,7 +12,7 @@ import java.util.Optional;
  *   <li>The script is planned before any of it runs. When all arguments are known then, the method is asked with
  *       them. When some are computed while running ({@code $(...)}, a variable the script binds, a spread), it is
  *       asked with the placeholder {@code <computed>} in their place, or with {@code 0} where that text does not
- *       bind; besh then shows either the returned text or a generic one.</li>
+ *       bind; besh then shows the returned text or a generic one, or nothing when the method returns empty.</li>
  *   <li>It is asked again on the instance that is about to run. A prompt that planning did not announce for that
  *       place in the script refuses the command: {@code run} is not called.</li>
  *   <li>An argument computed while running cannot smuggle in an option: when it expands to text that starts with
@@ -23,9 +23,12 @@ import java.util.Optional;
  * <p>What besh does not guard, so the host must:
  * <ul>
  *   <li><b>Option names without a leading {@code -}.</b> A computed value equal to such a name binds the option and
- *       is not refused. Declare every option of the command with a leading {@code -}.</li>
+ *       is not refused. Declare every option of the command with a leading {@code -}. The same holds for the
+ *       names of picocli subcommands: a computed value can select one.</li>
  *   <li>A host rewrite of the arguments that turns a word without a leading {@code -} into an option, or that drops
  *       a literal {@code --}: the check reads the words as they were before the rewrite.</li>
+ *   <li>The wording. A place in the script that was announced runs even if the question there is now a different one,
+ *       or if the user saw only the generic text.</li>
  * </ul>
  */
 public interface ConfirmWhen {

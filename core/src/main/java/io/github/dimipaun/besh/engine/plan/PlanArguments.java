@@ -19,8 +19,9 @@ import java.util.Optional;
  * <ul>
  *   <li>Nothing the script or its variables hold makes it throw, and nothing in the script runs.</li>
  *   <li>It leaves nothing behind: no staged object, no budget still charged.</li>
- *   <li>Lists are in source order, are not shared with the run, and must not be modified. They cover the arguments
- *       only, not the command name or the redirects.</li>
+ *   <li>Lists are in source order and must not be modified. The list itself is not shared with the run, but its
+ *       elements may be the request's own objects. They cover the arguments only, not the command name or the
+ *       redirects.</li>
  * </ul>
  * The values are those before {@code CommandRegistry.rewrite}, which is the caller's job. The caller also authorizes
  * the command by name before it asks about its arguments (F50).
@@ -34,7 +35,8 @@ public interface PlanArguments {
      *
      * @param c a command of the planned script
      * @return the arguments; empty when any is computed, or when expansion fails, also for lack of budget. Empty
-     *     therefore does not imply that {@link #computed} names a word; a failed expansion is the run's to report
+     *     therefore does not imply that {@link #computed} names a word. A failed expansion is no plan error: the
+     *     run expands again and may succeed; see {@link Plan.Ok#computed}
      */
     Optional<List<Object>> known(Node.Command c);
 
@@ -46,7 +48,8 @@ public interface PlanArguments {
      *
      * @param c a command of the planned script
      * @param text the placeholder, taken as plain text and never expanded
-     * @return the arguments; empty when a known part fails to expand, also for lack of budget
+     * @return the arguments; empty when the expansion fails, also for lack of budget, which can depend on the length of
+     *     {@code text}; the run may still succeed
      */
     Optional<List<Object>> standIn(Node.Command c, String text);
 

@@ -18,15 +18,19 @@ public sealed interface Plan {
     /**
      * The script may run. The two sets tell the run what planning could not settle; it matches them by the position
      * of the node in the same syntax tree. A command absent from {@code asked} was not announced, so its prompt is
-     * refused; a word absent from {@code computed} counts as known, and the option check skips it.
+     * refused; a word absent from {@code computed} is not checked.
      *
      * @param confirmations one item per {@code @Confirm} command and per {@link ConfirmWhen} command that asks or may
      *     ask, in source order; the caller issues them only once no file or variable is missing (F38)
      * @param asked the {@link Node.Command#position()} of every command that has an item in {@code confirmations}. A
      *     {@code ConfirmWhen} command elsewhere that returns a prompt at run time is refused
-     * @param computed the {@link Node.Word#position()} of every argument word of a {@code ConfirmWhen} command that
-     *     {@link PlanArguments#computed} names, whether or not the command has an item. The run refuses such a word
-     *     when it turns into an option (F65)
+     * @param computed the {@link Node.Word#position()} of the argument words of {@code ConfirmWhen} commands that the
+     *     run must check, whether or not the command has an item: every word {@link PlanArguments#computed} names.
+     *     When planning could not expand the arguments ({@code known} is empty although {@code computed} names no
+     *     word, or a {@code standIn} it asked for is empty), the command gets the generic item, and every other word
+     *     with a part that is not literal is listed too, also when that part is inside double quotes, because the
+     *     user was not shown its value. A word of literal text only is never listed. The run refuses a listed word
+     *     as F65 says
      */
     record Ok(List<Item> confirmations, Set<Position> asked, Set<Position> computed) implements Plan {
         public Ok {
