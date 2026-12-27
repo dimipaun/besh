@@ -215,4 +215,11 @@ class PlanTimeAuthorizationTest {
             }
         }
     }
+
+    @Test
+    void theAuthorizerIsAskedAboutAnUnregisteredNameToo() {
+        List<String> asked = new ArrayList<>();
+        new Planner(aliased(), allow(Set.of(), asked), limits(8)).plan("u", script(cmd("nosuch")));
+        assertThat(asked).containsExactly("nosuch");
+    }
 }

@@ -274,4 +274,14 @@ class CompleterTest {
             assertThat(texts(c, line)).as(line).isEmpty();
         }
     }
+
+    @Test
+    void theAuthorizerIsAskedAboutAnUnregisteredNameToo() {
+        List<String> asked = new java.util.ArrayList<>();
+        texts(aliased(new Authorizer() {
+            public boolean mayRun(String user, String command) { return asked.add(command); }
+            public boolean mayRun(String user, String command, List<Object> args) { return true; }
+        }), "nosuch --");
+        assertThat(asked).containsExactly("nosuch");
+    }
 }
