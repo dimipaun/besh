@@ -92,13 +92,28 @@ class FacadeSeamsTest {
 
     @Test
     @Timeout(60)
+    void aCancelledSinkInterruptsTheEngineThreadOnlyOnce() throws Exception {
+        Silent.reset(2);
+        PolledSink sink = new PolledSink();
+        Caller caller = new Caller(silentShell(), sink);
+        assertThat(Silent.started.await(20, TimeUnit.SECONDS)).isTrue();
+        sink.gone = true;
+        assertThat(Silent.first.await(20, TimeUnit.SECONDS)).isTrue();
+        // the shell stops asking once told, so there is no later poll to wait for: about ten poll steps must stay quiet
+        assertThat(Silent.interrupts.await(1, TimeUnit.SECONDS)).as("a second interrupt").isFalse();
+        Silent.release.countDown();
+        assertThat(caller.interruptedAfterRun()).isFalse();
+    }
+
+    @Test
+    @Timeout(60)
     void anInterruptFromTheHostStaysSetWhenTheSinkIsCancelledAfterwards() throws Exception {
         Silent.reset(2);
         PolledSink sink = new PolledSink();
         Caller caller = new Caller(silentShell(), sink);
         assertThat(Silent.started.await(20, TimeUnit.SECONDS)).isTrue();
         caller.thread.interrupt();
-        while (Silent.interrupts.getCount() > 1) Thread.sleep(5); // the command saw it, and ignores it
+        assertThat(Silent.first.await(20, TimeUnit.SECONDS)).as("the command saw it, and ignores it").isTrue();
         sink.gone = true;
         assertThat(Silent.interrupts.await(20, TimeUnit.SECONDS)).as("the sink's own interrupt").isTrue();
         Silent.release.countDown();
@@ -112,7 +127,7 @@ class FacadeSeamsTest {
         Silent.reset(1);
         PolledSink sink = new PolledSink();
         Caller caller = new Caller(silentShell(), sink);
-        assertThat(sink.polls.await(20, TimeUnit.SECONDS)).isTrue();
+        assertThat(sink.polls.await(5, TimeUnit.SECONDS)).as("three polls, 100 ms apart").isTrue();
         Silent.release.countDown();
         assertThat(caller.interruptedAfterRun()).isFalse();
         assertThat(Silent.interrupts.getCount()).isEqualTo(1);
@@ -166,12 +181,14 @@ class FacadeSeamsTest {
     @io.github.dimipaun.besh.api.Emits(io.github.dimipaun.besh.api.OutputKind.NONE)
     public static class Silent implements io.github.dimipaun.besh.api.ShellCommand {
         static volatile CountDownLatch started;
+        static volatile CountDownLatch first;
         static volatile CountDownLatch interrupts;
         static volatile CountDownLatch release;
         static volatile boolean sawCancelled;
 
         static void reset(int expectedInterrupts) {
             started = new CountDownLatch(1);
+            first = new CountDownLatch(1);
             interrupts = new CountDownLatch(expectedInterrupts);
             release = new CountDownLatch(1);
             sawCancelled = false;
@@ -186,6 +203,7 @@ class FacadeSeamsTest {
                     sawCancelled = ctx.isCancelled();
                     return 0;
                 } catch (InterruptedException e) {
+                    first.countDown();
                     interrupts.countDown();
                 }
             }
