@@ -110,13 +110,15 @@ class DocSnippetsTest {
             commandLine.setOverwrittenOptionsAllowed(true);        // the last --name wins
         }
 
-        /** Turns -dry-run into --dry-run where the command has that option; everything after "--" stays as it is. */
+        private static final Map<String, String> OLD_NAMES = Map.of("-dry-run", "--dry-run");
+
+        /** Replaces the old option names; everything after a literal "--" stays as it is. */
         @Override
         public List<Object> rewrite(CommandSpec spec, List<Object> args) {
             List<Object> result = new ArrayList<>(args); // not List.copyOf: an argument may be null
             for (int i = 0; i < result.size() && !"--".equals(result.get(i)); i++) {
-                if (result.get(i) instanceof String s && s.matches("-[a-z][a-z-]+") && spec.optionsMap().containsKey("-" + s)) {
-                    result.set(i, "-" + s);
+                if (result.get(i) instanceof String s) {
+                    result.set(i, OLD_NAMES.getOrDefault(s, s));
                 }
             }
             return result;
@@ -276,6 +278,10 @@ class DocSnippetsTest {
             int port = besh.start();
             assertThat(post(port, "group -t info --name a --name b -dry-run x")).contains("INFO b true [x]");
             assertThat(post(port, "grp -- -dry-run")).contains("null null false [-dry-run]");
+            assertThat(post(port, "group --name=-dry-run")).contains("null -dry-run false []");
+            assertThat(post(port, "group -- -name -t")).contains("null null false [-name, -t]");
+            assertThat(post(port, "group -name x")).as("not an old name, so not turned into --name")
+                    .contains("group: invalid arguments");
             assertThat(post(port, "grp --bogus")).contains("group: unknown option --bogus");
             assertThat(post(port, "grp --bogus=hidden")).contains("group: invalid arguments").doesNotContain("hidden");
             assertThat(post(port, "grp -t nope")).contains("group: invalid arguments").doesNotContain("nope");

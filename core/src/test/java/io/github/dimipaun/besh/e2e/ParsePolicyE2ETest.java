@@ -21,6 +21,7 @@ import io.github.dimipaun.besh.spi.Authorizer;
 import io.github.dimipaun.besh.spi.ParsePolicy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -75,6 +76,8 @@ class ParsePolicyE2ETest {
 
     /** What a host with old habits would write. */
     private static class Lenient implements ParsePolicy {
+        private static final Map<String, String> OLD_NAMES = Map.of("-dry-run", "--dry-run", "--old", "--new");
+
         @Override
         public void configure(CommandLine cl) {
             cl.setCaseInsensitiveEnumValuesAllowed(true).setOverwrittenOptionsAllowed(true);
@@ -82,7 +85,13 @@ class ParsePolicyE2ETest {
 
         @Override
         public List<Object> rewrite(CommandSpec spec, List<Object> args) {
-            return args.stream().map(a -> "-dry-run".equals(a) ? "--dry-run" : "--old".equals(a) ? "--new" : a).toList();
+            List<Object> result = new ArrayList<>(args);
+            for (int i = 0; i < result.size() && !"--".equals(result.get(i)); i++) {
+                if (result.get(i) instanceof String s) {
+                    result.set(i, OLD_NAMES.getOrDefault(s, s));
+                }
+            }
+            return result;
         }
 
         @Override
@@ -138,6 +147,8 @@ class ParsePolicyE2ETest {
             probe --bogus           | true  |                                             | unknown: --bogus
             pb x                    | true  | t=null name=null dry=false new=null rest=[x] |
             pb -t info -dry-run     | true  | t=INFO name=null dry=true new=null rest=[]   |
+            probe -- -dry-run       | true  | t=null name=null dry=false new=null rest=[-dry-run] |
+            probe --name=-dry-run   | true  | t=null name=-dry-run dry=false new=null rest=[] |
             pb --bogus              | true  |                                             | unknown: --bogus
             """)
     void everyRowOfTheTableWithAndWithoutAPolicy(String script, boolean policy, String bound, String error) {
@@ -215,8 +226,8 @@ class ParsePolicyE2ETest {
             }
         }
         assertThat(E2e.run(shell, "echo '--old' | head -n 1").fields()).containsExactly(Map.of("line", "--old"));
-        E2e.run(shell, "echo -- --old -dry-run");
-        assertThat(audit.commands.get(audit.commands.size() - 1).args()).isEqualTo(List.of("--", "--old", "-dry-run"));
+        E2e.run(shell, "echo --old -dry-run");
+        assertThat(audit.commands.get(audit.commands.size() - 1).args()).isEqualTo(List.of("--old", "-dry-run"));
     }
 
     @Test

@@ -17,10 +17,8 @@ Every method and constructor of the 0.1.0 API is still there.
 
 ### New
 
-- `ShellBuilder.parsePolicy(ParsePolicy)`: the host adjusts the option parser, rewrites old spellings before the authorizer sees them, and chooses the text of a parse error. Built-ins ignore it.
+- `ShellBuilder.parsePolicy(ParsePolicy)`: the host adjusts the option parser, rewrites old spellings before the authorizer sees them, and chooses the text of a parse error. Built-ins ignore it. Some settings change what your argument rules must check; see `docs/embedding.md`.
 - `ShellBuilder.renameBuiltin(from, to)`: gives a built-in another name, so that a host command can have it. Review the authorizer rules of both names: a rule that allowed the built-in now allows the host's command. `each` cannot be renamed.
 - `Besh.handler()`: serves besh from a server you already have.
-- `ConfirmWhen`: a command decides from its options whether it needs confirmation. A confirmation the user was not asked for is refused while running, with status 125.
-- `Detacher` and the request header `Detach: true`: hand a checked script to the host to run later. Without a `Detacher` the header is a 400, as before, with another text.
 
 See [docs/embedding.md](docs/embedding.md) for how to use them.

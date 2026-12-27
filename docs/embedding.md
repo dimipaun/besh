@@ -183,13 +183,15 @@ static class OldSpellings implements ParsePolicy {
         commandLine.setOverwrittenOptionsAllowed(true);        // the last --name wins
     }
 
-    /** Turns -dry-run into --dry-run where the command has that option; everything after "--" stays as it is. */
+    private static final Map<String, String> OLD_NAMES = Map.of("-dry-run", "--dry-run");
+
+    /** Replaces the old option names; everything after a literal "--" stays as it is. */
     @Override
     public List<Object> rewrite(CommandSpec spec, List<Object> args) {
         List<Object> result = new ArrayList<>(args); // not List.copyOf: an argument may be null
         for (int i = 0; i < result.size() && !"--".equals(result.get(i)); i++) {
-            if (result.get(i) instanceof String s && s.matches("-[a-z][a-z-]+") && spec.optionsMap().containsKey("-" + s)) {
-                result.set(i, "-" + s);
+            if (result.get(i) instanceof String s) {
+                result.set(i, OLD_NAMES.getOrDefault(s, s));
             }
         }
         return result;
@@ -205,6 +207,8 @@ static class OldSpellings implements ParsePolicy {
 ```
 
 - `rewrite` runs before the argument check, so `mayRun(user, command, args)`, the audit entry, `rawArgs()` and the command all get the new spelling: a rule that refuses `--remove-all` also refuses an old name you rewrite to it.
+- **Check the argument rules in your authorizer when you use these settings.** With repeated options allowed, a rule must check every occurrence, or the last one, which wins: `--company 1 --company 2` runs with 2. With enum values in any case, it must compare ignoring case: a rule that refuses `-t WARN` must also refuse `-t warn`.
+- `rewrite` cannot tell an option from a value: a value spelled exactly like an old name is rewritten too, also one that comes from a variable. `--name=-dry-run` avoids it. So list the old names one by one; a general rule such as "add a dash" would let data switch options on.
 - picocli's own message may echo an argument value. Without `describe`, or when it returns null, the user sees `invalid arguments`; return only text you would show.
 - A policy cannot turn on `@file` expansion, abbreviated or case-insensitive option names, and a few other settings: besh sets them again after `configure`. Map loose option names in `rewrite` instead. The `ParsePolicy` Javadoc has the full list, what `rewrite` must not do, and the settings that change what your authorizer has to allow for.
 
