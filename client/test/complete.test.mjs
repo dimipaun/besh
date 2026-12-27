@@ -47,7 +47,7 @@ test('a hostile stream gives at most 200 candidates and nothing of another kind'
 });
 
 test('a completion that breaks off or is no besh answer is cut off, and nothing started', async (t) => {
-  for (const exchange of [breaks(), breaks(`${JSON.stringify(candidate('a'))}\n`), answer(200, [candidate('a')]), answer(200, [{ type: 'candidate', text: 1 }, END]),
+  for (const exchange of [breaks(), breaks(`${JSON.stringify(candidate('a'))}\n`), answer(200, [candidate('a')]), answer(200, [{ type: 'localFile' }]), answer(200, [{ type: 'candidate', text: 1 }, END]),
     answer(200, ['ok'], { 'Content-Type': 'text/html' }), answer(302, [], { Location: '/besh' })]) {
     const { fk, client } = await start(t, [exchange], { headers: () => ({}) });
     const { reason, ...result } = await client.complete('x', 1);

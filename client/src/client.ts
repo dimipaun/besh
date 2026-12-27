@@ -1,12 +1,11 @@
 import { NAME, parseJson, readEvents, readText } from './events.js';
-import { buildBody, VarStore } from './request.js';
+import { buildBody, CONTROL, VarStore } from './request.js';
 import { oneLine } from './text.js';
 import type {
   Cancelled, Candidates, ClientOptions, CompleteResult, CutOff, HeaderSource, Limits, MissingItem, Refused, RunOptions, RunResult, Vars,
   WireEvent,
 } from './types.js';
 
-const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
 const MAX_ASKS = 5;
 const MAX_SKIPPED = 200;
 const MAX_CANDIDATES = 200;
