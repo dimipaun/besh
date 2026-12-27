@@ -45,6 +45,12 @@ dependencies {
 
 A command is a picocli `@Command` class that implements `ShellCommand` (or extends `BaseCommand`), with `@Accepts` and `@Emits`. It needs a no-argument constructor and is created fresh per invocation. See the README "Embed in five minutes" and [embedding.md](embedding.md#migrating-an-existing-picocli-repl-d4); do not copy them here. Import `io.github.dimipaun.besh.api.Record` by name: a wildcard `api.*` makes `Record` ambiguous with `java.lang.Record` and fails to compile. Write to `Output`, never `System.out`. Wrap existing service code; do not reimplement it.
 
+If the host's commands come from an older shell, read [embedding.md "Names and option spellings"](embedding.md#names-and-option-spellings) first:
+
+- Old option spellings, enum values in any case or repeated options: write a `ParsePolicy` and set it with `Shell.builder().parsePolicy(...)`. Do not change the commands for it.
+- `@Command(aliases = ...)` works. A name or alias that equals another one fails `build()`. For a clash with a built-in, call `renameBuiltin("group", "group-by")`; every built-in except `each` can be renamed. Then review the authorizer rules of both names with the user: a rule that allowed the built-in now allows the host's command.
+- An `interactive = true` option never prompts; it needs its value in the script, where it is audited. Do not expose a command that asks for a password this way.
+
 ## 5. Implement `Authorizer` against the host's permission model
 
 Do **not** ship `AllowListAuthorizer` for a real host. It allows commands by name for every authenticated user and ignores the `user` argument. Use it only for demos, tests, or when every authenticated user is meant to have the same powers. Implement the `Authorizer` interface instead. It has two methods:
@@ -58,6 +64,7 @@ Rules for your implementation:
 - Null-safe: `user`, `command` and `args` may be null; deny.
 - Never throw. (An exception from an `Authorizer` is treated as a deny by the shell, but do not rely on that.)
 - Never block. There is no plan-time deadline and the same check serves completion; a slow or hung lookup pins one of the user's request permits. Answer from a local cache, not a remote call. The cost: a cached grant outlives a revocation until the cache refreshes, so keep the TTL short; a revocation takes effect at the next command after the refresh. Many request threads call the directory at once, so it must be thread-safe.
+- Write rules for canonical command names: an alias is resolved before the authorizer is asked. With a `ParsePolicy`, `args` are the rewritten ones, so write the rule for the new option names.
 - The `user` is whatever your `Authenticator` returned; it never comes from script variables.
 - Unknown and denied commands look identical to the caller, apart from the echoed command name, at plan time (HTTP 403, audited as status 126). Do not add messages that tell them apart. A run-time denial looks different: a 200 stream with an `err` line `position: not available: name` and `end.status` 127, which does not stop the script unless errexit is set (`greet no; echo after` still ends with status 0). It only happens for a command the user is already allowed by name, so it reveals nothing about which commands exist.
 

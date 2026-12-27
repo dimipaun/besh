@@ -22,6 +22,7 @@ import io.github.dimipaun.besh.spi.Auditor;
 import io.github.dimipaun.besh.spi.Authenticator;
 import io.github.dimipaun.besh.spi.Authorizer;
 import io.github.dimipaun.besh.spi.ContextPropagator;
+import io.github.dimipaun.besh.spi.ParsePolicy;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -41,7 +42,10 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import picocli.CommandLine;
 import picocli.CommandLine.Command;
+import picocli.CommandLine.Model.CommandSpec;
+import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
 /**
@@ -96,6 +100,55 @@ class DocSnippetsTest {
         }
     }
     // end snippet
+
+    // snippet: parsepolicy
+    /** Keeps the option spellings the users of the old shell type. */
+    static class OldSpellings implements ParsePolicy {
+        @Override
+        public void configure(CommandLine commandLine) {
+            commandLine.setCaseInsensitiveEnumValuesAllowed(true); // -t info for the constant INFO
+            commandLine.setOverwrittenOptionsAllowed(true);        // the last --name wins
+        }
+
+        /** Turns -dry-run into --dry-run where the command has that option; everything after "--" stays as it is. */
+        @Override
+        public List<Object> rewrite(CommandSpec spec, List<Object> args) {
+            List<Object> result = new ArrayList<>(args); // not List.copyOf: an argument may be null
+            for (int i = 0; i < result.size() && !"--".equals(result.get(i)); i++) {
+                if (result.get(i) instanceof String s && s.matches("-[a-z][a-z-]+") && spec.optionsMap().containsKey("-" + s)) {
+                    result.set(i, "-" + s);
+                }
+            }
+            return result;
+        }
+
+        /** Names an unknown option; other errors, and text that could be a value, keep "invalid arguments". */
+        @Override
+        public String describe(CommandLine.ParameterException error) {
+            return error instanceof CommandLine.UnmatchedArgumentException e && e.getUnmatched().get(0).matches("--[a-z][a-z-]*")
+                    ? "unknown option " + e.getUnmatched().get(0) : null;
+        }
+    }
+    // end snippet
+
+    enum Level { INFO, WARN }
+
+    /** A host command with a built-in's name and an alias (not shown in the docs). */
+    @Command(name = "group", aliases = "grp")
+    @Accepts(InputKind.NONE)
+    @Emits(OutputKind.TEXT)
+    public static class HostGroup implements ShellCommand {
+        @Option(names = "-t") Level level;
+        @Option(names = "--name") String name;
+        @Option(names = "--dry-run") boolean dryRun;
+        @Parameters(arity = "0..*") List<String> rest = List.of();
+
+        @Override
+        public int run(Input in, Output out, Context ctx) {
+            out.print(level + " " + name + " " + dryRun + " " + rest);
+            return 0;
+        }
+    }
 
     static ThreadLocal<String> probe; // the test's tenant, read by Probe (not shown in the docs)
 
@@ -204,6 +257,29 @@ class DocSnippetsTest {
         } finally {
             tenant.remove();
             probe = null;
+        }
+    }
+
+    @Test
+    void embeddingParsePolicyAndRename() throws Exception {
+        assertThat(javaBlocks("docs/embedding.md")).contains(snippets().get("parsepolicy"), snippets().get("rename"));
+        Authorizer authorizer = AllowListAuthorizer.of("group", "group-by", "echo");
+        // snippet: rename
+        Shell shell = Shell.builder()
+                .command(HostGroup.class)            // @Command(name = "group", aliases = "grp")
+                .renameBuiltin("group", "group-by")
+                .parsePolicy(new OldSpellings())
+                .authorizer(authorizer)              // sees "group" and "group-by", never "grp"
+                .build();
+        // end snippet
+        try (Besh besh = Besh.http(shell).authenticator(h -> Optional.of("alice"))) {
+            int port = besh.start();
+            assertThat(post(port, "group -t info --name a --name b -dry-run x")).contains("INFO b true [x]");
+            assertThat(post(port, "grp -- -dry-run")).contains("null null false [-dry-run]");
+            assertThat(post(port, "grp --bogus")).contains("group: unknown option --bogus");
+            assertThat(post(port, "grp --bogus=hidden")).contains("group: invalid arguments").doesNotContain("hidden");
+            assertThat(post(port, "grp -t nope")).contains("group: invalid arguments").doesNotContain("nope");
+            assertThat(post(port, "echo {\"r\": \"a\"} | group-by r")).contains("\"count\":1");
         }
     }
 
