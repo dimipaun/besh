@@ -1,5 +1,6 @@
 package io.github.dimipaun.besh.engine.interp;
 
+import io.github.dimipaun.besh.engine.plan.PlanArguments;
 import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.lang.ast.Node;
 import io.github.dimipaun.besh.lang.ast.Node.*;
@@ -19,7 +20,7 @@ import java.util.Set;
  *
  * <p>Not safe for use by several threads at once.
  */
-public final class ArgumentPlans {
+public final class ArgumentPlans implements PlanArguments {
     private final Interpreter.Request request;
     private final Set<String> bound;
     private final Set<Position> inBlocks;
@@ -59,6 +60,7 @@ public final class ArgumentPlans {
      * @return the expanded arguments; empty when any is computed, its expansion fails, or the request's variables do
      *     not fit the budget
      */
+    @Override
     public Optional<List<Object>> known(Node.Command c) {
         return computed(c).isEmpty() ? expand(c.args()) : Optional.empty();
     }
@@ -72,6 +74,7 @@ public final class ArgumentPlans {
      * @return the expanded arguments; empty when a known part fails to expand or the request's variables do not fit
      *     the budget
      */
+    @Override
     public Optional<List<Object>> standIn(Node.Command c, String text) {
         boolean inBlock = inBlocks.contains(c.position());
         return expand(c.args().stream().map(w -> replace(w, inBlock, text)).toList());
@@ -83,6 +86,7 @@ public final class ArgumentPlans {
      * @param c the command
      * @return the words, as they are in {@code c}
      */
+    @Override
     public List<Node.Word> computed(Node.Command c) {
         boolean inBlock = inBlocks.contains(c.position());
         return c.args().stream().filter(w -> computed(w, inBlock)).toList();
@@ -93,6 +97,7 @@ public final class ArgumentPlans {
      *
      * @return true past the request's deadline or once it is cancelled
      */
+    @Override
     public boolean expired() {
         return session.cancelled();
     }

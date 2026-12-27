@@ -21,7 +21,8 @@ public sealed interface Plan {
      * refused; a word absent from {@code computed} is not checked.
      *
      * @param confirmations one item per {@code @Confirm} command and per {@link ConfirmWhen} command that asks or may
-     *     ask, also when the authorizer refused its arguments at planning (D28), in source order; the caller issues them only once no file or variable is missing (F38)
+     *     ask, also when the authorizer refused its arguments at planning (D28), in source order; the caller issues
+     *     them only once no file or variable is missing (F38)
      * @param asked the {@link Node.Command#position()} of every command that has an item in {@code confirmations}. A
      *     {@code ConfirmWhen} command elsewhere that returns a prompt at run time is refused
      * @param computed the {@link Node.Word#position()} of the argument words of {@code ConfirmWhen} commands that the

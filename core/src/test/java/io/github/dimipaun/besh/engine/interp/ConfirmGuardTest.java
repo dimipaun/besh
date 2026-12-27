@@ -1,7 +1,9 @@
 package io.github.dimipaun.besh.engine.interp;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.util.RawValue;
 import io.github.dimipaun.besh.api.Block;
 import io.github.dimipaun.besh.api.CommandInfo;
 import io.github.dimipaun.besh.api.CommandRegistry;
@@ -9,7 +11,11 @@ import io.github.dimipaun.besh.api.ConfirmWhen;
 import io.github.dimipaun.besh.api.Context;
 import io.github.dimipaun.besh.api.Input;
 import io.github.dimipaun.besh.api.Output;
+import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.api.ShellCommand;
+import io.github.dimipaun.besh.api.ShellService.Item;
+import io.github.dimipaun.besh.engine.plan.Plan;
+import io.github.dimipaun.besh.engine.plan.Planner;
 import io.github.dimipaun.besh.engine.registry.DefaultCommandRegistry;
 import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.lang.parse.ScriptParser;
@@ -42,6 +48,7 @@ class ConfirmGuardTest {
             if ("throws".equals(company)) throw new IllegalStateException("secret-detail");
             if ("error".equals(company)) throw new AssertionError("secret-detail");
             if ("null".equals(company)) return null;
+            if ("vm".equals(company)) throw VM_ERROR;
             return remove || removeAll || r || force ? Optional.of("Remove secret-detail?") : Optional.empty();
         }
 
@@ -52,6 +59,7 @@ class ConfirmGuardTest {
         }
     }
 
+    private static final InternalError VM_ERROR = new InternalError("boom"); // the one kind that breaks nothing
     private static final String OPTION = ": cmd: an argument computed while running must not start with '-'";
     private static final String CONFIRM = ": cmd: needs confirmation";
 
@@ -60,6 +68,7 @@ class ConfirmGuardTest {
     private final Map<String, Object> vars = new HashMap<>();
     private final Set<String> flags = new HashSet<>();
     private UnaryOperator<List<Object>> rewrite = a -> a;
+    private boolean hidden;
     private int binds;
     private int given;
 
@@ -70,8 +79,10 @@ class ConfirmGuardTest {
         public ShellCommand instantiate(String n, List<Object> args) {
             if (!n.equals("cmd")) return k.registry.instantiate(n, args);
             binds++;
-            return real.instantiate(n, args);
+            ShellCommand bound = real.instantiate(n, args);
+            return hidden ? (in, out, ctx) -> bound.run(in, out, ctx) : bound;
         }
+        public boolean confirmsWhen(String n) { return real.confirmsWhen(n); }
     };
 
     ConfirmGuardTest() {
@@ -119,6 +130,7 @@ class ConfirmGuardTest {
         "-i$x         | r",
         "$x=$req      | --force",
         "$x=true      | --force",
+        "\"$x\"=true  | --force",
         "\"$x=\"$req  | --force",
         "$x           | --",
         "$(give $x)   | --remove",
@@ -165,10 +177,64 @@ class ConfirmGuardTest {
     }
 
     @Test
+    void aVirtualMachineErrorFromThePromptIsNotSwallowed() {
+        assertThatThrownBy(() -> run("cmd --company vm; echo next", Set.of(), Set.of())).isSameAs(VM_ERROR);
+        assertThat(k.errs).isEmpty();
+        assertThat(k.lines).isEmpty();
+    }
+
+    /** A wrapper that hides the interface, as a host's registry may add: whether it asks is unknown, so it is refused. */
+    @Test
+    void aCommandThatHidesItsPromptIsRefusedUnlessAnnounced() {
+        hidden = true;
+        String script = "cmd --company a";
+        assertRefused(run(script, Set.of(), Set.of()), script, CONFIRM);
+        k.errs.clear();
+        assertThat(run(script, Set.of(at(script, "cmd")), Set.of())).isZero();
+        assertThat(k.lines).containsExactly("ran a []");
+    }
+
+    @Test
+    void aRenamedBuiltinAsksUnderItsNewName() {
+        CommandRegistry renamed = new DefaultCommandRegistry()
+                .registerBuiltins(List.of(Cmd.class), List.of(Map.entry("cmd", "zap")));
+        assertThat(renamed.confirmsWhen("zap")).isTrue();
+        assertThat(renamed.confirmsWhen("cmd")).isFalse();
+        Interpreter in = new Interpreter(renamed, k.executor, k.stager, k.authorizer, k.auditor, k.limits);
+        var script = new ScriptParser(k.limits).parse("zap --company a; zap --remove");
+        var request = new Interpreter.Request("alice", vars, Map.of(), flags, Instant.now().plusSeconds(60), () -> false);
+
+        Plan plan = new Planner(renamed, k.authorizer, k.limits)
+                .plan("alice", script, ArgumentPlans.of(in, request, Set.of(), Set.of()));
+        assertThat(plan).isEqualTo(new Plan.Ok(List.of(new Item(Item.Kind.CONFIRM, "zap", "Remove secret-detail?")),
+                Set.of(new Position(17, 1, 18)), Set.of()));
+
+        assertThat(in.run(script, request, k.out).status()).isEqualTo(125);
+        assertThat(k.lines).containsExactly("ran a []");
+        assertThat(k.errs).containsExactly("1:18: zap: needs confirmation");
+    }
+
+    @Test
     void anErrorFromThePromptRefusesOnlyThatCommand() {
         assertThat(run("cmd --company error; echo next", Set.of(), Set.of())).isZero();
         assertThat(k.errs).containsExactly("1:1" + CONFIRM);
         assertThat(k.lines).containsExactly("next");
+    }
+
+    /** Jackson writes a {@code RawValue} as it stands, so it would bind as the option. */
+    @Test
+    void aHostObjectThatIsNoJsonValueIsRefused() {
+        for (Object o : List.of(new RawValue("--remove"), new RawValue("a"), new StringBuilder("--remove"), 'c')) {
+            k.errs.clear();
+            vars.put("x", o);
+            assertRefused(runAsked("cmd $x", "$x"), "cmd $x", OPTION);
+            k.errs.clear();
+            vars.put("l", List.of("a", o));
+            assertRefused(runAsked("cmd ...$l", "...$l"), "cmd ...$l", OPTION);
+        }
+        assertThat(binds).isZero();
+        vars.put("l", Arrays.asList(null, true, Map.of("a", 1), List.of(1), Record.of("a", 1)));
+        assertThat(runAsked("cmd ...$l", "...$l")).isZero();
     }
 
     @Test
