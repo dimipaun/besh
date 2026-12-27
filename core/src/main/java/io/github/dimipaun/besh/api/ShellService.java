@@ -8,6 +8,12 @@ import java.util.Set;
 public interface ShellService {
 
     /**
+     * The {@link #prepare} flag of a script that a host will run later, from its own job. Such a script cannot use
+     * {@code @path}, since handles expire. {@link #run} ignores the flag.
+     */
+    String DETACH = "detach";
+
+    /**
      * Plans a script without running it. Plan-time authorization covers every command, including
      * those inside blocks and substitutions. A denial is decided before any missing item is reported
      * (F50), and before any plan error other than a parse error. An {@link Prepared.Invalid} never names a
@@ -18,7 +24,10 @@ public interface ShellService {
      * @param vars the script variables
      * @param files path to handle map from the request; a value of {@code /dev/null} (the reserved
      *     {@code File: <path>=/dev/null}) discards that {@code @path} output
-     * @param flags request flags such as {@code errexit}, {@code nounset}, {@code pipefail}
+     * @param flags request flags such as {@code errexit}, {@code nounset}, {@code pipefail}. With {@link #DETACH},
+     *     the first {@code @path} in script order, input or output, is an {@link Prepared.Invalid}, decided after
+     *     denials and plan errors and before any missing item, and a {@link Prepared.Ready} is audited as one request
+     *     with status 0
      * @param confirmed true only after the protocol layer verified an HMAC token bound to this request
      *         (F17, F44); a caller-supplied flag is never trusted
      * @return {@link Prepared.Ready}, {@link Prepared.Invalid}, {@link Prepared.Denied} or

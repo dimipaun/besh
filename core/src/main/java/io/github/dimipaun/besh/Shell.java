@@ -41,7 +41,8 @@ import java.util.function.Supplier;
  * ceiling is sized for at least 512 KB). The caller blocks until it finishes; interrupting the caller cancels the run,
  * and so does a sink whose {@link ResultSink#cancelled} turns true. The shell never interrupts the caller.
  * Audit: a request refused at {@code prepare} (denied, invalid, missing items) is audited there with status
- * {@value #DENIED_STATUS} (denied), {@value #INVALID_STATUS} (invalid) or {@value #MISSING_STATUS} (missing); a
+ * {@value #DENIED_STATUS} (denied), {@value #INVALID_STATUS} (invalid) or {@value #MISSING_STATUS} (missing), and one
+ * that is ready to be detached ({@link ShellService#DETACH}) with status 0; a
  * {@code run} writes exactly one request entry, with the shell's exit status. A command that cannot run is never audited
  * as a command. The host {@link Authorizer} is wrapped so that a throw means deny.
  */
@@ -109,11 +110,12 @@ public final class Shell implements ShellService {
     public Prepared prepare(String user, String script, Map<String, Object> vars, Map<String, String> files,
             Set<String> flags, boolean confirmed) {
         Instant start = Instant.now();
-        int[] status = {-1}; // stays -1 for Ready; an escaping throwable is audited as a failure
+        boolean detach = flags.contains(DETACH);
+        int[] status = {-1}; // stays -1 for Ready, unless detached; an escaping throwable is audited as a failure
         Throwable failure = null;
         try {
-            Planned p = onEngine(() -> plan(user, script, vars, files, flags, confirmed), new AtomicBoolean(), () -> false);
-            status[0] = p.prepared instanceof Prepared.Ready ? -1 : refusalStatus(p.prepared);
+            Planned p = onEngine(() -> plan(user, script, vars, files, flags, confirmed, detach), new AtomicBoolean(), () -> false);
+            status[0] = p.prepared instanceof Prepared.Ready ? (detach ? 0 : -1) : refusalStatus(p.prepared);
             return p.prepared;
         } catch (Throwable t) {
             status[0] = MISSING_STATUS;
@@ -154,7 +156,7 @@ public final class Shell implements ShellService {
     }
 
     private Planned plan(String user, String script, Map<String, Object> vars, Map<String, String> files,
-            Set<String> flags, boolean confirmed) {
+            Set<String> flags, boolean confirmed, boolean detach) {
         Node.Script ast;
         try {
             ast = parser.parse(script);
@@ -172,6 +174,10 @@ public final class Shell implements ShellService {
             return new Planned(new Prepared.Invalid(i.message(), i.position().line(), i.position().column()), null);
         }
         Needs needs = Needs.of(ast);
+        if (detach && needs.firstPath != null) {
+            return new Planned(new Prepared.Invalid("a detached script cannot use @path", needs.firstPath.line(),
+                    needs.firstPath.column()), null);
+        }
         List<Item> missing = new ArrayList<>();
         for (String path : needs.paths) {
             if (!files.containsKey(path)) missing.add(new Item(Item.Kind.UPLOAD, path, null));
@@ -191,7 +197,7 @@ public final class Shell implements ShellService {
             boolean confirmed, ResultSink sink, AtomicBoolean cancelled, int[] refusal) {
         Map<String, Object> echo = validVars(vars);
         try {
-            Planned p = plan(user, script, vars, files, flags, confirmed);
+            Planned p = plan(user, script, vars, files, flags, confirmed, false);
             if (!(p.prepared instanceof Prepared.Ready)) {
                 refusal[0] = refusalStatus(p.prepared); // audited as refused even if the sink throws
                 sink.error(refusal(p.prepared));
