@@ -264,6 +264,24 @@ describe('prompts', () => {
       assert.equal((await p.end()).bodies[1], `Var: dir=${sent}\n\nx`);
     }
   });
+  test('JSON of any depth typed at a variable prompt does not end the program', T, async (t) => {
+    const arrays = (n) => '['.repeat(n) + ']'.repeat(n);
+    const objects = (n) => `${'{"a":'.repeat(n)}1${'}'.repeat(n)}`;
+    // 1000 levels are the most the package sends as JSON; the longest ones fill the 64 KiB a line may have
+    for (const [typed, isJson] of [[arrays(1000), true], [arrays(1001), false], [arrays(5000), false], [arrays(32 * 1024), false],
+      [objects(1000), true], [objects(1001), false], [objects(10_922), false]]) {
+      const p = await start(t, [missing(variableItem), ends(), ends()], { args: ['--raw'] });
+      p.type('x\n');
+      await p.sees(/JSON or text\): /);
+      p.type(`${typed}\n`);
+      await p.sees(/besh> /);
+      p.type('next\n');
+      await p.sees(/besh> /);
+      const r = await p.end();
+      assert.ok(r.bodies[1] === `Var: dir=${isJson ? typed : JSON.stringify(typed)}\n\nx`, `${typed.length} characters: ${r.bodies[1].slice(0, 40)}`);
+      assert.deepEqual([r.bodies.length, r.code], [3, 0]);
+    }
+  });
   test('EOF at a confirm prompt declines', T, async (t) => {
     const r = await pipe(t, [missing(confirmItem)], 'purge\n');
     assert.equal(r.bodies.length, 1);

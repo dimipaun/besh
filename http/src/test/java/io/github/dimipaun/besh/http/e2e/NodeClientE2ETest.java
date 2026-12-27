@@ -64,7 +64,7 @@ class NodeClientE2ETest {
         if (!done) {
             p.destroyForcibly().waitFor();
         }
-        assertThat(done && p.exitValue() == 0).as(String.join(" ", command) + "\n" + Files.readString(log, StandardCharsets.UTF_8)).isTrue();
+        assertThat(done && p.exitValue() == 0).as(String.join(" ", command) + (done ? "\n" : " timed out after 180 s\n") + Files.readString(log, StandardCharsets.UTF_8)).isTrue();
     }
 
     private static boolean has(String program) {

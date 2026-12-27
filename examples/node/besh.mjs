@@ -19,10 +19,9 @@ const textOf = (record) => (typeof record.line === 'string' && Object.keys(recor
 /** What the user typed for a variable: JSON, or else text. */
 function valueOf(typed) {
   try {
-    return JSON.parse(typed, (_key, value) => {
-      if (value === Infinity || value === -Infinity) throw new RangeError(); // 1e400: no JSON can carry what it became
-      return value;
-    });
+    const value = JSON.parse(typed);
+    new BeshClient({ endpoint: 'http://localhost/', vars: { value } }); // throws for what the package cannot send: 1e400, or over 1000 levels
+    return value;
   } catch { return typed; }
 }
 
