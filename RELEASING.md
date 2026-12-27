@@ -1,6 +1,6 @@
 # Releasing
 
-Artifacts: `io.github.dimipaun:besh-core` and `io.github.dimipaun:besh-http`, published to Maven Central by the Vanniktech Maven Publish plugin when a `v*` tag is pushed. Every step below is run by the owner; no agent touches the portal, the GPG key, the secrets or the tag.
+Artifacts: `io.github.dimipaun:besh-core` and `io.github.dimipaun:besh-http`, published to Maven Central by the Vanniktech Maven Publish plugin when a `v*` tag is pushed. The npm package `besh-client` is released separately: see [The JavaScript client](#the-javascript-client). Every step below is run by the owner; no agent touches the portal, the GPG key, the secrets or the tag.
 
 ## Owner steps (once)
 
@@ -28,6 +28,51 @@ gh release edit v0.2.0 --notes-file /tmp/release-notes.md
 Then sign in to https://central.sonatype.com, open Deployments, wait for the deployment to pass validation, check it holds `besh-core` and `besh-http` at the right version, signed, and click Publish. The release is manual on purpose: a Central release is irreversible (versions cannot be deleted or replaced), so a human looks at the staged artifacts first. Drop the deployment in the portal instead if something is wrong. The GitHub release is created before this manual Publish, so if you drop the deployment you must also delete the GitHub release and the tag (`gh release delete vX.Y.Z --cleanup-tag`).
 
 Local build: `./gradlew publishToMavenLocal` works with no key; signing is applied only when `signingInMemoryKey` is set. A non-SNAPSHOT `VERSION_NAME` without a key fails the build (fail closed). Pin check for that guard (both lines must behave as commented): `./gradlew help -PVERSION_NAME=1.0.0` fails with the signing message; `./gradlew help -PVERSION_NAME=1.0.0-SNAPSHOT` succeeds. The release workflow builds as SNAPSHOT and sets the release version only for the publish step.
+
+## The JavaScript client
+
+The npm package `besh-client` (`client/`) has its own version, its own notes in `client/CHANGELOG.md` and its own tags, `client-vX.Y.Z`; they do not match the `v*` of the Maven release. A release is staged first and goes live only when you approve it with 2FA. Every step here is yours too, and no npm token is stored in GitHub.
+
+### Owner steps (once)
+
+1. Once `client/` is complete on `main` (it has `test/e2e/browser.test.mjs`): `cp docs/pending-workflows/client*.yml .github/workflows/`, then commit and push. Copy both files: `client-release.yml` runs the checks of `client.yml`.
+2. Create a GitHub Environment named `npm` (Settings > Environments) with the deployment tag rule `client-v*` and yourself as required reviewer. It holds no secret. As with the Maven release, a tag on another commit runs that commit's own workflow file, so this rule and the reviewer, and then your approval on npm, are the real protection.
+3. Turn on 2FA for your npm account.
+4. Stage and approve 0.1.0 by hand, because npm accepts a trusted publisher only for a package that exists. **Do not push the tag `client-v0.1.0`**: it would start the workflow for a version that exists. This version has no provenance. From an up-to-date, clean checkout of `main`, with Node 22.14 or later and npm 11.15.0 or later:
+
+   ```
+   cd client
+   npm ci && npm test
+   npm login
+   npm stage publish      # prints the stage id; npm also makes a public 0.0.0-stage placeholder
+   ```
+
+   Then look at it and approve it as described below, and run `npm logout`: the login leaves a token on your machine. If you reject it, fix it on `main` and repeat this step, without a tag.
+
+### Before the second release: the trusted publisher
+
+Do this only when the next release is merged and ready to tag. **A new trusted publisher expires if its first publish does not succeed within 2 days**, and npm does not say whether a stage alone counts, so tag, stage and approve within that time. If it expires, delete it and add it again.
+
+On npmjs.com, open the settings of `besh-client` > Trusted Publisher > GitHub Actions, and enter user `dimipaun`, repository `besh`, workflow filename `client-release.yml`, environment `npm`. Leave `npm publish` and `npm dist-tag` unchecked under the allowed actions, so that the workflow can only stage. npm does not check these values when you save them; a wrong one shows up as a failed stage: delete the publisher, add it again and re-run the failed `stage` job, without a new tag. Once the first release from the workflow is live, choose "Require two-factor authentication and disallow tokens" under Publishing access.
+
+### Each release
+
+1. In `client/`, run `npm version X.Y.Z --no-git-tag-version` and write that version's section in `client/CHANGELOG.md`. Merge both.
+2. Tag the merged commit: `git switch main && git pull --ff-only`, check it with `git log -1`, then `git tag client-vX.Y.Z && git push origin client-vX.Y.Z`. The workflow refuses a tag that is not `client-v` plus the version in `client/package.json`, or a commit that is not on `main`.
+3. When the tests have passed, approve the `stage` job in GitHub. It uploads the version to npm's staging area and prints the stage id.
+4. Look at the staged version and approve it, as follows.
+
+### Look, then approve
+
+```
+npm stage list besh-client
+npm stage view <stage-id>        # the name and the version
+npm stage download <stage-id>    # the tarball: list it with `tar -tzf`; it holds dist, package.json, LICENSE, README.md and CHANGELOG.md
+npm stage approve <stage-id>     # asks for 2FA; `npm stage reject <stage-id>` drops it instead
+npm view besh-client dist-tags   # `latest` must be the new version
+```
+
+The Staged Packages tab on npmjs.com does the same. A published version cannot be replaced, so look first. Before you approve the first version staged by the workflow, look for "Provenance statement published" in the log of the `stage` job; npm's documentation does not say that a staged version gets provenance (U10). If you reject a version that the workflow staged, delete its tag (`git push origin --delete client-vX.Y.Z`), fix it on `main` and release the next version number.
 
 ## Verified against live documentation (U2), 2026-12-15
 
