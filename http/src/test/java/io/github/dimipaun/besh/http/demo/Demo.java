@@ -280,6 +280,7 @@ public final class Demo implements AutoCloseable {
     private static Besh besh(Limits limits, FileStager stager, Executor executor, int port) {
         return Besh.http(shell(limits, stager, executor))
                 .authenticator(AUTHENTICATOR)
+                .detacher((user, script, vars, flags) -> "job-1") // fixture 19 shows this id; nothing runs the job
                 .options(RequestOptions.defaults().withConfirmKey(KEY).withClock(CLOCK))
                 .transport(new JdkHttpTransport.Config(InetAddress.getLoopbackAddress(), port, "/besh", 1 << 20, 256, 2))
                 .pingAfter(Duration.ofMillis(500));

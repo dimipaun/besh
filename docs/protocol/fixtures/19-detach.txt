@@ -1,0 +1,36 @@
+# 19-detach: a script for the background (Detach). It is confirmed first, then the host answers with its id for the job, and nothing runs in the request. A script with an @path is a 400.
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Detach: true
+
+company --remove 101
+<<< 428
+Content-Type: application/json
+
+{"missing":[{"kind":"confirm","name":"company","prompt":"Remove company 101?","token":"<token>"}]}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Detach: true
+Confirm: <token>
+
+company --remove 101
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"detached","id":"job-1"}
+{"type":"end","status":0,"vars":{}}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Detach: true
+
+cat @./users.csv
+<<< 400
+Content-Type: application/json
+
+{"error":"a detached script cannot use @path","where":"script","line":1,"column":5}

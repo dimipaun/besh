@@ -173,7 +173,7 @@ public record DefaultLimits(long maxBodyBytes, int maxHeaderCount, int maxScript
         }
 
         /**
-         * Sets the most iterations of one loop.
+         * Sets the most loop iterations of one run, all loops and {@code each} elements together.
          *
          * @param v the value
          * @return this
@@ -184,7 +184,7 @@ public record DefaultLimits(long maxBodyBytes, int maxHeaderCount, int maxScript
         }
 
         /**
-         * Sets the longest a request may execute.
+         * Sets the longest a script may execute; see {@link Limits#maxExecutionTime()}.
          *
          * @param v the value
          * @return this

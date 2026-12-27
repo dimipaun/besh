@@ -11,6 +11,8 @@ import io.github.dimipaun.besh.api.Input;
 import io.github.dimipaun.besh.api.InputKind;
 import io.github.dimipaun.besh.api.Output;
 import io.github.dimipaun.besh.api.OutputKind;
+import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.api.ResultSink;
 import io.github.dimipaun.besh.api.ShellCommand;
 import io.github.dimipaun.besh.engine.exec.SyncExecutor;
 import io.github.dimipaun.besh.http.demo.Demo;
@@ -39,13 +41,17 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import picocli.CommandLine.Command;
@@ -222,6 +228,110 @@ class BeshTest {
             Reply no = preflight(plain.handler(), origin);
             assertThat(no.status).isEqualTo(403);
             assertThat(no.headers).doesNotContainKey("Access-Control-Allow-Origin");
+        }
+    }
+
+    private record Job(String user, String script, Map<String, Object> vars, Set<String> flags) {
+    }
+
+    /** The spec's acceptance test 9, then the job itself on a second shell with other limits. */
+    @Test
+    void aDetachedScriptIsConfirmedHandedOverOnceAndRunByTheJob() throws Exception {
+        var requests = new CopyOnWriteArrayList<Auditor.RequestEntry>();
+        var commands = new CopyOnWriteArrayList<Auditor.CommandEntry>();
+        Auditor auditor = new Auditor() {
+            @Override public void request(RequestEntry e) {
+                requests.add(e);
+            }
+            @Override public void command(CommandEntry e) {
+                commands.add(e);
+            }
+        };
+        var jobs = new CopyOnWriteArrayList<Job>();
+        String script = "company --remove $id";
+        String headers = "Var: id=101\nSet: errexit\n";
+        try (Besh besh = Besh.http(companies(DefaultLimits.defaults(), auditor)).authenticator(Demo.AUTHENTICATOR)
+                .detacher((user, text, vars, flags) -> {
+                    jobs.add(new Job(user, text, vars, flags));
+                    return "job-" + jobs.size();
+                })) {
+            int port = besh.start();
+            String foreground = token(post(port, headers + "\n" + script));
+            String detached = token(post(port, headers + "Detach: true\n\n" + script));
+            token(post(port, headers + "Detach: true\nConfirm: " + foreground + "\n\n" + script)); // asked again
+            token(post(port, headers + "Confirm: " + detached + "\n\n" + script));
+            assertThat(jobs).isEmpty();
+            requests.clear(); // the four refusals
+
+            var r = post(port, headers + "Detach: true\nConfirm: " + detached + "\n\n" + script);
+            assertThat(r.statusCode()).isEqualTo(200);
+            assertThat(r.body()).isEqualTo("{\"type\":\"detached\",\"id\":\"job-1\"}\n"
+                    + "{\"type\":\"end\",\"status\":0,\"vars\":{\"id\":101}}\n");
+        }
+        assertThat(jobs).containsExactly(new Job("alice", script, Map.of("id", 101), Set.of("errexit")));
+        assertThat(requests).singleElement().satisfies(e -> assertThat(e.status()).isZero());
+        assertThat(commands).as("nothing ran in the request").isEmpty();
+
+        Shell jobShell = companies(DefaultLimits.builder().maxExecutionTime(Duration.ofHours(1)).build(), auditor);
+        Job job = jobs.getFirst();
+        var out = new ArrayList<Object>();
+        jobShell.run(job.user(), job.script(), job.vars(), Map.of(), job.flags(), true, new ResultSink() {
+            @Override public boolean record(Record r) {
+                return out.add(r.fields());
+            }
+            @Override public void error(String message) {
+                out.add(message);
+            }
+            @Override public void file(String name, String url) {
+                out.add(name);
+            }
+            @Override public void end(int status, Map<String, Object> vars) {
+                out.add(status);
+            }
+        });
+        assertThat(out).containsExactly(Map.of("removed", 101), 0);
+        assertThat(requests).as("the hand-over and the run").hasSize(2).allSatisfy(e -> {
+            assertThat(e.script()).isEqualTo(script);
+            assertThat(e.status()).isZero();
+        });
+        assertThat(commands).hasSize(1);
+    }
+
+    private static Shell companies(Limits limits, Auditor auditor) {
+        return Shell.builder().command(Demo.Company.class).authorizer(AllowListAuthorizer.of("company")).limits(limits)
+                .auditor(auditor).build();
+    }
+
+    private static String token(HttpResponse<String> r) {
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(428);
+        Matcher m = Pattern.compile("\"token\":\"([^\"]+)\"").matcher(r.body());
+        assertThat(m.find()).isTrue();
+        return m.group(1);
+    }
+
+    @Test
+    void theDetacherReachesTheMountedHandlerAndWithoutOneDetachIs400() throws Exception {
+        var scripts = new ArrayList<String>();
+        try (Besh with = demo().detacher((user, script, vars, flags) -> {
+            scripts.add(script);
+            return "job-1";
+        }); Besh none = demo().detacher(null); Besh plain = demo()) {
+            ProtocolHandler handler = with.handler();
+            Reply yes = new Reply();
+            callBody(handler, "Detach: true\n\nusers", yes);
+            assertThat(yes.status).isEqualTo(200);
+            assertThat(yes.text()).contains("\"id\":\"job-1\"").doesNotContain("alice");
+            for (Besh without : List.of(none, plain)) {
+                Reply no = new Reply();
+                callBody(without.handler(), "Detach: true\n\nusers", no);
+                assertThat(no.status).isEqualTo(400);
+                assertThat(no.text()).contains("\"where\":\"header\"");
+            }
+            with.close();
+            Reply closed = new Reply();
+            callBody(handler, "Detach: true\n\nusers", closed);
+            assertThat(closed.status).as("after close").isEqualTo(500);
+            assertThat(scripts).containsExactly("users");
         }
     }
 
@@ -460,9 +570,13 @@ class BeshTest {
     }
 
     private static void call(ProtocolHandler handler, String script, Reply reply) throws IOException {
+        callBody(handler, "\n" + script, reply);
+    }
+
+    private static void callBody(ProtocolHandler handler, String body, Reply reply) throws IOException {
         handler.handle("POST", ProtocolHandler.headers(Map.of("Authorization", List.of(Demo.TOKEN),
                 "Content-Type", List.of("application/x-besh"))),
-                new ByteArrayInputStream(("\n" + script).getBytes(StandardCharsets.UTF_8)), reply);
+                new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)), reply);
     }
 
     private interface Task {
@@ -493,7 +607,11 @@ class BeshTest {
     }
 
     private static HttpResponse<String> post(Demo demo, String body) throws Exception {
-        return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(demo.base() + "/besh"))
+        return post(demo.port(), body);
+    }
+
+    private static HttpResponse<String> post(int port, String body) throws Exception {
+        return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/besh"))
                 .header("Authorization", Demo.TOKEN).header("Content-Type", "application/x-besh")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
     }

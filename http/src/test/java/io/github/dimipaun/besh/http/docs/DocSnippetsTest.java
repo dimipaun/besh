@@ -13,16 +13,21 @@ import io.github.dimipaun.besh.api.Output;
 import io.github.dimipaun.besh.api.OutputKind;
 import io.github.dimipaun.besh.api.Context;
 import io.github.dimipaun.besh.api.Record;
+import io.github.dimipaun.besh.api.ResultSink;
 import io.github.dimipaun.besh.api.ShellCommand;
+import io.github.dimipaun.besh.api.ShellService;
 import io.github.dimipaun.besh.engine.exec.VirtualThreadExecutor;
 import io.github.dimipaun.besh.http.Besh;
 import io.github.dimipaun.besh.http.protocol.request.RequestOptions;
+import io.github.dimipaun.besh.record.RecordJson;
 import io.github.dimipaun.besh.security.AllowListAuthorizer;
 import io.github.dimipaun.besh.security.DefaultLimits;
 import io.github.dimipaun.besh.spi.Auditor;
 import io.github.dimipaun.besh.spi.Authenticator;
 import io.github.dimipaun.besh.spi.Authorizer;
 import io.github.dimipaun.besh.spi.ContextPropagator;
+import io.github.dimipaun.besh.spi.Detacher;
+import io.github.dimipaun.besh.spi.Limits;
 import io.github.dimipaun.besh.spi.ParsePolicy;
 import java.io.IOException;
 import java.net.URI;
@@ -38,8 +43,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.Predicate;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
@@ -332,6 +344,130 @@ class DocSnippetsTest {
         }
     }
 
+    // snippet: jobs
+    /** Your storage for finished jobs. */
+    interface JobStore {
+        void save(String id, String user, String output, int status); // status -1: the run failed without a result
+    }
+
+    /**
+     * Runs detached scripts, two at a time. Waiting jobs are only in memory, so a restart loses them. It does NOT refuse
+     * duplicates: a request that a client repeats becomes a second job.
+     */
+    static class BackgroundJobs implements Detacher, AutoCloseable {
+        private final ShellService shell; // same commands, policy and authorizer as the shell that serves the requests
+        private final JobStore store;
+        private final ExecutorService workers = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(100)); // when it is full, detach throws and the client gets a 500
+
+        BackgroundJobs(ShellService shell, JobStore store) {
+            this.shell = shell;
+            this.store = store;
+        }
+
+        @Override
+        public String detach(String user, String script, Map<String, Object> vars, Set<String> flags) {
+            String id = UUID.randomUUID().toString();
+            workers.execute(() -> {
+                JobOutput output = new JobOutput();
+                try {
+                    // confirmed = true is right only because besh handed this exact script to detach
+                    shell.run(user, script, vars, Map.of(), flags, true, output);
+                } finally {
+                    Thread.interrupted(); // a cancelled run leaves the flag set, which could break the save
+                    store.save(id, user, output.text.toString(), output.status);
+                }
+            });
+            return id;
+        }
+
+        @Override
+        public void close() {
+            workers.shutdownNow(); // drops the waiting jobs and interrupts the running ones
+        }
+    }
+
+    /** Keeps the first million characters of a job's output and drops the rest; the job itself goes on. */
+    static class JobOutput implements ResultSink {
+        private static final int MAX_CHARS = 1_000_000;
+        final StringBuilder text = new StringBuilder();
+        int status = -1;
+
+        private void add(String line) {
+            int room = MAX_CHARS - text.length();
+            text.append(line, 0, Math.min(line.length(), room));
+            if (text.length() < MAX_CHARS) {
+                text.append('\n');
+            }
+        }
+
+        @Override
+        public boolean record(Record record) {
+            add(RecordJson.toJson(record));
+            return true;
+        }
+
+        @Override
+        public void error(String message) {
+            add("error: " + message);
+        }
+
+        @Override
+        public void file(String name, String downloadUrl) {
+            // never called: a detached script cannot use @path
+        }
+
+        @Override
+        public void end(int status, Map<String, Object> variables) {
+            this.status = status;
+        }
+    }
+    // end snippet
+
+    private record Saved(String id, String user, String output, int status) {
+    }
+
+    @Test
+    void embeddingBackgroundJobs() throws Exception {
+        assertThat(javaBlocks("docs/embedding.md")).contains(snippets().get("jobs"), snippets().get("jobwiring"));
+        Authorizer authorizer = AllowListAuthorizer.of("company");
+        Authenticator authenticator = h -> Optional.of("alice");
+        var saved = new CompletableFuture<Saved>();
+        JobStore store = (id, user, output, status) -> saved.complete(new Saved(id, user, output, status));
+        // snippet: jobwiring
+        Function<Limits, Shell> shells = limits -> Shell.builder() // one recipe, so the two differ only in their limits
+                .command(Company.class)
+                .authorizer(authorizer)
+                .limits(limits)
+                .build();
+        Shell shell = shells.apply(DefaultLimits.defaults());
+        Shell jobShell = shells.apply(DefaultLimits.builder().maxExecutionTime(Duration.ofHours(2)).build());
+        BackgroundJobs jobs = new BackgroundJobs(jobShell, store);
+        Besh besh = Besh.http(shell).authenticator(authenticator).detacher(jobs);
+        // end snippet
+        try (besh; jobs) {
+            int port = besh.start();
+            String asked = postBody(port, "Var: id=5\nDetach: true\n\ncompany --remove $id");
+            assertThat(asked).contains("\"prompt\":\"Remove 5?\"");
+            String token = asked.replaceAll("(?s).*\"token\":\"([^\"]+)\".*", "$1");
+            assertThat(saved).isNotDone();
+            String queued = postBody(port, "Var: id=5\nDetach: true\nConfirm: " + token + "\n\ncompany --remove $id");
+            Saved job = saved.get(40, TimeUnit.SECONDS);
+            assertThat(queued).contains("{\"type\":\"detached\",\"id\":\"" + job.id() + "\"}").doesNotContain("removed");
+            assertThat(job).isEqualTo(new Saved(job.id(), "alice", "{\"line\":\"removed 5\"}\n", 0));
+        }
+    }
+
+    @Test
+    void theJobOutputOfTheExampleIsBounded() {
+        JobOutput output = new JobOutput();
+        for (int i = 0; i < 5; i++) {
+            assertThat(output.record(Record.text("x".repeat(300_000)))).isTrue();
+            output.error("y".repeat(300_000));
+        }
+        assertThat(output.text).hasSize(1_000_000);
+    }
+
     // snippet: roleauthorizer
     /** Your existing permission model, seen through one method. It must answer from memory (a cache), not a remote call. */
     interface PermissionDirectory {
@@ -457,7 +593,7 @@ class DocSnippetsTest {
         String protocol = Files.readString(ROOT.resolve("docs/protocol.md"));
         // events, request headers and 428 kinds the guide names; each must be in the guide AND in the protocol
         for (String name : List.of("out", "err", "end", "file", "candidate", "localFile", "ping", "Var", "File", "Set",
-                "Confirm", "Render", "Complete", "variable", "confirm", "end.vars")) {
+                "Confirm", "Render", "Complete", "Detach", "detached", "variable", "confirm", "end.vars")) {
             assertThat(guide).as("guide names " + name).contains("`" + name + "`");
             assertThat(protocol).as("protocol has " + name).contains("`" + name + "`");
         }

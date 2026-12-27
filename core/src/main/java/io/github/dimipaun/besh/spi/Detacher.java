@@ -12,9 +12,10 @@ import java.util.Set;
  *
  * <p><b>What the host must keep.</b> The user, the script, the variables and the flags, all unchanged, and the fact
  * that the script was confirmed: every script handed over either needs no confirmation or was confirmed by this user.
- * The job calls {@link ShellService#run} with exactly these values and {@code confirmed} = true. Running it as another
- * user, or with another script, other variables or other flags, runs something nobody checked or confirmed.
- * {@code confirmed} = true is right only for a script received through this method.
+ * The job calls {@link ShellService#run} with exactly these values, an empty {@code files} map (a detached script has
+ * no {@code @path}) and {@code confirmed} = true. That call does not limit the output: the job's sink must. Running
+ * it as another user, or with another script, other variables or other flags, runs something nobody checked or
+ * confirmed. {@code confirmed} = true is right only for a script received through this method.
  *
  * <p><b>Rights can change while the job waits.</b> {@code run} plans and authorizes the script again, but the
  * confirmation proves only that the user confirmed this script, not which prompts they saw. If the user's rights, the
