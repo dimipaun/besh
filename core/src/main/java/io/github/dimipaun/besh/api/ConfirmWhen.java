@@ -10,7 +10,8 @@ import java.util.Optional;
  * <p>What besh guarantees:
  * <ul>
  *   <li>The script is planned before any of it runs. When all arguments are known then, the method is asked with
- *       them. When some are computed while running ({@code $(...)}, a variable the script binds, a spread), it is
+ *       them, unless the authorizer refuses them: then nothing is bound and besh shows the annotation's text or a
+ *       fixed one, because the authorizer may allow them by the time the confirmed request arrives. When some are computed while running ({@code $(...)}, a variable the script binds, a spread), it is
  *       asked with the placeholder {@code <computed>} in their place, or with {@code 0} where that text does not
  *       bind; besh then shows the returned text or a generic one, or nothing when the method returns empty.</li>
  *   <li>It is asked again on the instance that is about to run. A prompt that planning did not announce for that
