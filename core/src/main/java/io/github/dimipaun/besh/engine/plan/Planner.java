@@ -2,18 +2,25 @@ package io.github.dimipaun.besh.engine.plan;
 
 import io.github.dimipaun.besh.api.CommandInfo;
 import io.github.dimipaun.besh.api.CommandRegistry;
+import io.github.dimipaun.besh.api.ConfirmWhen;
 import io.github.dimipaun.besh.api.InputKind;
 import io.github.dimipaun.besh.api.OutputKind;
+import io.github.dimipaun.besh.api.ShellCommand;
 import io.github.dimipaun.besh.api.ShellService.Item;
+import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.lang.ast.Node;
 import io.github.dimipaun.besh.lang.ast.Node.*;
 import io.github.dimipaun.besh.spi.Authorizer;
 import io.github.dimipaun.besh.spi.Limits;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -25,6 +32,7 @@ import java.util.Set;
  */
 public final class Planner {
     private static final String CONVERTER = "t2r";
+    private static final String COMPUTED = "<computed>";
     private final CommandRegistry registry;
     private final Authorizer authorizer;
     private final Limits limits;
@@ -48,9 +56,169 @@ public final class Planner {
      * </ul>
      * The registry is read once per name as typed; that one {@link CommandInfo} serves authorization, the kind
      * checks, the converter hint and the confirmation prompt.
+     *
+     * <p>This looks at no arguments: a {@link ConfirmWhen} command gets no item, so the run refuses its prompt.
      */
     public Plan plan(String user, Node.Script script) {
         List<Command> commands = new ArrayList<>();
+        Map<String, CommandInfo> infos = new HashMap<>();
+        Plan refused = refuse(user, script, commands, infos);
+        if (refused != null) return refused;
+        List<Item> confirms = new ArrayList<>();
+        for (Command c : commands) {
+            CommandInfo info = infos.get(c.name());
+            info.confirmPrompt()
+                    .ifPresent(prompt -> confirms.add(new Item(Item.Kind.CONFIRM, info.name(), prompt)));
+        }
+        return new Plan.Ok(confirms);
+    }
+
+    /**
+     * Plans as {@link #plan(String, Node.Script)} does, then binds the arguments known before the run. An argument
+     * error is {@link Plan.Invalid} at its command, for every command, and comes only after the whole script was
+     * authorized and checked (F50). A {@link ConfirmWhen} command gets an item when its bound options ask, or may
+     * ask once the computed arguments are known, and also when the authorizer refuses its arguments, which binds
+     * nothing and is no error: the authorizer may allow them when the confirmed request is planned afresh (D28).
+     *
+     * @param user the authenticated user
+     * @param script the parsed script
+     * @param args what is known of the arguments of this script's commands
+     * @return the verdict; {@link Plan.Ok} carries the positions the run needs for its own check
+     */
+    public Plan plan(String user, Node.Script script, PlanArguments args) {
+        List<Command> commands = new ArrayList<>();
+        Map<String, CommandInfo> infos = new HashMap<>();
+        Plan refused = refuse(user, script, commands, infos);
+        if (refused != null) return refused;
+
+        List<Item> confirms = new ArrayList<>();
+        Set<Position> asked = new HashSet<>();
+        Set<Position> computed = new HashSet<>();
+        long promptBytes = 0;
+        for (Command c : commands) {
+            if (args.expired()) return new Plan.Invalid("planning exceeds the time limit", c.position());
+            CommandInfo info = infos.get(c.name());
+            String name = info.name();
+            boolean confirmsWhen = registry.confirmsWhen(name);
+            // stands in for a prompt that is unknown, misleading or too long
+            String fallback = info.confirmPrompt()
+                    .orElse(name + ": arguments are computed while running; it may need confirmation");
+            String pastLimit = fallback;
+            Optional<String> prompt = Optional.empty();
+            Optional<List<Object>> known = args.known(c);
+            if (known.isPresent()) {
+                try {
+                    List<Object> list = Objects.requireNonNull(registry.rewrite(name, known.get()));
+                    if (mayRun(user, name, list)) {
+                        ShellCommand bound = registry.instantiate(name, list);
+                        if (confirmsWhen) prompt = ask(bound, fallback);
+                    } else if (confirmsWhen) { // the authorizer may allow it when the confirmed request arrives (D28)
+                        pastLimit = info.confirmPrompt().orElse(name + ": it may need confirmation");
+                        prompt = Optional.of(pastLimit);
+                    }
+                } catch (RuntimeException e) {
+                    return new Plan.Invalid(name + ": " + explain(name, e), c.position());
+                }
+            } else if (confirmsWhen) {
+                List<Word> words = args.computed(c);
+                words.forEach(w -> computed.add(w.position()));
+                // no computed word: a known part failed to expand, and would again
+                Optional<List<Object>> list = words.isEmpty() ? Optional.empty() : args.standIn(c, COMPUTED);
+                Optional<ShellCommand> bound = list.flatMap(l -> bind(name, l));
+                if (bound.isPresent()) {
+                    prompt = ask(bound.get(), fallback);
+                } else {
+                    if (list.isPresent()) list = args.standIn(c, "0"); // an integer option, say (D27)
+                    bound = list.flatMap(l -> bind(name, l));
+                    // never the command's own text, which would show a false 0
+                    prompt = bound.isPresent() ? ask(bound.get(), fallback).map(p -> fallback) : Optional.of(fallback);
+                }
+                if (list.isEmpty()) {
+                    c.args().stream().filter(w -> !literal(w)).forEach(w -> computed.add(w.position()));
+                }
+            }
+            if (prompt.isPresent()) { // F70: once past the limit it stays past it
+                if (promptBytes <= limits.maxOutputBytes()) {
+                    promptBytes += prompt.get().getBytes(StandardCharsets.UTF_8).length;
+                }
+                if (promptBytes > limits.maxOutputBytes()) prompt = Optional.of(pastLimit);
+            }
+            prompt.or(info::confirmPrompt).ifPresent(text -> {
+                confirms.add(new Item(Item.Kind.CONFIRM, name, text));
+                asked.add(c.position());
+            });
+        }
+        return new Plan.Ok(confirms, asked, computed);
+    }
+
+    /** The argument check on its own copy of the list, so an authorizer that edits it changes nothing; a throw denies. */
+    private boolean mayRun(String user, String name, List<Object> args) {
+        try {
+            return authorizer.mayRun(user, name, new ArrayList<>(args));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** The text for an argument error; never the exception's own message, which may echo a value. */
+    private String explain(String name, RuntimeException error) {
+        try {
+            String text = registry.explain(name, error);
+            if (text != null) return text;
+        } catch (RuntimeException e) {
+            // the fixed text below
+        }
+        return "invalid arguments";
+    }
+
+    /** Binds a list that holds placeholders; empty when it does not bind, which is never an error of the script. */
+    private Optional<ShellCommand> bind(String name, List<Object> args) {
+        try {
+            return Optional.ofNullable(registry.instantiate(name, Objects.requireNonNull(registry.rewrite(name, args))));
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) { // an Error too: a host converter may assert on the placeholder, and the real value may bind
+            return Optional.empty();
+        }
+    }
+
+    /** The command's question, empty when it needs none, or {@code fallback} when it fails to say (F73) or the text is blank. */
+    private static Optional<String> ask(ShellCommand bound, String fallback) {
+        try {
+            return ((ConfirmWhen) bound).confirmPrompt().map(p -> p.isBlank() ? fallback : p);
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) { // an Error from host code (AssertionError...) must not count as "no confirmation" either
+            return Optional.of(fallback);
+        }
+    }
+
+    private static boolean literal(Word w) {
+        return w.parts().stream().allMatch(Planner::literal);
+    }
+
+    /** Whether the user reads the part's value in the script itself. No default branch, as in {@link #walk}. */
+    private static boolean literal(WordPart p) {
+        return switch (p) {
+            case Literal l -> true;
+            case SingleQuoted q -> true;
+            case DoubleQuoted d -> d.parts().stream().allMatch(Planner::literal);
+            case RecordLiteral r -> r.entries().stream().allMatch(e -> literal(e.key()) && literal(e.value()));
+            case ListLiteral l -> l.items().stream().allMatch(Planner::literal);
+            case Variable v -> false;
+            case BracedVariable v -> false;
+            case CommandSubstitution s -> false;
+            case Spread s -> false;
+            case PathRef r -> false;
+            case Block b -> false;
+        };
+    }
+
+    /**
+     * The checks that need no arguments. Returns null when all pass, with every command of the script in
+     * {@code commands} and what the registry says of each name in {@code infos}.
+     */
+    private Plan refuse(String user, Node.Script script, List<Command> commands, Map<String, CommandInfo> infos) {
         List<Pipeline> pipelines = new ArrayList<>();
         walk(script, commands, pipelines);
 
@@ -58,7 +226,6 @@ public final class Planner {
         commands.forEach(c -> names.add(c.name()));
         String converter = registry.builtin(CONVERTER);
         names.add(converter);
-        Map<String, CommandInfo> infos = new HashMap<>();
         for (String n : names) registry.find(n).ifPresent(i -> infos.put(n, i));
 
         Set<String> denied = new LinkedHashSet<>();
@@ -84,13 +251,7 @@ public final class Planner {
                 }
             }
         }
-        List<Item> confirms = new ArrayList<>();
-        for (Command c : commands) {
-            CommandInfo info = infos.get(c.name());
-            info.confirmPrompt()
-                    .ifPresent(prompt -> confirms.add(new Item(Item.Kind.CONFIRM, info.name(), prompt)));
-        }
-        return new Plan.Ok(confirms);
+        return null;
     }
 
     /** Only called once every command is allowed, so every name in a message is one the user may run. */
