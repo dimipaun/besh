@@ -66,11 +66,16 @@ async function read(path: string, maxBytes: number): Promise<Uint8Array<ArrayBuf
 
 /** Writes the body to a temporary file and puts that at `target`, where `existing` was when the user was asked. */
 async function save(
-  res: Response, target: string, existing: Stats | undefined, maxBytes: number, signal: AbortSignal,
+  res: Response, { folder, name, target, existing, maxBytes, signal }: {
+    folder: string; name: string; target: string; existing: Stats | undefined; maxBytes: number; signal: AbortSignal;
+  },
 ): Promise<string | undefined> {
   const reader = res.body?.getReader();
   const temporary = join(dirname(target), `.besh-${randomUUID()}.tmp`);
   try {
+    // A folder on the path can have become a symlink since the first check.
+    // shortcut: one that does so between this check and the open still leads outside; to close that, Node needs an openat.
+    if (await pathIn(folder, name) !== target) return BAD_PATH;
     const file = await open(temporary, 'wx', 0o600);
     let now: Stats | undefined;
     try {
@@ -96,12 +101,13 @@ async function save(
     return (error as NodeJS.ErrnoException).code === 'EEXIST' ? EXISTS : NO_WRITE;
   } finally {
     reader?.cancel().catch(() => {});
-    await unlink(temporary).catch(() => {}); // it is gone after a rename
+    await unlink(temporary).catch(() => {}); // it is gone after a rename, and stays behind if its folder was renamed meanwhile
   }
 }
 
 /** Reads and writes the files a script names, in one folder. For the `files` option of `BeshClient`. */
-export function localFiles({ folder, overwrite, maxBytes = 50 * 1024 * 1024 }: LocalFilesOptions): FileTransfer {
+export function localFiles(options: LocalFilesOptions): FileTransfer {
+  const { folder, overwrite, maxBytes = 50 * 1024 * 1024 } = options;
   if (typeof folder !== 'string' || !folder) throw new TypeError('folder must be a path');
   if (overwrite !== undefined && typeof overwrite !== 'function') throw new TypeError('overwrite must be a function');
   if (typeof maxBytes !== 'number' || !(maxBytes > 0)) throw new TypeError('maxBytes must be a number above 0');
@@ -141,13 +147,17 @@ export function localFiles({ folder, overwrite, maxBytes = 50 * 1024 * 1024 }: L
       if (existing) {
         if (!existing.isFile()) return NOT_FILE;
         if (signal.aborted) return DOWNLOAD_FAILED;
-        if (await overwrite?.(oneLine(name)) !== true) return EXISTS; // its own error is the only one that leaves here
+        if (await overwrite?.call(options, oneLine(name)) !== true) return EXISTS; // its own error is the only one that leaves here
       }
       let res;
-      try { res = await send(url, { signal }); } catch { return DOWNLOAD_FAILED; }
-      if (res.ok && !(Number(res.headers.get('content-length')) > maxBytes)) return save(res, target, existing, maxBytes, signal);
+      // Uncompressed, because `fetch` gives a compressed body that was cut short as if it were whole.
+      try { res = await send(url, { headers: { 'Accept-Encoding': 'identity' }, signal }); } catch { return DOWNLOAD_FAILED; }
+      const whole = res.status === 200 && (res.headers.get('content-encoding') ?? 'identity').toLowerCase() === 'identity';
+      if (whole && !(Number(res.headers.get('content-length')) > maxBytes)) {
+        return save(res, { folder: root, name, target, existing, maxBytes, signal });
+      }
       discard(res);
-      return res.ok ? TOO_LARGE : DOWNLOAD_FAILED;
+      return whole ? TOO_LARGE : DOWNLOAD_FAILED;
     },
   };
 }

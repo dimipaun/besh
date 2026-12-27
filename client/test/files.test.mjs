@@ -10,6 +10,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { localFiles } from '../dist/files.js';
 import { BeshClient } from '../dist/index.js';
 import { stageUrl } from '../dist/stage.js';
@@ -130,10 +131,11 @@ test('the headers and fetch of the client are not used for file URLs', async (t)
   assert.equal((await client.run('cat @a > @out')).files[0].saved, true);
   assert.deepEqual(own, Array(2).fill(`${e.base}/besh`));
   assert.equal(real.mock.callCount(), 2);
-  for (const { arguments: [url, init] } of real.mock.calls) {
+  const headers = [undefined, { 'Accept-Encoding': 'identity' }]; // of the upload and of the download: nothing else
+  real.mock.calls.forEach(({ arguments: [url, init] }, i) => {
     assert.equal(url, e.url);
-    assert.deepEqual([init.redirect, init.credentials, init.headers], ['error', 'omit', undefined]);
-  }
+    assert.deepEqual([init.redirect, init.credentials, init.headers], ['error', 'omit', headers[i]]);
+  });
   for (const { headers } of e.seen) assert.deepEqual([headers.authorization, headers['x-own']], [undefined, undefined]);
 });
 
@@ -230,6 +232,25 @@ test('a symlinked folder does not lead outside, also to a sibling with the same 
   }
 });
 
+test('a folder that becomes a symlink during the prompt or before the headers does not lead outside', async (t) => {
+  for (const when of ['question', 'headers']) {
+    for (const existing of when === 'question' ? [true] : [true, false]) {
+      const outside = folder(t);
+      const swap = () => { renameSync(e.at('d'), e.at('moved')); symlinkSync(outside, e.at('d')); };
+      const e = await env(t, {
+        overwrite: () => { if (when === 'question') swap(); return true; },
+        stage: (req, res) => { if (when === 'headers') swap(); res.end('mine'); },
+      });
+      mkdirSync(e.at('d'));
+      if (existing) writeFileSync(e.at('d/out'), 'old');
+      assert.equal(await e.down('d/out'), PATH, when);
+      assert.deepEqual([readdirSync(outside), readdirSync(e.dir)], [[], ['d', 'moved']]);
+      assert.deepEqual(readdirSync(e.at('moved')), existing ? ['out'] : []);
+      if (existing) assert.equal(readFileSync(e.at('moved/out'), 'utf8'), 'old');
+    }
+  }
+});
+
 test('a FIFO or a folder is refused without blocking', T, async (t) => {
   const e = await env(t, { overwrite: () => assert.fail('overwrite') });
   execFileSync('mkfifo', [e.at('fifo')]);
@@ -309,6 +330,29 @@ test('an empty file goes up and comes down', async (t) => {
   assert.equal(readFileSync(e.at('o')).length, 0);
 });
 
+test('only a 200 is a complete download, while any 2xx ends an upload', async (t) => {
+  for (const status of [201, 202, 203, 204, 205, 206]) {
+    const e = await env(t, { overwrite: () => true, stage: (req, res) => { res.statusCode = status; res.end(status === 204 || status === 205 ? undefined : 'part'); } });
+    writeFileSync(e.at('old'), 'old');
+    assert.deepEqual([await e.up('old'), await e.down('old'), await e.down('new')], [undefined, DOWN, DOWN], String(status));
+    assert.deepEqual([readdirSync(e.dir), readFileSync(e.at('old'), 'utf8')], [['old'], 'old']);
+  }
+});
+
+test('a compressed download is not asked for and is refused', async (t) => {
+  const zipped = gzipSync('x'.repeat(100_000));
+  let encoding, body;
+  const e = await env(t, { stage: (req, res) => { res.setHeader('Content-Encoding', encoding); res.end(body); } });
+  for ([encoding, body] of [['gzip', zipped.subarray(0, -20)], ['gzip', zipped], ['GZIP', zipped], ['identity, gzip', zipped], ['unknown', 'x']]) {
+    assert.equal(await e.down('out'), DOWN, encoding);
+    assert.deepEqual(readdirSync(e.dir), []);
+  }
+  [encoding, body] = ['Identity', 'plain'];
+  assert.equal(await e.down('out'), undefined);
+  assert.equal(readFileSync(e.at('out'), 'utf8'), 'plain');
+  for (const { headers } of e.seen) assert.equal(headers['accept-encoding'], 'identity');
+});
+
 test('a file of several blocks keeps its bytes', async (t) => {
   const bytes = Buffer.from(Array.from({ length: 300_001 }, (_, i) => i * 7 % 251));
   const e = await env(t, { maxBytes: bytes.length, stage: (req, res) => res.end(req.method === 'GET' ? bytes : '') });
@@ -351,6 +395,7 @@ test('a body that is not read to its end is cancelled', async (t) => {
   let answer;
   t.mock.method(globalThis, 'fetch', async () => answer);
   for (const [method, status, headers, reason] of [['up', 500, {}, UP], ['up', 200, {}, undefined], ['down', 404, {}, DOWN],
+    ['down', 206, {}, DOWN], ['down', 200, { 'Content-Encoding': 'gzip' }, DOWN],
     ['down', 200, { 'Content-Length': '11' }, LARGE], ['down', 200, {}, LARGE], ['down', 200, {}, NO_WRITE]]) {
     if (reason === NO_WRITE && process.getuid?.() === 0) continue; // root can write anywhere
     let cancelled = false;
@@ -389,6 +434,14 @@ test('an overwrite that is missing, false or "yes" keeps the file and fetches no
     assert.equal(await e.down('./out'), EXISTS);
     assert.deepEqual([e.seen, readdirSync(e.dir), readFileSync(e.at('out'), 'utf8')], [[], ['out'], 'old']);
   }
+});
+
+test('overwrite is called on the options object', async (t) => {
+  const e = await env(t);
+  writeFileSync(e.at('out'), 'old');
+  const options = { folder: e.dir, answer: true, overwrite() { return this.answer; } };
+  const signal = new AbortController().signal;
+  assert.equal(await localFiles(options).download('out', e.url, { endpoint: `${e.base}/besh`, signal }), undefined);
 });
 
 test('overwrite gets the name on one line, before anything is fetched, and only for a file that exists', async (t) => {
