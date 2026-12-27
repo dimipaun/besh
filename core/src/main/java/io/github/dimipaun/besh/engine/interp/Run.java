@@ -20,6 +20,7 @@ import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Evaluates statements in one variable scope. {@code checked} is true where errexit must not fire (conditions
@@ -256,7 +257,7 @@ final class Run {
                 String name = info == null ? c.name() : info.name(); // canonical, so an alias is judged as its command
                 if (info != null) {
                     try {
-                        args = s.cfg.registry.rewrite(name, args);
+                        args = Objects.requireNonNull(s.cfg.registry.rewrite(name, args)); // null is a failed rewrite (F60)
                     } catch (RuntimeException e) {
                         throw invalidArguments(c, name, e);
                     }
@@ -264,7 +265,8 @@ final class Run {
                 // ask whether or not the command exists, so unknown and denied look the same (F50)
                 boolean ok;
                 try {
-                    ok = s.cfg.authorizer.mayRun(s.req.user(), name, args) && info != null;
+                    // its own copy, still mutable as in 0.1.0: an authorizer that edits it must not change what is bound
+                    ok = s.cfg.authorizer.mayRun(s.req.user(), name, new ArrayList<>(args)) && info != null;
                 } catch (RuntimeException e) { // a throwing check is a deny, whatever it says
                     ok = false;
                 }
@@ -355,9 +357,14 @@ final class Run {
         }
     }
 
-    /** Only {@code explain}'s text: the exception's own message may echo argument values. */
+    /** Only {@code explain}'s text, or the fixed one if it breaks its contract: an exception's own message may echo argument values. */
     private ScriptError invalidArguments(Command c, String name, RuntimeException e) {
-        return new ScriptError(c.position(), name + ": " + s.cfg.registry.explain(name, e), false);
+        String text = null;
+        try {
+            text = s.cfg.registry.explain(name, e);
+        } catch (RuntimeException broken) { // the fixed text below
+        }
+        return new ScriptError(c.position(), name + ": " + (text == null ? "invalid arguments" : text), false);
     }
 
     /** Stores a value if the whole store stays within the budget; otherwise nothing changes. */

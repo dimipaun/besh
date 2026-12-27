@@ -22,6 +22,9 @@ class RewriteOrderTest {
     private RuntimeException bindFails;
     private RuntimeException findFails;
     private RuntimeException explained;
+    private boolean rewriteGivesNull;
+    private java.util.function.Supplier<String> explain;
+    private boolean authorizerEdits;
 
     private final CommandRegistry registry = new CommandRegistry() {
         public Collection<CommandInfo> commands() { return List.of(); }
@@ -33,13 +36,14 @@ class RewriteOrderTest {
         public List<Object> rewrite(String n, List<Object> args) {
             calls.add("rewrite " + n + " " + args);
             if (rewriteFails != null) throw rewriteFails;
+            if (rewriteGivesNull) return null;
             List<Object> out = new ArrayList<>(args);
             out.replaceAll(a -> "--old".equals(a) ? "--new" : a);
             return out;
         }
         public String explain(String n, RuntimeException e) {
             explained = e;
-            return "explained for " + n;
+            return explain != null ? explain.get() : "explained for " + n;
         }
         public ShellCommand instantiate(String n, List<Object> args) {
             calls.add("bind " + n + " " + args);
@@ -53,8 +57,10 @@ class RewriteOrderTest {
         public boolean mayRun(String user, String c) { return k.authorizer.mayRun(user, c); }
         public boolean mayRun(String user, String c, List<Object> args) {
             calls.add("authorize " + c + " " + args);
-            lists.add(args);
-            return k.authorizer.mayRun(user, c, args) && !(refuseNew && args.contains("--new"));
+            lists.add(new ArrayList<>(args));
+            boolean ok = k.authorizer.mayRun(user, c, args) && !(refuseNew && args.contains("--new"));
+            if (authorizerEdits) args.set(0, "edited");
+            return ok;
         }
     };
 
@@ -84,8 +90,7 @@ class RewriteOrderTest {
             assertThat(l.get(0)).isEqualTo("--new");
             assertThat(l.get(1)).isSameAs(lists.get(0).get(1)); // the block
         });
-        assertThat(lists.get(1)).isSameAs(lists.get(0));
-        assertThat(k.audit.get(0).args()).isSameAs(lists.get(0));
+        assertThat(k.audit.get(0).args()).isSameAs(lists.get(1)); // the list that was bound
     }
 
     @Test
@@ -140,5 +145,49 @@ class RewriteOrderTest {
         assertThat(run(Map.of(), pipe(c))).isEqualTo(127);
         assertThat(calls).containsExactly("find probe", "authorize probe []");
         assertThat(k.errs).containsExactly(c.position() + ": not available: probe");
+    }
+
+    @Test
+    void anAuthorizerThatEditsItsListChangesNothingThatRuns() {
+        authorizerEdits = true;
+        Map<String, Object> vars = new HashMap<>();
+        vars.put("n", null); // the copy must take a JSON null
+        assertThat(run(vars, p("probe", lit("--old"), var("n")))).isZero();
+        List<Object> expected = Arrays.asList("--new", null);
+        assertThat(lists).containsExactly(expected, expected, expected); // authorizer, binder, rawArgs
+        assertThat(k.audit.get(0).args()).isEqualTo(expected);
+    }
+
+    @Test
+    void aNullFromRewriteIsAFailedRewrite() {
+        rewriteGivesNull = true;
+        var c = cmd("probe");
+        assertThat(run(Map.of(), pipe(c))).isEqualTo(1);
+        assertThat(calls).containsExactly("find probe", "rewrite probe []");
+        assertThat(k.errs).containsExactly(c.position() + ": probe: explained for probe");
+    }
+
+    @Test
+    void anExplainThatThrowsOrGivesNullFallsBackToTheFixedText() {
+        bindFails = new IllegalArgumentException("secret-arg");
+        for (java.util.function.Supplier<String> broken : List.<java.util.function.Supplier<String>>of(
+                () -> null, () -> { throw new IllegalStateException("secret-arg"); })) {
+            explain = broken;
+            k.errs.clear();
+            var c = cmd("probe");
+            run(Map.of(), pipe(c));
+            assertThat(k.errs).containsExactly(c.position() + ": probe: invalid arguments");
+        }
+    }
+
+    @Test
+    void aRewriteAppliesInsideABlockAndASubstitution() {
+        k.def("each", (in, out, ctx, a) -> ctx.runBlock((io.github.dimipaun.besh.api.Block) a.get(0), Map.of(), out));
+        assertThat(run(Map.of(), p("each", block(p("pb", lit("--old")))), p("echo", subst(p("pb", lit("--old")))))).isZero();
+        assertThat(calls.stream().filter(c -> c.contains(" probe "))).containsExactly(
+                "rewrite probe [--old]", "authorize probe [--new]", "bind probe [--new]",
+                "rewrite probe [--old]", "authorize probe [--new]", "bind probe [--new]");
+        assertThat(k.audit.stream().filter(e -> e.command().equals("probe")).map(e -> e.args()))
+                .containsExactly(List.of("--new"), List.of("--new"));
     }
 }
