@@ -13,6 +13,7 @@ import io.github.dimipaun.besh.spi.Authorizer;
 import io.github.dimipaun.besh.spi.ContextPropagator;
 import io.github.dimipaun.besh.spi.FileStager;
 import io.github.dimipaun.besh.spi.Limits;
+import io.github.dimipaun.besh.spi.ParsePolicy;
 import io.github.dimipaun.besh.staging.InMemoryFileStager;
 import io.github.dimipaun.besh.toolbox.convert.ConvertCommands;
 import io.github.dimipaun.besh.toolbox.filter.FilterCommands;
@@ -36,6 +37,7 @@ import java.util.ServiceLoader;
 public final class ShellBuilder {
     private final List<Class<? extends ShellCommand>> commands = new ArrayList<>();
     private final List<Map.Entry<String, String>> renames = new ArrayList<>();
+    private ParsePolicy parsePolicy;
     private Authorizer authorizer = new DenyAllAuthorizer();
     private Auditor auditor = new LoggingAuditor();
     private Limits limits;
@@ -80,6 +82,18 @@ public final class ShellBuilder {
         return this;
     }
 
+    /**
+     * Sets how the arguments of host commands are parsed; built-ins keep the strict parser. The default is that
+     * strict parser for host commands too.
+     *
+     * @param policy the policy
+     * @return this builder
+     */
+    public ShellBuilder parsePolicy(ParsePolicy policy) {
+        this.parsePolicy = Objects.requireNonNull(policy, "policy");
+        return this;
+    }
+
     /** Sets who may run what; the default denies everything. A throwing authorizer denies. */
     public ShellBuilder authorizer(Authorizer authorizer) {
         this.authorizer = Objects.requireNonNull(authorizer, "authorizer");
@@ -120,14 +134,15 @@ public final class ShellBuilder {
      * Builds the shell. May be called again; each shell has its own set of commands.
      *
      * @return the shell
-     * @throws IllegalArgumentException if a class is not a command, a name or alias is taken, or a rename is not
-     *         possible
+     * @throws IllegalArgumentException if a class is not a command, a name or alias is taken, a rename is not
+     *         possible, the parse policy fails to configure a command, or a command has an interactive option that
+     *         cannot be bound as an ordinary one (see {@link ParsePolicy})
      */
     public Shell build() {
         List<Class<? extends ShellCommand>> builtins = new ArrayList<>(ConvertCommands.all());
         builtins.addAll(FilterCommands.all());
         builtins.addAll(LogicCommands.all());
-        DefaultCommandRegistry registry = new DefaultCommandRegistry().registerBuiltins(builtins, renames);
+        DefaultCommandRegistry registry = new DefaultCommandRegistry(parsePolicy).registerBuiltins(builtins, renames);
         commands.forEach(registry::register);
         Limits l = limits != null ? limits : DefaultLimits.defaults();
         FileStager s = stager;
