@@ -1,8 +1,8 @@
 # Besh client protocol (client spec v0.1)
 
-This is the contract between a Besh server and any client. The server is `besh-http`; the JavaScript client is [besh-client](../client/README.md), which can be installed from npm once 0.1.0 is published; the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the nineteen fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one (except those under Outside the conformance table).
+This is the contract between a Besh server and any client. The server is `besh-http`; the JavaScript client is [besh-client](../client/README.md), which can be installed from npm once 0.1.0 is published; the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the twenty fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one (except those under Outside the conformance table).
 
-The protocol is stateless. Each request is one `POST` carrying a script; the server keeps nothing between requests. The client is the session store: it sends variables back (F27).
+The protocol is stateless. Each request is one `POST` carrying a script; the server keeps nothing between requests, except the ids of recent ones that ran (see Request ids). The client is the session store: it sends variables back (F27).
 
 ## Request
 
@@ -32,6 +32,17 @@ users | head -n $limit
 - **Positions.** A 400 for a script that does not parse reports `line` and `column` relative to the **script text**: line 1 is the first script line (not a body line), and the column counts UTF-16 code units from 1. A 400 for a header reports them, when it has them, relative to the **body**: line 1 is the first header line; a header error with no position (a wrong `Content-Type`, an invalid `File` handle) omits both. Every 400 body carries `"where"`: `"header"` (the request framing or a header, so `line` counts from the body) or `"script"` (the script text, so `line` counts from the script), which tells the two `line` bases apart. A header error's `error` text names the header (`duplicate Var: limit`).
 - Authentication reads only transport credentials (HTTP headers or cookies), never the body (F11). Authentication is host-defined and outside this protocol.
 
+### Request ids
+
+A client should send the HTTP header `Besh-Request-Id` with a new random value for every `POST`, also for one that answers a 428 or a 401: 1 to 64 characters of `A-Z a-z 0-9 _ -`. A browser may send a `POST` again by itself when the connection breaks before the answer starts, and the page does not learn of it. By the id the server recognises the second one, so the script does not run twice (F120).
+
+- A request whose id the same user already sent is a 409, while the first is being served and for 10 minutes after its script ran or was handed over. **A 409 does not say that nothing ran**: the first request may have run, and its answer is lost. Check before sending the script again.
+- When nothing ran (any 4xx other than that 409, or a completion), the server forgets the id.
+- The id alone decides; the server does not compare the scripts. It is not a secret and gives no rights.
+- Without the header nothing is checked. A malformed or repeated header is a 400 with `where` = `header`.
+- It is an HTTP header, not a line of the body, because the server needs it before it counts the user's concurrent requests. A server before 0.3.0 ignores it, but refuses it in the preflight of a page on another origin.
+- The ids are kept in the memory of one server process. After a restart, or on another node behind a load balancer, a repeat is not recognised.
+
 ### Headers
 
 One header per line, `Name: value`, all UTF-8 (D15, D20, F24). Names are case-sensitive. An unknown header name is a 400.
@@ -56,11 +67,12 @@ The status is sent before any output.
 | 400 | Malformed request, a script that does not parse or has a bad argument, or a `File` handle the server rejects. | `{"error": "...", "where": "header" or "script", "line": n, "column": n}`; `line` and `column` (1-based, UTF-16 code units; see Positions) are present together when the error has a position. A rejected `File` handle also has `"file": "<path>"`, the `File` header's path, JSON-escaped |
 | 401 | No or invalid credentials. Carries `WWW-Authenticate` (the scheme is host-defined). | `{"error": "..."}` |
 | 403 | Origin not allowed, or at least one denied command. | `{"error": "..."}`; for commands also `"denied": ["name", ...]` |
+| 409 | A request with the same `Besh-Request-Id` was already received (see Request ids). Its script may have run. | `{"error": "..."}` |
 | 413 | The request body exceeds the server's limit. | `{"error": "..."}` |
 | 428 | Something is missing; nothing ran. | `{"missing": [...]}` |
 | 429 | The user has too many concurrent requests (F45). Carries `Retry-After`. | `{"error": "..."}` |
 
-**Precedence.** When several statuses apply, the first of these wins: `Origin` not allowed (403) -> method (405) -> wrong `Content-Type` (400) -> 401 -> 429 -> 413 -> header or framing error (400) -> invalid `File` handle (400) -> script that does not parse (400) -> denied command (403) -> any other script error, such as a bad argument (400) -> missing file or variable (428) -> missing confirmation (428) -> run. A completion request (see Completion) is routed after the header check, so it skips the `File` handle, script-parse, denied-command and 428 steps. Two details: a plan error (a `where` script 400 raised by planning, not by the parser, such as a bad argument or planning that exceeds the time limit) comes after the 403 for a denied command, because denial is decided before any plan error other than a parse error (a plan error also comes before the 428 steps); and `script too long` is raised while the headers are parsed, so it comes before the `File` handle check. A 400 never names a command the user may not run (F50).
+**Precedence.** When several statuses apply, the first of these wins: `Origin` not allowed (403) -> method (405) -> wrong `Content-Type` (400) -> 401 -> malformed `Besh-Request-Id` (400) -> 409 -> 429 -> 413 -> header or framing error (400) -> invalid `File` handle (400) -> script that does not parse (400) -> denied command (403) -> any other script error, such as a bad argument (400) -> missing file or variable (428) -> missing confirmation (428) -> run. A completion request (see Completion) is routed after the header check, so it skips the `File` handle, script-parse, denied-command and 428 steps. Two details: a plan error (a `where` script 400 raised by planning, not by the parser, such as a bad argument or planning that exceeds the time limit) comes after the 403 for a denied command, because denial is decided before any plan error other than a parse error (a plan error also comes before the 428 steps); and `script too long` is raised while the headers are parsed, so it comes before the `File` handle check. A 400 never names a command the user may not run (F50).
 
 **Outside the conformance table.** Two more statuses exist that no fixture checks: 405 with `Allow: POST` for a method other than `POST` and `OPTIONS` (`OPTIONS` is the CORS preflight), and 500 for an unexpected server failure before the stream starts. The protocol handler sends `{"error": "internal error"}`; a transport-level 500 may be plain text with no CORS headers, so a client must not rely on a 500 body. A failure after the 200 started surfaces as a missing `end` event (see Events).
 
@@ -104,7 +116,7 @@ A `confirm` item appears only once no file and no variable is missing (D12, F38)
 
 ### Confirmation
 
-Ask the user each `prompt` of the `confirm` items. If every one is accepted, repost the identical request with `Confirm: <token>` added. There is one token for the whole script; it covers every `confirm` item (F17). The token is bound to the user, the script and the `Var`, `Set`, `File` and `Detach` headers, so changing any of them needs a new confirmation (F44). It expires after 60 seconds. Replaying the identical request inside that window is accepted (F44). A client must never send `Confirm` before the server has asked.
+Ask the user each `prompt` of the `confirm` items. If every one is accepted, repost the identical request with `Confirm: <token>` added. There is one token for the whole script; it covers every `confirm` item (F17). The token is bound to the user, the script and the `Var`, `Set`, `File` and `Detach` headers, so changing any of them needs a new confirmation (F44). It expires after 60 seconds. Replaying the identical request inside that window is accepted (F44), unless it has the same `Besh-Request-Id`. A client must never send `Confirm` before the server has asked.
 
 - **Identical** means the same parsed values: the same script text and the same `Var` names and JSON values (numbers by exact decimal value: a `BigDecimal` comparison that ignores trailing zeros, so `1.0` equals `1` but `9007199254740993` differs from `9007199254740992`), `Set` flags (as a set), `File` path-to-handle pairs and the presence of `Detach`. Header order, spacing inside a JSON value and the `Authorization` credential's form do not matter.
 - A `Confirm` that is invalid, expired, minted for another user or request, or not asked for is **ignored**, as if absent. The server then resolves the request normally and, if a confirmation is needed, issues a fresh 428 `confirm` with a new token. It fails closed: nothing a bad token says can run a script.
@@ -118,7 +130,7 @@ With `Detach: true` the server checks the script like any other, 403 and 428 inc
 
 - A server whose host does not run scripts in the background answers 400 with `where` = `header`.
 - A script that uses `@path`, as input or as output, is a 400 with `where` = `script` at the first one: file handles expire before a job may start.
-- After a 4xx nothing was queued. After any other answer without a `detached` event, the client does not know whether the job was accepted. Sending the request again may start a second job, so ask the user first.
+- After a 4xx other than 409 nothing was queued. After any other answer without a `detached` event, the client does not know whether the job was accepted. Sending the request again may start a second job, so ask the user first.
 
 ## Events
 
@@ -167,7 +179,7 @@ File bytes never pass through the script endpoint (F47, F44).
 
 ## CORS
 
-For an allow-listed origin, the server answers `OPTIONS <endpoint>` with 204 and `Access-Control-Allow-Origin: <that origin>`, `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers: Content-Type` (plus `Authorization` when the host uses it), `Access-Control-Max-Age` and `Vary: Origin`. Every protocol-handler response to an allow-listed origin carries `Access-Control-Allow-Origin` and `Vary: Origin` (a transport-level 413, 500 or 404 carries no CORS headers). A preflight from any other origin is a 403 with no CORS headers. Origins are compared as exact strings. For credentialed requests the answer also carries `Access-Control-Allow-Credentials: true`, never together with a wildcard origin. Every response to an allow-listed origin also carries `Access-Control-Expose-Headers: Retry-After, WWW-Authenticate`; it is never sent without an allowed `Origin`. `Origin: null` never matches the allow-list, even if the list contains the text `null`. The wire `Response.start` takes the extra headers for this.
+For an allow-listed origin, the server answers `OPTIONS <endpoint>` with 204 and `Access-Control-Allow-Origin: <that origin>`, `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers: Content-Type, Besh-Request-Id` (plus `Authorization` when the host uses it), `Access-Control-Max-Age` and `Vary: Origin`. Every protocol-handler response to an allow-listed origin carries `Access-Control-Allow-Origin` and `Vary: Origin` (a transport-level 413, 500 or 404 carries no CORS headers). A preflight from any other origin is a 403 with no CORS headers. Origins are compared as exact strings. For credentialed requests the answer also carries `Access-Control-Allow-Credentials: true`, never together with a wildcard origin. Every response to an allow-listed origin also carries `Access-Control-Expose-Headers: Retry-After, WWW-Authenticate`; it is never sent without an allowed `Origin`. `Origin: null` never matches the allow-list, even if the list contains the text `null`. The wire `Response.start` takes the extra headers for this.
 
 ## Security notes
 
@@ -233,3 +245,4 @@ Content-Type: application/x-ndjson
 | `17-ping` | a `ping` event in a stream |
 | `18-confirm-option` | a read without a `confirm`, the destructive form with one, and a 400 for a bad option before anything runs |
 | `19-detach` | `Detach`: the `confirm` first, then the `detached` event, and a 400 for an `@path` |
+| `20-repeat` | `Besh-Request-Id`: a repeated request is a 409 and does not run |

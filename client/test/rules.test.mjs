@@ -50,6 +50,19 @@ test('rule 1: a script is sent again only after an answered 428 and once after a
   assert.equal(fixed.fk.posts.length, 1);
 });
 
+test('rule 1: every POST has an id of its own, by which the server refuses a repeat', async (t) => {
+  const { fk, client } = await start(t, [answer(401), ask(), answer(200, [END]), answer(200, [END]), answer(409, [{ error: 'again' }])],
+    { headers: () => ({ 'besh-request-id': 'fixed' }) });
+  await client.run('x', yes);
+  await client.complete('x', 1);
+  // The repeat was refused because the first may have run.
+  const { kind, httpStatus, started } = await client.run('x');
+  assert.deepEqual([kind, httpStatus, started], ['refused', 409, true]);
+  const ids = fk.posts.map((p) => p.headers['besh-request-id']);
+  assert.equal(new Set(ids).size, 5);
+  for (const id of ids) assert.match(id, /^[0-9a-f]{32}$/);
+});
+
 test('rule 2: Confirm is sent only after confirm returned exactly true, with the token of the last 428', async (t) => {
   const items = [{ kind: 'confirm', name: 'purge' }];
   for (const confirm of [undefined, () => false, () => undefined, () => 1, () => 'true', () => ({}), () => new Boolean(true), async () => 'yes']) {

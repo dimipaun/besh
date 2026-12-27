@@ -1,0 +1,37 @@
+# 20-repeat: a request that arrives twice with the same Besh-Request-Id runs once (F120). A new request has a new id, also the one that answers a 428.
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+Besh-Request-Id: test-request-1
+
+
+company --remove 101
+<<< 428
+Content-Type: application/json
+
+{"missing":[{"kind":"confirm","name":"company","prompt":"Remove company 101?","token":"<token>"}]}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+Besh-Request-Id: test-request-2
+
+Confirm: <token>
+
+company --remove 101
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"out","record":{"removed":101}}
+{"type":"end","status":0,"vars":{}}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+Besh-Request-Id: test-request-2
+
+Confirm: <token>
+
+company --remove 101
+<<< 409
+Content-Type: application/json
+
+{"error":"this request was already received"}

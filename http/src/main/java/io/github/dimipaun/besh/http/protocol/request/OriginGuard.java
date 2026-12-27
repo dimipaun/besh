@@ -52,7 +52,7 @@ final class OriginGuard {
     Map<String, String> preflight(String origin) {
         Map<String, String> h = cors(origin);
         h.put("Access-Control-Allow-Methods", "POST");
-        h.put("Access-Control-Allow-Headers", authorizationHeader ? "Content-Type, Authorization" : "Content-Type");
+        h.put("Access-Control-Allow-Headers", "Content-Type, Besh-Request-Id" + (authorizationHeader ? ", Authorization" : ""));
         h.put("Access-Control-Max-Age", "600");
         return h;
     }

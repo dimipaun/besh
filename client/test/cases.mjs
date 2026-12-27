@@ -59,6 +59,11 @@ export const CASES = {
     { uses: 2, options: { confirm: () => true }, result: { kind: 'detached', id: 'job-1' } },
     { result: refused(400, { error: 'a detached script cannot use @path', where: 'script', line: 1, column: 5 }) },
   ],
+  '20-repeat': [
+    { uses: 2, options: { confirm: () => true }, events: out({ removed: 101 }), result: end() },
+    { fakeOnly: 'the client never sends an id twice', anyRequest: true,
+      result: { ...refused(409, { error: 'this request was already received' }), started: true } },
+  ],
 };
 
 /** Whether the client left the fake server `fk` before an answer was complete; it does not wait forever. */

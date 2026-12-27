@@ -14,7 +14,7 @@ This works once 0.1.0 is published. Until then, run `npm ci && npm pack` in the 
 
 - **Node** 22.13 or later, with `import` or `require`.
 - **Browsers:** Chrome 114, Firefox 135, Safari 18.4 or later. Only Chrome is tested.
-- **Server:** tested with besh 0.2.0.
+- **Server:** besh 0.3.0 or later. With 0.2.0 it works from Node and from a page on the server's own origin, but a request that arrives twice runs twice; a page on another origin fails with `cutOff`.
 - **TypeScript:** the types are included. A CommonJS project with `"module": "node16"` fails with error TS1479: use `"node20"` or `"nodenext"` instead.
 
 ## In Node
@@ -128,7 +128,7 @@ A complete page. Serve the package's `dist` folder, here as `/besh-client/`, and
 | `end` | The script ran. `status` is 0 when it succeeded, `vars` holds its variables, and `skippedFiles` names the files it wrote with `> @path`, which the client does not fetch. | Not needed. After another `status`, a part of it may have taken effect: check first. |
 | `detached` | The server accepted the script as a background job. `id` is its name for the job. | No, that can start a second job. |
 | `refused`, `started: false` | The server said no and nothing ran. `httpStatus` and `body` say why; `error`, `where`, `line`, `column`, `denied`, `variable` and `retryAfter` are there when the server gave them. | Yes, once you have fixed the cause. After a 429, wait `retryAfter` seconds. |
-| `refused`, `started: true` | The server, or a proxy before it, failed (a 5xx). | **Not by yourself.** The script may have run: check first. |
+| `refused`, `started: true` | The server, or a proxy before it, failed (a 5xx), or the browser sent the request twice and the server refused the second one (a 409, see below). | **Not by yourself.** The script may have run: check first. |
 | `declined` | Your `confirm` did not return `true`, your `variable` returned `undefined`, there is no such callback, or the server kept asking. Nothing ran. | Yes, if the user wants to. |
 | `unsupported` | The script needs something this client cannot send, such as a file. Nothing ran. | No, change the script. |
 | `cancelled` | Your `signal` was aborted. | With `started: false`, yes. With `started: true`, **not by yourself**: the script may have run, so check first. |
@@ -142,7 +142,7 @@ A complete page. Serve the package's `dist` folder, here as `/besh-client/`, and
 
 **`cutOff` when nothing ran.** A redirect to a login page, an origin the server does not allow and a failed CORS preflight all look like a lost connection. If every run ends as `cutOff`, check these first.
 
-**Browsers can send a request twice.** When a connection breaks before an answer starts, Chrome may send the same request again without telling the page, also after a confirmation. Make commands that delete or change something safe to repeat. With `detach`, this can start two jobs.
+**Browsers can send a request twice.** When a connection breaks before an answer starts, Chrome may send the same request again without telling the page, also after a confirmation. The client gives every request an id, and besh 0.3.0 or later refuses the second one with a 409, so the script does not run twice. An older server, or another server process behind a load balancer, does not recognise it: there, make commands that delete or change something safe to repeat.
 
 ## Showing server text
 

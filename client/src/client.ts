@@ -14,7 +14,7 @@ const MAX_CANDIDATES = 200;
 interface Call {
   /** Aborted when the caller cancels: that closes the connection. */
   signal: AbortSignal;
-  /** Whether the script may have run: false only when every POST sent so far got a 4xx. */
+  /** Whether the script may have run: false only when every POST sent so far got a 4xx other than 409. */
   started: boolean;
   /** Whether the one retry after a 401 is used up. */
   retried: boolean;
@@ -228,6 +228,8 @@ export class BeshClient {
       let headers: Headers;
       try { headers = new Headers(given); } catch { throw new TypeError('a header has an invalid name or value'); }
       headers.set('Content-Type', 'application/x-besh');
+      // A browser may send a POST again by itself; by this id the server refuses the second one (F120).
+      headers.set('Besh-Request-Id', Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''));
       const send = this.#fetch ?? globalThis.fetch; // a browser's fetch fails when it is called as a method
       call.check();
       call.started = true;
@@ -239,7 +241,7 @@ export class BeshClient {
       } catch { return cutOff(call, FAILED); }
       if (call.signal.aborted) discard(res); // from a fetch that ignores its signal
       call.check();
-      if (res.status >= 400 && res.status < 500) call.started = false;
+      if (res.status >= 400 && res.status < 500 && res.status !== 409) call.started = false; // 409: the first one may have run
       if (res.status !== 401 || call.retried || typeof source !== 'function') return res;
       call.retried = true;
       discard(res);
