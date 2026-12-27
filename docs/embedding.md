@@ -18,7 +18,7 @@
 
 ## Authorization
 
-The shipped authorizer denies everything. A real host implements the `Authorizer` interface against its own roles, ACLs or scopes; it has two methods and should deny by default. `mayRun(user, command)` runs at plan time for every command in a script, including inside blocks and substitutions, and also filters completion. `mayRun(user, command, args)` runs just before each command with the resolved arguments. An authorizer that throws denies. The user comes from your `Authenticator`, never from script variables. [agents.md](agents.md) has a complete, compiling example.
+The shipped authorizer denies everything. A real host implements the `Authorizer` interface against its own roles, ACLs or scopes; it has two methods and should deny by default. `mayRun(user, command)` runs at plan time for every command in a script, including inside blocks and substitutions, and also filters completion. `mayRun(user, command, args)` runs just before each command with the resolved arguments, and also at plan time for arguments known then ([below](#what-runs-before-the-script)). An authorizer that throws denies. The user comes from your `Authenticator`, never from script variables. [agents.md](agents.md) has a complete, compiling example.
 
 `AllowListAuthorizer` is the simple case, for a quickstart, tests, or a host where every authenticated user has the same powers: it allows commands by name, for every user (it ignores the `user`), and can narrow one with a predicate over its resolved arguments:
 
@@ -27,11 +27,62 @@ AllowListAuthorizer authorizer = AllowListAuthorizer.of("greet")
         .allowing("report", args -> args.isEmpty());
 ```
 
-Its predicate is consulted at run time only, never at plan time, so a command it would refuse still plans and is offered in completion. For per-user rules, implement `Authorizer` yourself.
+A refusal by its predicate (or by any `mayRun(user, command, args)`) is not reported at plan time: such a command still plans and is offered in completion, and the run refuses it. For per-user rules, implement `Authorizer` yourself.
 
-**Keep the authorizer fast.** There is no deadline on `mayRun`. The plan-time check runs on the `besh-engine` thread (in `prepare` and again in `run`), the run-time check runs on the thread executing the command, and completion calls the plan-time check on the caller's thread. An authorizer that hangs holds that thread and one of the user's request permits (4 per user and 64 in total by default) until the request ends; if it also ignores interruption (non-interruptible), cancelling or a deadline cannot free it and the permit stays pinned indefinitely. Make it non-blocking: no remote call without its own timeout, ideally a local cache. A cache means a cached grant outlives a revocation until it refreshes, so keep the TTL short; the authorizer is called from many request threads at once, so it must be thread-safe.
+**Keep the authorizer fast.** There is no deadline on `mayRun`. At plan time both checks run on the `besh-engine` thread (in `prepare` and again in `run`), the argument check runs again on the thread executing the command, and completion calls the plan-time check on the caller's thread. An authorizer that hangs holds that thread and one of the user's request permits (4 per user and 64 in total by default) until the request ends. Do not count on the time limit to interrupt it ([Limits](#limits)); cancelling the request does, unless it ignores interruption, and then the permit stays pinned. Make it non-blocking: no remote call without its own timeout, ideally a local cache. A cache means a cached grant outlives a revocation until it refreshes, so keep the TTL short; the authorizer is called from many request threads at once, so it must be thread-safe.
 
-**Option-like variable values.** A variable value that starts with `-` reaches the command's option parser (picocli) as an option, as in bash (`x=-rf` then `cmd $x`); besh adds no `--` boundary. The caller writes both the script and the variables, so this gives them nothing they could not type directly. The run-time check exists for per-user ARGUMENT rules: it receives the command's raw tokens after expansion (`List<Object>`, options included, so `head -n 2` is `[-n, 2]`, and a variable's value may be a number), and a host that must forbid a given option refuses it there (in `mayRun(user, command, args)` or the `AllowListAuthorizer` predicate), or validates in the command. A run-time denial reports status 127 (`not available`, with the script position), unlike the plan-time 126, and does not stop the script unless errexit is set.
+**Option-like variable values.** A variable value that starts with `-` reaches the command's option parser (picocli) as an option, as in bash (`x=-rf` then `cmd $x`); besh adds no `--` boundary. The caller writes both the script and the variables, so this gives them nothing they could not type directly. The exception is a confirmation it would skip, so a [`ConfirmWhen`](#confirmation-that-depends-on-the-options) command refuses an option that comes from a value computed while running. The argument check exists for per-user ARGUMENT rules: it receives the command's raw tokens after expansion (`List<Object>`, options included, so `head -n 2` is `[-n, 2]`, and a variable's value may be a number), and a host that must forbid a given option refuses it there (in `mayRun(user, command, args)` or the `AllowListAuthorizer` predicate), or validates in the command. A run-time denial reports status 127 (`not available`, with the script position), unlike the plan-time 126, and does not stop the script unless errexit is set.
+
+**Rules that look for an option.** Accept only the exact arguments you expect, rather than searching for the ones you refuse: one word can hold several options, so `-na` switches on `-a` too. A value attached with `=` is only ever that option's value. When the parser would read it as an argument of its own (`--opt=--all`, `--opt=--`, or the name of a subcommand), the command is refused with `invalid arguments`, also when the option's value is optional.
+
+## What runs before the script
+
+Besh plans the whole script before its first command runs. Once every command name is allowed, it binds each command whose arguments are known: literals, and request variables that the script does not set itself. Arguments that hold `$(...)`, a spread, `@path`, `$?`, a variable the script sets or any variable inside a block are computed while running and checked then.
+
+- **A bad argument is reported before anything runs**, as a 400 with the position of its command, also in a branch that would not run. Arguments your authorizer refuses are not checked; the run refuses them.
+- **Do not look things up in a converter or a setter.** In `create-user bob; grant bob`, a converter of `grant` that looks up `bob` fails, because `create-user` has not run yet, and so the whole script is refused. Look it up in `run`.
+- **No side effects in constructors, setters and converters.** They run while planning, several times for one request, and also for commands that never run. The same goes for `mayRun(user, command, args)`.
+
+## Confirmation that depends on the options
+
+`@Confirm` on a class asks every time. A command that is destructive only with some options implements `ConfirmWhen` instead:
+
+```java
+@Command(name = "company", description = "Show or remove companies")
+@Accepts(InputKind.NONE)
+@Emits(OutputKind.TEXT)
+public static class Company implements ShellCommand, ConfirmWhen {
+    @Option(names = "--remove") boolean remove;
+    @Option(names = "--dry-run") boolean dryRun;
+    @Parameters(arity = "1..*") List<String> ids;
+
+    @Override
+    public Optional<String> confirmPrompt() {
+        return remove && !dryRun ? Optional.of("Remove " + String.join(", ", ids) + "?") : Optional.empty();
+    }
+
+    @Override
+    public int run(Input in, Output out, Context ctx) {
+        ids.forEach(id -> out.print((remove && !dryRun ? "removed " : "company ") + id));
+        return 0;
+    }
+}
+```
+
+The question is asked before the script runs. What the user sees depends on what is known then:
+
+| Script | Prompt |
+| --- | --- |
+| `company 5` | none, it runs |
+| `company --remove 5` | `Remove 5?` |
+| `company --remove $(echo 5)` | `Remove <computed>?` |
+| `company --remove ...$(echo 5)` | `company: arguments are computed while running; it may need confirmation` |
+| `company --remove 7`, when your authorizer refuses `7` | `company: it may need confirmation` |
+
+- The text for computed arguments also appears when besh cannot be sure of yours: a computed value that does not bind as text (a number option), a prompt that shortens or changes the value, or a prompt that throws. If the class has `@Confirm` too, its text replaces both general texts.
+- **The answer must depend on the bound options only.** It is asked several times, also on instances that never run, and `<computed>` may stand where a real value will be.
+- **Status 125** means the command was refused while running: `needs confirmation` when it asks and the user was not asked (for example, it asks only above a limit and the number is computed), or `an argument computed while running must not start with '-'`. Words after a literal `--` may start with `-`, and so may the value in `--name=$x`, unless it reads as another option.
+- **Not protected:** options declared without a leading `-`, and a computed word after an option that takes an optional or a variable number of values, where the prompt may be wrong. The `ConfirmWhen` Javadoc has the full list.
 
 ## Audit
 
@@ -51,7 +102,7 @@ static class StdoutAuditor implements Auditor {
 }
 ```
 
-`status` is the shell exit status, not HTTP (0 success, 1 failure or missing items, 2 invalid, 124 deadline or cancel, 126 denied at plan time, 127 not available at run time). An exception thrown by your auditor does not stop the command, which has already run; it fails the run (status 1, with a generic `command failed` or `internal error` message, never the exception text), so a host that needs guaranteed audit makes its auditor fail closed.
+`status` is the shell exit status, not HTTP (0 success, 1 failure or missing items, 2 invalid, 124 deadline or cancel, 125 [not confirmed](#confirmation-that-depends-on-the-options), 126 denied at plan time, 127 not available at run time). An exception thrown by your auditor does not stop the command, which has already run; it fails the run (status 1, with a generic `command failed` or `internal error` message, never the exception text), so a host that needs guaranteed audit makes its auditor fail closed.
 
 ## Terminal and HTML output
 
@@ -59,7 +110,7 @@ Besh does not escape Unicode bidirectional controls (U+202A-202E, U+2066-2069) i
 
 ## Limits
 
-`DefaultLimits` holds conservative defaults (for example 1 MiB body, 64 KiB script, 30 s execution, 10 MiB output, 4 concurrent requests per user, 64 in total); every limit fails closed with a clear error. Start from the builder:
+`DefaultLimits` holds conservative defaults (for example 1 MiB body, 64 KiB script, 30 s execution, 10 MiB output, 4 concurrent requests per user, 64 in total). Start from the builder:
 
 ```java
 DefaultLimits limits = DefaultLimits.builder()
@@ -69,6 +120,16 @@ DefaultLimits limits = DefaultLimits.builder()
 ```
 
 Pass the **one** limits object to `Shell.builder().limits(...)`. `Besh` reads it from the shell for the request handler, the response writer and the staging endpoint; if you build your own stager, give it the same object.
+
+Over HTTP, reaching any limit but `maxExecutionTime` gives an error: the request or the pipeline is refused or cut off, or, in `t2r`, the single line is skipped. Two cases fall back instead: `Render: text` sends JSON lines after a notice when there are too many rows or the table is too large, and confirmation prompts that together pass `maxOutputBytes` become a general text. `maxLoopIterations` is one budget for the whole run, all loops and `each` elements together.
+
+`Shell.run` called directly does not apply the limits on body, headers, total output and concurrent requests; your `ResultSink` must bound the output. The staged-object limits are enforced by the `FileStager`, so your own must do it.
+
+**`maxExecutionTime`** needs more care:
+
+- The run gets the full limit, and so does planning. One HTTP request plans twice, so it can take up to three times the limit.
+- It is checked between commands, and when a command emits or calls `isCancelled()`. Under the default `SyncExecutor`, a command that does neither runs past the limit. `VirtualThreadExecutor` interrupts the command at the limit, and abandons it 5 s later if it ignores that (its own thread may go on). Use that executor, or put timeouts inside your commands.
+- The limit does not interrupt a converter, a setter or an authorizer that hangs, while planning or just before a command (except inside a block under `VirtualThreadExecutor`). Cancelling the request does: interrupting the thread that called besh or, during the run, `ResultSink.cancelled()`, which over HTTP means that the client left.
 
 ## Thread context and transactions (D13)
 
@@ -154,13 +215,13 @@ public void destroy() {
 - **Flush after each event.** Besh calls `flush()` on the stream you return after every event, and that must send the bytes to the client. A filter that compresses or buffers the response holds the events back.
 - **Let a write failure throw.** An `IOException` from the response stream is how besh learns that the client left, and it then cancels the run. Do not catch it in a wrapper around the stream.
 - **The response is used from other threads.** Besh usually calls the response callback, and writes to its stream, from its own threads (the engine's or a ping's), not from the one that called `handle`. A response wrapper must not rely on thread-locals.
-- **`handle` holds its thread for the whole run**, and longer when the client reads slowly. Size the pool for it. `maxExecutionTime` does not always end it: the default `SyncExecutor` never interrupts a command at the limit, so a command that neither emits nor checks `isCancelled()` runs past it and keeps the thread. `VirtualThreadExecutor` interrupts the command at the limit, and abandons it 5 s later if it ignores that (its own thread may go on). Use that executor, or put timeouts inside your commands.
+- **`handle` holds its thread for the whole run**, and longer when the client reads slowly. Size the pool for it. `maxExecutionTime` does not always end it: see [Limits](#limits).
 - **Interrupting that thread cancels the run**, with either executor: the interrupt is passed on to the command. A command that ignores it keeps `handle` waiting under `SyncExecutor`, and is abandoned after 5 s under `VirtualThreadExecutor`. Besh never interrupts your thread itself, and your interrupt is still set when `handle` returns.
 - **Answer anything `handle` throws with a plain 500 and no text.** An `Error` from host code, such as your `Authenticator`, can escape `handle` with its message; do not let the container show it. When the response has already started, just end it: without an `end` event the client treats it as cut off.
 - **Body size.** Besh reads at most `maxBodyBytes` plus one byte and answers a larger body with its own 413. `start()` raises the cap of its transport to allow that, but it cannot raise yours: allow at least `maxBodyBytes` + 1 bytes on this path, or the client gets your container's own error instead.
 - **What `start()` would add is yours**: the exact path, the total number of connections, and header and body timeouts. The limits on concurrent requests in `Limits` still apply.
 - **Staging is not mounted.** `stagingPath` has no effect on a handler. Use your own `FileStager`, whose URLs point at your storage, or serve the in-memory one yourself.
-- **Closing.** Stop routing requests to besh, then call `close()`. Afterwards a request that would run a script gets a 500 and no command runs, but the authorizer, the stager and the completers may still be called, so close besh before the resources they use. A run already going is not cancelled, but it gets no more pings, so a silent one no longer notices that its client left; it ends by itself, at the time limit where the executor can enforce it (see above), or when you interrupt the thread that called `handle` and the command heeds it.
+- **Closing.** Stop routing requests to besh, then call `close()`. Afterwards a request that would run a script gets a 500 and no command runs, but the authorizer, the stager and the completers may still be called, so close besh before the resources they use. A run already going is not cancelled, but it gets no more pings, so a silent one no longer notices that its client left; it ends by itself, at the time limit where the executor can enforce it ([Limits](#limits)), or when you interrupt the thread that called `handle` and the command heeds it.
 
 A host that calls `Shell.run` itself and wraps a `ResultSink` in its own class must forward `cancelled()` to the wrapped sink. The method has a default that returns false, so a wrapper without it compiles, but a silent run is then no longer cancelled when its client leaves.
 
@@ -238,7 +299,8 @@ Besh does not migrate your application; that code is yours. A picocli command mo
 - Add `implements ShellCommand` (or extend `BaseCommand`), keep its `@Command`, `@Option` and `@Parameters`.
 - Declare what it reads and writes: `@Accepts` and `@Emits` (`NONE`, `TEXT`, `RECORDS`, `ANY`; absent means `TEXT`).
 - Replace writes to `System.out` with `Output`: `print` for text, `emit` for records, `err` for errors. Both `print` and `emit` return false once downstream wants no more; stop then.
-- Commands are instantiated fresh per invocation, with options bound before `run`; they must have a no-argument constructor.
+- Every run gets a new instance, with options bound before `run`; commands need a no-argument constructor. Instances are also made and bound while planning, so [no side effects there](#what-runs-before-the-script).
+- A command that asks "are you sure?" for some options: see [Confirmation that depends on the options](#confirmation-that-depends-on-the-options).
 - Old option spellings, aliases, interactive options and names that clash with a built-in: see [Names and option spellings](#names-and-option-spellings).
 
 `BaseCommand` keeps `input`, `output` and `context` in fields so a body written like a REPL command needs no plumbing. Implement `execute()`; `out(format, args...)` forwards to `print` and formats only when args are given, `emit(record)` forwards to `emit`:

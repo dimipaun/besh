@@ -1,6 +1,6 @@
 # Besh client protocol (client spec v0.1)
 
-This is the contract between a Besh server and any client. The server is `besh-http`; the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the seventeen fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one (except those under Outside the conformance table).
+This is the contract between a Besh server and any client. The server is `besh-http`; the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the eighteen fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one (except those under Outside the conformance table).
 
 The protocol is stateless. Each request is one `POST` carrying a script; the server keeps nothing between requests. The client is the session store: it sends variables back (F27).
 
@@ -52,14 +52,14 @@ The status is sent before any output.
 | Status | Meaning | Body |
 | --- | --- | --- |
 | 200 | Accepted and started. Not success: the `end` event carries the result. | NDJSON events, `Content-Type: application/x-ndjson`, chunked |
-| 400 | Malformed request, a script that does not parse, or a `File` handle the server rejects. | `{"error": "...", "where": "header" or "script", "line": n, "column": n}`; `line` and `column` (1-based, UTF-16 code units; see Positions) are present together when the error has a position. A rejected `File` handle also has `"file": "<path>"`, the `File` header's path, JSON-escaped |
+| 400 | Malformed request, a script that does not parse or has a bad argument, or a `File` handle the server rejects. | `{"error": "...", "where": "header" or "script", "line": n, "column": n}`; `line` and `column` (1-based, UTF-16 code units; see Positions) are present together when the error has a position. A rejected `File` handle also has `"file": "<path>"`, the `File` header's path, JSON-escaped |
 | 401 | No or invalid credentials. Carries `WWW-Authenticate` (the scheme is host-defined). | `{"error": "..."}` |
 | 403 | Origin not allowed, or at least one denied command. | `{"error": "..."}`; for commands also `"denied": ["name", ...]` |
 | 413 | The request body exceeds the server's limit. | `{"error": "..."}` |
 | 428 | Something is missing; nothing ran. | `{"missing": [...]}` |
 | 429 | The user has too many concurrent requests (F45). Carries `Retry-After`. | `{"error": "..."}` |
 
-**Precedence.** When several statuses apply, the first of these wins: `Origin` not allowed (403) -> method (405) -> wrong `Content-Type` (400) -> 401 -> 429 -> 413 -> header or framing error (400) -> invalid `File` handle (400) -> script that does not parse (400) -> denied command (403) -> missing file or variable (428) -> missing confirmation (428) -> run. A completion request (see Completion) is routed after the header check, so it skips the `File` handle, script-parse, denied-command and 428 steps. Two details: a plan error (a `where` script 400 raised by planning, not by the parser) comes after the 403 for a denied command, because denial is decided before any plan error other than a parse error (a plan error also comes before the 428 steps); and `script too long` is raised while the headers are parsed, so it comes before the `File` handle check. A 400 never names a command the user may not run (F50).
+**Precedence.** When several statuses apply, the first of these wins: `Origin` not allowed (403) -> method (405) -> wrong `Content-Type` (400) -> 401 -> 429 -> 413 -> header or framing error (400) -> invalid `File` handle (400) -> script that does not parse (400) -> denied command (403) -> any other script error, such as a bad argument (400) -> missing file or variable (428) -> missing confirmation (428) -> run. A completion request (see Completion) is routed after the header check, so it skips the `File` handle, script-parse, denied-command and 428 steps. Two details: a plan error (a `where` script 400 raised by planning, not by the parser, such as a bad argument or planning that exceeds the time limit) comes after the 403 for a denied command, because denial is decided before any plan error other than a parse error (a plan error also comes before the 428 steps); and `script too long` is raised while the headers are parsed, so it comes before the `File` handle check. A 400 never names a command the user may not run (F50).
 
 **Outside the conformance table.** Two more statuses exist that no fixture checks: 405 with `Allow: POST` for a method other than `POST` and `OPTIONS` (`OPTIONS` is the CORS preflight), and 500 for an unexpected server failure before the stream starts. The protocol handler sends `{"error": "internal error"}`; a transport-level 500 may be plain text with no CORS headers, so a client must not rely on a 500 body. A failure after the 200 started surfaces as a missing `end` event (see Events).
 
@@ -89,7 +89,7 @@ Error and 428 bodies are one JSON object, `Content-Type: application/json`.
 | Kind | Fields | Meaning |
 | --- | --- | --- |
 | `file` | `name`, `upload` | The script reads `@name` and no `File` header covers it. PUT the file to `upload`, then repost with `File: name=<upload>`. |
-| `variable` | `name` | The script reads `$name` under `Set: nounset` and no `Var` covers it. |
+| `variable` | `name` | The script reads `$name` or `${name.field}` under `Set: nounset` and no `Var` covers it. |
 | `confirm` | `name`, `prompt`, `token` | The command `name` needs the user's confirmation. |
 
 A `confirm` item appears only once no file and no variable is missing (D12, F38): the handles are then stable, and the token covers them. So a response never mixes `confirm` with the other kinds.
@@ -107,6 +107,9 @@ Ask the user each `prompt` of the `confirm` items. If every one is accepted, rep
 
 - **Identical** means the same parsed values: the same script text and the same `Var` names and JSON values (numbers by exact decimal value: a `BigDecimal` comparison that ignores trailing zeros, so `1.0` equals `1` but `9007199254740993` differs from `9007199254740992`), `Set` flags (as a set) and `File` path-to-handle pairs. Header order, spacing inside a JSON value and the `Authorization` credential's form do not matter.
 - A `Confirm` that is invalid, expired, minted for another user or request, or not asked for is **ignored**, as if absent. The server then resolves the request normally and, if a confirmation is needed, issues a fresh 428 `confirm` with a new token. It fails closed: nothing a bad token says can run a script.
+- There is one item per place in the script, so a command in a loop asks once. A command may ask for some of its options only. When its arguments are computed while the script runs, the `prompt` may show `<computed>` in place of a value, or say only that the command may need confirmation.
+- **Bad arguments.** Arguments that are known before the run are checked before anything runs, in the whole script: a bad one is a 400 at the position of its command. One that is computed while the script runs is checked then, and gives an `err` event.
+- **Status 125.** While the script runs, the server refuses a command that turns out to need a confirmation nobody was asked for, or that gets an option from a computed value. It sends an `err` event, and the command's status is 125. The script goes on unless `errexit` is set.
 
 ## Events
 
@@ -197,7 +200,7 @@ Content-Type: application/x-ndjson
 - Compare a response by status, then by JSON value line by line, not by text. A `ping` line in a fixture (17) only marks where one may appear: pings are timing-dependent, so a replay drops `ping` events from both sides before comparing.
 - **Placeholders** stand for values the server mints: `<upload-url>`, `<download-url>` and `<token>`, each optionally numbered (`<upload-url:2>`) so one fixture can hold two of a kind; the numbered form is a separate name. They appear only as a whole JSON string value in a response, in the field of their kind (`"upload":"<upload-url>"`, `"download":"<download-url>"`, `"token":"<token>"`), and as a whole header value or the whole handle after `=` in a request (`Confirm: <token>`, `File: ./users.csv=<upload-url>`). On replay, a response placeholder matches any non-empty string and **binds** to the value received; the binding lasts to the end of the fixture, and each placeholder name is bound once per fixture. A later request substitutes the bound value. A placeholder used in a request before a response bound it is a fixture error. These three are the only placeholders.
 - **`!disconnect`** is a line that may end the last response. The replayer reads the response lines before it, then closes the connection, and the server must cancel the pipeline; no `end` line is expected (fixture 08).
-- Fixture commands (`users`, `t2r`, `head`, `cat`, `purge`, `slow-count`) come from the demo host. `purge` carries a confirmation; the demo host limits a body to 64 bytes (fixture 15) and a user to one concurrent request (fixture 16); `drop-db` and `frobnicate` are denied or unknown.
+- Fixture commands (`users`, `t2r`, `head`, `cat`, `purge`, `company`, `slow-count`) come from the demo host. `purge` carries a confirmation, and `company` one for `--remove` only; the demo host limits a body to 64 bytes (fixture 15) and a user to one concurrent request (fixture 16); `drop-db` and `frobnicate` are denied or unknown.
 
 | Fixture | Covers |
 | --- | --- |
@@ -218,3 +221,4 @@ Content-Type: application/x-ndjson
 | `15-too-large` | 413 |
 | `16-too-many` | 429 with `Retry-After` |
 | `17-ping` | a `ping` event in a stream |
+| `18-confirm-option` | a read without a `confirm`, the destructive form with one, and a 400 for a bad option before anything runs |

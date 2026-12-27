@@ -8,8 +8,8 @@ import java.util.function.Predicate;
 
 /**
  * Allows commands by exact name, for every user, optionally narrowed by a predicate over the resolved
- * arguments. Anything not listed is denied. The predicate is consulted at run time only, since arguments are
- * unknown at plan time (F10); a predicate that throws, or null arguments, deny.
+ * arguments. Anything not listed is denied. The predicate is consulted before the command runs, and also while the
+ * script is planned, for arguments known then; a predicate that throws, or null arguments, deny.
  */
 public final class AllowListAuthorizer implements Authorizer {
     private static final Predicate<List<Object>> ANY = args -> true;
