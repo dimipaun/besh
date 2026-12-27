@@ -1,11 +1,11 @@
 # JavaScript client: a published npm package for the protocol
 
-**Status: implemented on 2026-12-27 in pull requests #97 to #108. Publishing 0.1.0 is still to be done by the owner: see [`RELEASING.md`](../../RELEASING.md).**
+**Status: implemented on 2026-12-27 in pull requests #97 to #111. The request id (D40) came after it. Publishing 0.1.0 is still to be done by the owner: see [`RELEASING.md`](../../RELEASING.md).**
 
 - Owner: Dimi Paun
 - Date: 2026-12-27
 - Checked against: `origin/main` at `5a6c5ae`
-- Numbers taken, continuing [`../host-control`](../host-control/README.md): decisions `D33`–`D39`, findings `F87`–`F119`, unverified `U10`–`U14`, open items `O10`–`O13`, assumptions `A11`–`A14`, tasks `T42`–`T53`.
+- Numbers taken, continuing [`../host-control`](../host-control/README.md): decisions `D33`–`D40`, findings `F87`–`F120`, unverified `U10`–`U14`, open items `O10`–`O14`, assumptions `A11`–`A14`, tasks `T42`–`T53`.
 
 | File | Role |
 | --- | --- |

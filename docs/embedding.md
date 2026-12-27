@@ -177,6 +177,14 @@ RequestOptions options = RequestOptions.defaults().withConfirmKey(key);
 
 Then `Besh.http(shell).options(options)`. The same options carry the CORS allow-list (exact origins only; no wildcard) and `WWW-Authenticate` value. The key must be at least 32 bytes or construction fails.
 
+## Repeated requests
+
+A browser may send a request again by itself when its connection breaks, even a confirmed one. `besh-client` gives every request an id in the HTTP header `Besh-Request-Id`, and besh answers a repeat with 409 instead of running it again ([protocol.md](protocol.md), "Request ids"). There is nothing to configure, but:
+
+- If a proxy, gateway or framework of yours answers the CORS preflight or filters request headers, let `Besh-Request-Id` through.
+- The ids are kept for 10 minutes in the memory of one process, at most 100,000 for all users together. With several nodes, route a user to the same node (sticky sessions); otherwise a repeat that reaches another node runs again. The same is true after a restart.
+- A client that sends no id gets no protection, so commands that must not run twice should still be safe to repeat.
+
 ## Files and the staging endpoint
 
 `@file` uploads and `> @file` downloads go through the shell's `FileStager`. The default is in-memory and **test-grade**, and its URLs point at `http://localhost/staging`, which is wrong for a real server. For a demo, build an `InMemoryFileStager` whose public URL is your `http://host:port` plus `Besh`'s staging path (default `/staging`; see the `Besh` Javadoc). For production implement `FileStager` over your storage, hand out URLs from it, and `Besh` mounts no staging endpoint for a stager that is not the in-memory one (`.stagingPath(null)` also disables it). The check is `instanceof InMemoryFileStager`, so a host that wraps the in-memory stager gets a 404 on `/staging`: call `.stagingPath(null)` and hand out your own URLs.
@@ -240,8 +248,8 @@ interface JobStore {
 
 /**
  * Runs detached scripts, two at a time. Waiting jobs are only in memory, so a restart loses them. It does NOT refuse
- * duplicates: a request that a client repeats becomes a second job. It has no limit per user either: one user can fill
- * the queue, and everyone else then gets a 500.
+ * duplicates: a request that a client repeats without the same request id becomes a second job. It has no limit per
+ * user either: one user can fill the queue, and everyone else then gets a 500.
  */
 static class BackgroundJobs implements Detacher, AutoCloseable {
     private final ShellService shell; // same commands, policy and authorizer as the shell that serves the requests

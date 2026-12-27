@@ -38,12 +38,12 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
-/** Replays the request-side fixtures (02-05, 07, 10-16) against the demo host's shell, in process, with a fixed clock and confirm key. */
+/** Replays the request-side fixtures (02-05, 07, 10-16, 20) against the demo host's shell, in process, with a fixed clock and confirm key. */
 class RequestFixturesTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Pattern PLACEHOLDER = Pattern.compile("<(upload-url|download-url|token)(:\\d+)?>");
     private static final Set<String> NAMES = Set.of("02-missing-file", "03-missing-var", "04-confirm", "05-syntax-error",
-            "07-complete", "10-unauthenticated", "11-denied", "12-bad-var", "13-cross-origin", "14-invalid-handle");
+            "07-complete", "10-unauthenticated", "11-denied", "12-bad-var", "13-cross-origin", "14-invalid-handle", "20-repeat");
 
     /** The demo shell, but a request for {@code hold} blocks in prepare until released (to fill the concurrency slot). */
     private static final class HoldingService implements ShellService {
