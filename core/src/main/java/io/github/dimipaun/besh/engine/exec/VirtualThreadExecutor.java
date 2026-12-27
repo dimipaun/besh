@@ -30,10 +30,17 @@ public final class VirtualThreadExecutor implements Executor {
     private final long graceMs;
     private final java.util.function.Function<Runnable, Thread> threadFactory;
 
+    /** Creates an executor that carries no host thread state, with the default pipe capacity. */
     public VirtualThreadExecutor() {
         this(task -> task, BoundedPipe.DEFAULT_CAPACITY);
     }
 
+    /**
+     * Creates an executor.
+     *
+     * @param propagator carries host thread-bound state onto the thread of each stage
+     * @param pipeCapacity the most records waiting between two stages
+     */
     public VirtualThreadExecutor(ContextPropagator propagator, int pipeCapacity) {
         this(propagator, pipeCapacity, DEFAULT_GRACE_MS);
     }

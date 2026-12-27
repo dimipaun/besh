@@ -10,6 +10,10 @@ import io.github.dimipaun.besh.spi.Renderer;
 public final class JsonRenderer implements Renderer {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    /** Creates the renderer. */
+    public JsonRenderer() {
+    }
+
     @Override
     public String render(List<Record> records) {
         StringBuilder sb = new StringBuilder();

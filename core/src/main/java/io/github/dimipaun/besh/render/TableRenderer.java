@@ -24,6 +24,10 @@ import io.github.dimipaun.besh.spi.Renderer;
 public final class TableRenderer implements Renderer {
     private static final String GAP = "  ";
 
+    /** Creates the renderer. */
+    public TableRenderer() {
+    }
+
     @Override
     public String render(List<Record> records) {
         StringBuilder sb = new StringBuilder();
