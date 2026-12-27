@@ -1,5 +1,6 @@
 package io.github.dimipaun.besh;
 
+import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.lang.ast.Node;
 import io.github.dimipaun.besh.lang.ast.Node.*;
 import java.util.HashSet;
@@ -18,6 +19,8 @@ final class Needs {
 
     final Set<String> paths = new LinkedHashSet<>();
     final Set<String> reads = new LinkedHashSet<>();
+    /** The first {@code @path} in script order, input or output; null when there is none. */
+    Position firstPath;
     private final Set<String> bound = new HashSet<>();
 
     static Needs of(Script script) {
@@ -36,7 +39,8 @@ final class Needs {
             case Command c -> {
                 c.args().forEach(x -> walk(x, inBlock));
                 for (Redirect r : c.redirects()) {
-                    if (r.kind() == RedirectKind.IN || !r.local()) walk(r.target(), inBlock); // `> @path` needs no upload
+                    if (r.kind() == RedirectKind.IN || !r.local()) walk(r.target(), inBlock);
+                    else sawPath(r.target().parts().get(0).position()); // `> @path` needs no upload
                 }
             }
             case Assignment a -> { bound.add(a.name()); walk(a.value(), inBlock); }
@@ -51,12 +55,17 @@ final class Needs {
             case RecordLiteral r -> r.entries().forEach(x -> walk(x, inBlock));
             case Entry e -> { walk(e.key(), inBlock); walk(e.value(), inBlock); }
             case ListLiteral l -> l.items().forEach(x -> walk(x, inBlock));
-            case PathRef p -> paths.add(p.path());
+            case PathRef p -> { paths.add(p.path()); sawPath(p.position()); }
             case Variable v -> { if (!inBlock) reads.add(v.name()); }
             case BracedVariable b -> { if (!inBlock && PLAIN.matcher(b.expression()).matches()) reads.add(b.expression()); }
             case Redirect r -> walk(r.target(), inBlock);
             case Literal l -> { }
             case SingleQuoted q -> { }
         }
+    }
+
+    /** By offset: the walk visits a command's arguments before its redirects, wherever they stand. */
+    private void sawPath(Position p) {
+        if (firstPath == null || p.offset() < firstPath.offset()) firstPath = p;
     }
 }

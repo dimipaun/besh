@@ -37,4 +37,19 @@ class ConfirmItemTest {
         Planner none = planner(Set.of("ok"), info("wipe", NONE, TEXT, "Wipe?"), info("ok", NONE, TEXT, null));
         assertThat(none.plan("u", script(cmd("wipe")))).isInstanceOf(Plan.Denied.class);
     }
+
+    @Test
+    void twoIdenticalConfirmCommandsYieldTwoItemsAtTwoPositionsWithEarlyBindingToo() {
+        var first = cmd("wipe");
+        var second = cmd("wipe");
+        Item item = new Item(Item.Kind.CONFIRM, "wipe", "Wipe everything?");
+        assertThat(p.plan("u", script(cmd("ok"), first, second), EarlyBindingTest.unexpandable())).isEqualTo(
+                new Plan.Ok(List.of(item, item), Set.of(first.position(), second.position()), Set.of()));
+    }
+
+    @Test
+    void withoutArgumentsThePlanLeavesTheSetsEmpty() {
+        assertThat(p.plan("u", script(cmd("wipe")))).isEqualTo(
+                new Plan.Ok(List.of(new Item(Item.Kind.CONFIRM, "wipe", "Wipe everything?"))));
+    }
 }

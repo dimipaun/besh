@@ -661,6 +661,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
             case Event.Err r -> Record.of("type", "err", "message", r.message());
             case Event.File f -> Record.of("type", "file", "name", f.name(), "download", f.download());
             case Event.Candidate c -> Record.of("type", "candidate", "text", c.text(), "description", c.description());
+            case Event.Detached d -> Record.of("type", "detached", "id", d.id());
             case Event.End n -> Record.of("type", "end", "status", n.status(), "vars", n.vars());
             case Event.LocalFile l -> Record.of("type", "localFile");
             case Event.Ping p -> Record.of("type", "ping");
