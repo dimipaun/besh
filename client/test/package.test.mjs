@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
@@ -55,4 +57,13 @@ test('nothing that index.ts imports, directly or not, imports files.ts', () => {
   }
   assert.ok(reached.has('client.ts') && reached.has('text.ts'));
   assert.ok(!reached.has('files.ts'));
+});
+
+test('the code for browsers compiles without the types of Node', () => {
+  // `files.ts` makes them visible to all of `src`, so the build itself accepts `Buffer` or `process` anywhere.
+  const { options } = ts.getParsedCommandLineOfConfigFile(fileURLToPath(new URL('../tsconfig.json', import.meta.url)), {},
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: (problem) => assert.fail(ts.flattenDiagnosticMessageText(problem.messageText, '\n')) });
+  const program = ts.createProgram([fileURLToPath(new URL('../src/index.ts', import.meta.url))], { ...options, types: [] });
+  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(({ file, messageText }) =>
+    `${file?.fileName}: ${ts.flattenDiagnosticMessageText(messageText, '\n')}`), []);
 });

@@ -9,9 +9,10 @@ import { startDemo } from './demo.mjs';
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
-/** Serves the pages, and dist/ where the README has it. */
-async function serve(t, pages) {
+/** Serves the pages, and dist/ where the README has it. `asked` gets the path of every request. */
+async function serve(t, pages, asked) {
   const server = http.createServer((req, res) => {
+    asked.push(req.url);
     const file = /^\/besh-client\/(\w+\.js)$/.exec(req.url)?.[1];
     const text = file ? read(`dist/${file}`) : pages[req.url];
     res.writeHead(text === undefined ? 404 : 200, { 'Content-Type': file ? 'text/javascript' : 'text/html' }).end(text);
@@ -23,7 +24,8 @@ async function serve(t, pages) {
 
 test('the client in Chrome', async (t) => {
   const pages = { '/': '<!doctype html><title>blank</title>' };
-  const port = await serve(t, pages);
+  const asked = [];
+  const port = await serve(t, pages, asked);
   const origin = `http://localhost:${port}`;
   const endpoint = await startDemo(t, `--origin ${origin}`);
   pages['/readme'] = /^```html\n(.*?)^```$/ms.exec(read('README.md'))[1]
@@ -102,5 +104,10 @@ test('the client in Chrome', async (t) => {
     await page.waitForSelector('#run:enabled'); // the click disabled it at once
     assert.equal(await page.textContent('#output'), '{"removed":101}\nFinished with status 0.\n');
     assert.deepEqual(prompts, ['Remove company 101?']);
+  });
+
+  await t.test('never loads the code for files', () => {
+    assert.ok(asked.includes('/besh-client/index.js') && asked.includes('/besh-client/client.js'), String(asked));
+    for (const file of ['files', 'typed']) assert.ok(!asked.includes(`/besh-client/${file}.js`), file);
   });
 });

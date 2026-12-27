@@ -66,6 +66,29 @@ for (const [name, exchange, body, init] of [
   });
 }
 
+/** A fake whose first POST gave an upload and a download URL. */
+async function staged(t) {
+  const fk = await fake([answer(200, [{ up: '<upload-url>', down: '<download-url>' }])], 'content');
+  t.after(() => fk.close());
+  return { fk, ...await (await post(fk.url)).json() };
+}
+
+test('the fake takes an upload and gives a download at the URLs it made', async (t) => {
+  const { fk, up, down } = await staged(t);
+  assert.equal((await fetch(up, { method: 'PUT', body: 'bytes' })).status, 204);
+  assert.equal(await (await fetch(down)).text(), 'content');
+  assert.deepEqual([fk.stage, fk.failures, fk.posts.length], [['PUT bytes', 'GET '], [], 1]);
+});
+
+test('a wrong request for a file is a failure', async (t) => {
+  const { fk, up, down } = await staged(t);
+  for (const [url, init] of [[up], [down, { method: 'PUT' }], [`${down}0`], [down, { headers: { Authorization: 'Bearer test-token-not-secret' } }]]) {
+    assert.equal((await fetch(url, init)).status, 404);
+  }
+  assert.equal(fk.failures.length, 4);
+  assert.equal(fk.posts.length, 1);
+});
+
 test('a request too many gets a 500 and is a failure', async (t) => {
   const fk = await start(t, []);
   assert.equal((await post(fk.url)).status, 500);
