@@ -37,7 +37,7 @@ function report(result, stopped) {
       const what = error ?? (httpStatus === 428 ? 'the server asked for something this client refuses' : 'error');
       const position = line && column ? ` (${where ?? '?'} ${line}:${column})` : '';
       say(`HTTP ${httpStatus}: ${what}${position}${retryAfter === undefined ? '' : `, retry after ${retryAfter}s`}`);
-      if (variable !== undefined) say(`server rejected Var ${variable}; it is sent with every script until you restart this client`);
+      if (variable !== undefined) say(`server rejected Var ${variable} and it was forgotten; run the script again if you do not need it`);
       break;
     }
     case 'fileFailed': say(`upload of ${quoted(result.name)} failed: ${result.reason}`); break;
@@ -67,6 +67,7 @@ async function repl(argv, env) {
   }
   if (!o.endpoint) { console.error(usage); return 2; }
   if (!(o.set ?? []).every((flag) => FLAGS.includes(flag))) { console.error(`besh: --set takes ${FLAGS.join(', ')}`); return 2; }
+  if (o.maxBytes !== undefined && !(o.maxBytes > 0)) { console.error('besh: --max-bytes takes a number above 0'); return 2; }
   if (env.BESH_TOKEN && /[\0\r\n]|[^\x00-\xff]/.test(env.BESH_TOKEN)) { console.error('besh: BESH_TOKEN is not a valid HTTP header value'); return 2; }
   const rl = createInterface({ input: process.stdin });
   const queue = [], waiters = []; let done = false, qBytes = 0, lost = 0;
@@ -96,7 +97,7 @@ async function repl(argv, env) {
   };
   const files = localFiles({
     folder: process.cwd(),
-    maxBytes: o.maxBytes || undefined,
+    maxBytes: o.maxBytes,
     overwrite: async (name) => isYes(await ask(`besh: ${name} exists. Overwrite? [y/N] `)),
   });
   const client = new BeshClient({
@@ -131,6 +132,10 @@ async function repl(argv, env) {
       },
     });
     process.off('SIGINT', onInt);
+    if (result.variable !== undefined) { // else the server would refuse every later script too
+      const { [result.variable]: _, ...others } = client.vars;
+      client.vars = others;
+    }
     report(result, stopped);
   };
   try {

@@ -13,7 +13,7 @@ This is an **example**: a small terminal program on [`besh-client`](../../client
 Before, it was one file with its own copy of the protocol and no dependencies. Two differences to know:
 
 - It needs `npm ci` first.
-- A variable that the server rejects stops the run. Before, the client dropped the variable and ran the script without it, so that `$name` was an empty string. The variable stays set, so later scripts are refused too until you restart the program.
+- A variable that the server rejects stops the run. Before, the client dropped the variable and ran the script without it, so that `$name` was an empty string. The program then forgets the variable, so that the next script works: run the script again if it does not need it.
 
 ## What it takes care of
 

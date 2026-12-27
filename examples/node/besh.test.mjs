@@ -89,6 +89,14 @@ describe('arguments', () => {
     const flag = await pipe(t, [], 'x\n', { args: ['--set', 'errexit other'] });
     assert.deepEqual([flag.code, flag.err], [2, 'besh: --set takes errexit, nounset, pipefail\n']);
   });
+  test('--max-bytes that is not a number above 0 ends at the start', T, async (t) => {
+    for (const args of [['--max-bytes', '-5'], ['--max-bytes', '0'], ['--max-bytes', 'x'], ['--max-bytes', '']]) {
+      const r = await pipe(t, [], 'x\n', { args });
+      assert.deepEqual([r.code, r.err], [2, 'besh: --max-bytes takes a number above 0\n'], args[1]);
+    }
+    const last = await start(t, [], { endpoint: ['http://127.0.0.1:9/besh', '--max-bytes'] }); // without a value
+    assert.equal((await last.end()).code, 2);
+  });
   test('a malformed BESH_TOKEN is refused with a fixed message that omits the value', T, async (t) => {
     for (const bad of ['sekrit\nX: y', 'sekrit\u20ac']) {
       const r = await pipe(t, [], 'x\n', { env: { BESH_TOKEN: bad } });
@@ -136,10 +144,12 @@ describe('output', () => {
     assert.equal(r.err, 'besh> besh: HTTP 400: e (script 2:5)\nbesh> besh: HTTP 400: e (? 1:1)\nbesh> besh: HTTP 429: busy, retry after 7s\n'
       + 'besh> besh: HTTP 500: error\nbesh: the script may have run: check before you run it again\nbesh> ');
   });
-  test('a variable the server rejects stops the run and is named', T, async (t) => {
-    const r = await pipe(t, [answer(200, [{ ...END, vars: { good: 1, bad: 2 } }]), answer(400, [{ error: 'e', where: 'header', line: 2, column: 1 }])], 'x\ny\n');
-    assert.equal(r.bodies.length, 2); // not sent again without it
-    assert.match(r.err, /HTTP 400: e \(header 2:1\)\nbesh: server rejected Var bad;/);
+  test('a variable the server rejects stops the run and is forgotten; the others stay as they are', T, async (t) => {
+    const r = await pipe(t, [answer(200, ['{"type":"end","status":0,"vars":{"good":9007199254740993,"bad":2,"fine":1.0}}']),
+      answer(400, [{ error: 'e', where: 'header', line: 2, column: 1 }]), ends()], 'x\ny\nz\n', { args: ['--raw'] });
+    // `y` is not sent again without it
+    assert.deepEqual(r.bodies.slice(1), ['Var: good=9007199254740993\nVar: bad=2\nVar: fine=1.0\n\ny', 'Var: good=9007199254740993\nVar: fine=1.0\n\nz']);
+    assert.match(r.err, /HTTP 400: e \(header 2:1\)\nbesh: server rejected Var bad and it was forgotten; run the script again if you do not need it\n/);
   });
   test('every server-supplied sink is cleaned', T, async (t) => {
     const ESC = '\u001b]0;PWNED\u0007\u001b[2J\u009b31m\u202e';
