@@ -31,11 +31,11 @@ Local build: `./gradlew publishToMavenLocal` works with no key; signing is appli
 
 ## The JavaScript client
 
-The npm package `besh-client` (`client/`) has its own version, its own notes in `client/CHANGELOG.md` and its own tags, `client-vX.Y.Z`; they do not match the `v*` of the Maven release. A release is staged first and goes live only when you approve it with 2FA. Every step here is yours too, and no npm token is stored anywhere.
+The npm package `besh-client` (`client/`) has its own version, its own notes in `client/CHANGELOG.md` and its own tags, `client-vX.Y.Z`; they do not match the `v*` of the Maven release. A release is staged first and goes live only when you approve it with 2FA. Every step here is yours too, and no npm token is stored in GitHub.
 
 ### Owner steps (once)
 
-1. `cp docs/pending-workflows/client*.yml .github/workflows/`, then commit and push. Copy both files: `client-release.yml` runs the checks of `client.yml`.
+1. Once `client/` is complete on `main` (it has `test/e2e/browser.test.mjs`): `cp docs/pending-workflows/client*.yml .github/workflows/`, then commit and push. Copy both files: `client-release.yml` runs the checks of `client.yml`.
 2. Create a GitHub Environment named `npm` (Settings > Environments) with the deployment tag rule `client-v*` and yourself as required reviewer. It holds no secret. As with the Maven release, a tag on another commit runs that commit's own workflow file, so this rule and the reviewer, and then your approval on npm, are the real protection.
 3. Turn on 2FA for your npm account.
 4. Stage and approve 0.1.0 by hand, because npm accepts a trusted publisher only for a package that exists. **Do not push the tag `client-v0.1.0`**: it would start the workflow for a version that exists. This version has no provenance. From an up-to-date, clean checkout of `main`, with Node 22.14 or later and npm 11.15.0 or later:
@@ -47,13 +47,13 @@ The npm package `besh-client` (`client/`) has its own version, its own notes in 
    npm stage publish      # prints the stage id; npm also makes a public 0.0.0-stage placeholder
    ```
 
-   Then look at it and approve it as described below.
+   Then look at it and approve it as described below, and run `npm logout`: the login leaves a token on your machine. If you reject it, fix it on `main` and repeat this step, without a tag.
 
 ### Before the second release: the trusted publisher
 
 Do this only when the next release is merged and ready to tag. **A new trusted publisher expires if its first publish does not succeed within 2 days**, and npm does not say whether a stage alone counts, so tag, stage and approve within that time. If it expires, delete it and add it again.
 
-On npmjs.com, open the settings of `besh-client` > Trusted Publisher > GitHub Actions, and enter user `dimipaun`, repository `besh`, workflow filename `client-release.yml`, environment `npm`. Leave `npm publish` and `npm dist-tag` unchecked under the allowed actions, so that the workflow can only stage. npm does not check these values when you save them; a wrong one shows up as a failed stage. Once the first release from the workflow is live, choose "Require two-factor authentication and disallow tokens" under Publishing access.
+On npmjs.com, open the settings of `besh-client` > Trusted Publisher > GitHub Actions, and enter user `dimipaun`, repository `besh`, workflow filename `client-release.yml`, environment `npm`. Leave `npm publish` and `npm dist-tag` unchecked under the allowed actions, so that the workflow can only stage. npm does not check these values when you save them; a wrong one shows up as a failed stage: delete the publisher, add it again and re-run the failed `stage` job, without a new tag. Once the first release from the workflow is live, choose "Require two-factor authentication and disallow tokens" under Publishing access.
 
 ### Each release
 
@@ -72,7 +72,7 @@ npm stage approve <stage-id>     # asks for 2FA; `npm stage reject <stage-id>` d
 npm view besh-client dist-tags   # `latest` must be the new version
 ```
 
-The Staged Packages tab on npmjs.com does the same. A published version cannot be replaced, so look first. On the first version staged by the workflow, also check that it has provenance: npm's documentation does not say so for a staged version (U10). If you reject a version, delete its tag (`git push origin --delete client-vX.Y.Z`), fix it on `main` and release the next version number.
+The Staged Packages tab on npmjs.com does the same. A published version cannot be replaced, so look first. Before you approve the first version staged by the workflow, look for "Provenance statement published" in the log of the `stage` job; npm's documentation does not say that a staged version gets provenance (U10). If you reject a version that the workflow staged, delete its tag (`git push origin --delete client-vX.Y.Z`), fix it on `main` and release the next version number.
 
 ## Verified against live documentation (U2), 2026-12-15
 
