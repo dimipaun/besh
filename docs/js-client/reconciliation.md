@@ -53,7 +53,7 @@ The spec is one capability (one package, one consumer interface), so there is no
 | F110 | Gap | The per-user slot is released after the stream closes (`DefaultProtocolHandler.handle`), and a completion during a run takes a second slot. A host that allows one request per user (the default is 4) can answer 429 to either. | Nothing to build: it is a `refused` with `retryAfter`, never resent (rule 1). The README says so. |
 | F111 | Gap | A slow `onOut` holds the server's stream, and the script's `maxExecutionTime` (30 s by default) keeps counting. | README: do slow work after the run, or collect. |
 | F112 | Gap | Nothing ends a connection that died silently (a laptop that slept). The server pings every 5 s, but the spec has no idle limit. | Considered and declined: `signal` covers it, and nobody asked. O11. |
-| F113 | Gap | "Replay every fixture" is impossible for some requests: a duplicate or invalid `Var` (12), a wrong content type (the second exchange of 13), a `File` header (the second of 09, the first of 14). | The test table lists what is sent and what is skipped, with a reason. For 12 and 13 the fake answers a normal request with the fixture's response, and the test checks the result. Against the demo host 15 and 16 are skipped, as in `NodeClientE2ETest`. |
+| F113 | Gap | "Replay every fixture" is impossible for some requests: a duplicate or invalid `Var` (12), a wrong content type (the second exchange of 13), a `File` header (the second of 02, the second and third of 04, the second of 09, the first of 14). | The test table lists what is sent and what is skipped, with a reason. For 12 and 13 the fake answers a normal request with the fixture's response, and the test checks the result. Against the demo host 15 and 16 are skipped, as in `NodeClientE2ETest`. |
 | F114 | Gap | The JavaScript tests need the demo host as a process, with a second allowed origin. | A Gradle task `:http:demo` runs a small `main` in the test sources. `Demo` gains an overload that takes origins. |
 | F115 | Wrong | "Type-check with `moduleResolution` set to `node`" cannot work with the current compiler: TypeScript 6 deprecates it and 7 removed it (probed). | That one check pins TypeScript 5.9.3, which is also the build compiler. |
 | F116 | Gap | Effects of D39 (probed): on Node 22.12.0 `require` works but Node prints an `ExperimentalWarning`; 22.13.0 is silent. A CommonJS TypeScript project with `module: node16` fails with TS1479; `node20`, `nodenext`, and `commonjs` with `moduleResolution: node` pass. | All five are test cases, the failing one with its workaround in the README. The client itself still prints nothing. |
@@ -70,7 +70,7 @@ All answers were given on 2026-12-27 by Dimi Paun.
 | D33 | Package name (spec question 1) | `besh-client` | **`besh-client`.** Free on 2026-12-27 (404). |
 | D34 | A variable the server rejects (F91) | Stop and name it | **Stop and name it.** `refused` gains `variable`: the name of the variable on the line the server reported, when `where` is `header` and that line is a `Var`. It is not always the culprit: past the header limit the server reports the first line too many. No second POST. `protocol.md` changes to "may drop, or report". Reason: without `nounset` a dropped variable is an empty string. |
 | D35 | Integers above 2^53 (F97) | Send back the exact text | **Send back the exact text** unless the host replaces the variable. What the host sees is still rounded. |
-| D36 | `> @path` (F92) | `end`, listing the files | **`end` with `skippedFiles`**, the names the server sent, always present and usually empty. The download URL is never exposed. |
+| D36 | `> @path` (F92) | `end`, listing the files | **`end` with `skippedFiles`**, the names the server sent, always present and usually empty, each name once and at most 200 (the cap of rule 10). The download URL is never exposed. |
 | D37 | How a release reaches npm | Staged, the owner approves | **Staged.** `npm stage publish` from the workflow; the owner approves with 2FA. |
 | D38 | Rebuild the example on the package later? (spec question 2) | Later, with file transfer | **Later.** Not in this version. |
 | D39 | Oldest Node (F88) | Node 20, two builds | **Node 22.12, ES module only.** Not the recommendation. The CommonJS build, the Node 20 tests and the "Node 20" in the spec's "done" line go. `main` and `types` stay. |
@@ -84,10 +84,10 @@ All answers were given on 2026-12-27 by Dimi Paun.
 | `refused` | `httpStatus`, `started`, `body`, and when known `error`, `where`, `line`, `column`, `denied`, `retryAfter` (whole seconds), `variable` |
 | `declined`, `unsupported` | `items`: `{ kind, name }` each; never a token or an upload URL |
 | `cancelled` | `started` |
-| `cutOff` | `started`, `reason` |
+| `cutOff` | `started`, `reason`: one of a few fixed texts, never an error's own message, which can hold a header value (probed: an invalid `Authorization` value is in the message Node throws) |
 | `candidates` (completion only) | `candidates`, `localFile` |
 
-A caller mistake (`TypeError`) is found before anything is sent. A callback that throws, `headers` included, closes the connection and `run` rejects with that error.
+A caller mistake (`TypeError`) is found before anything is sent; that includes a header name or value `Headers` refuses, reported without the value. A callback that throws, `headers` included, closes the connection and `run` rejects with that error.
 
 ## Publishing, checked in npm's documentation on 2026-12-27
 
