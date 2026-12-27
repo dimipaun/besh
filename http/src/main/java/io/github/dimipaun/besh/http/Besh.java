@@ -201,9 +201,11 @@ public final class Besh implements AutoCloseable {
      * <p>A handler from {@link #handler} is closed for good: a request that would run or complete a script gets a 500
      * and no command runs, also for one that arrives while this method runs; one refused before that point (such as a
      * 401 or a 428) still gets its refusal. The authorizer, the stager and the completers may still be called, so close
-     * this before the resources they use. A run already going is not cancelled: it goes on to its end or its time limit,
-     * but without pings, so a silent one no longer notices that its client left. To stop it, interrupt the thread that
-     * called {@code handle}. Stop routing requests to the handler before closing.
+     * this before the resources they use. A run already going is not cancelled: it goes on,
+     * but without pings, so a silent one no longer notices that its client left. The time limit may not end it either:
+     * the default executor never interrupts a command at the limit, so one that neither emits nor checks
+     * {@code isCancelled()} runs past it. To stop a run, interrupt the thread that called {@code handle}; the
+     * interrupt is passed on to the command, which must heed it. Stop routing requests to the handler before closing.
      */
     @Override
     public synchronized void close() {
