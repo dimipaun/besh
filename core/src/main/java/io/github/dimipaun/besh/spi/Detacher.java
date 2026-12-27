@@ -27,6 +27,11 @@ import java.util.Set;
  * after it was issued, and one that needs no confirmation at any time, so a client that retries can queue the same
  * job twice. A host that cannot tolerate that must refuse a duplicate itself.
  *
+ * <p><b>The client may not learn the id.</b> Once this method has returned, the job stays queued even if the answer
+ * does not arrive: the client may have left meanwhile, or the answer could not be sent, and it then sees a failure or
+ * a cut-off response. This method must not return or throw with the thread's interrupt flag set: the answer could
+ * then not be written, and the client would only see a dropped connection.
+ *
  * <p><b>Audit.</b> The request is audited with status 0 when its plan is ready, before this method is called. That
  * entry stays, and no second one follows, when the response cannot be opened (this method is then never called) or
  * when this method fails. The later {@code run} is audited as usual.
