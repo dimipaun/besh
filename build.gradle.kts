@@ -4,7 +4,7 @@ subprojects {
     apply(plugin = "java-library")
     apply(plugin = "com.vanniktech.maven.publish")
     group = "io.github.dimipaun"
-    version = providers.gradleProperty("VERSION_NAME").getOrElse("0.1.0-SNAPSHOT") // release.yml sets it from the v* tag
+    version = providers.gradleProperty("VERSION_NAME").getOrElse("0.3.0-SNAPSHOT") // release.yml sets it from the v* tag
 
     repositories { mavenCentral() }
 
