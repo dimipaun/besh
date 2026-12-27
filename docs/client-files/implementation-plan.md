@@ -8,7 +8,7 @@
 
 **Tech stack:** TypeScript 5.9.3 by plain `tsc`, `node:test`, Node 22.13 or later. No runtime dependency.
 
-**Spec:** [`spec.md`](spec.md). **Status: written for the owner's review. No task is approved.**
+**Spec:** [`spec.md`](spec.md). **Status: the owner approved T54 to T57 on 2026-12-27, each built by a fresh agent and reviewed independently. T58, the merges and the release are not approved.**
 
 ## Conventions
 
