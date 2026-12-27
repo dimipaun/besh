@@ -318,6 +318,13 @@ describe('typed @ paths: faithful to the server lexer', () => {
     assert.deepEqual(T('cat @a\r'), none);
     assert.deepEqual(T('cat @a\r\nx > @b\r\n'), { i: ['a'], t: ['b'] });
   });
+  test('a line end right after a redirect is a parse error on the server: nothing typed', () => {
+    assert.deepEqual(T('x >\n@a'), none);
+    assert.deepEqual(T('x > # c\n@a'), none);
+    assert.deepEqual(T('x >>\n@a'), none);
+    assert.deepEqual(T('x <\n@a'), none);
+    assert.deepEqual(T('x > \\\n@a'), { i: [], t: ['a'] });
+  });
   test('a control character is a server lex error: nothing typed', () => {
     assert.deepEqual(T('cat @a\u0001b'), none);
     assert.deepEqual(T('cat @a | cat @b\u0007'), none);

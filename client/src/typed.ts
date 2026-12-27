@@ -1,5 +1,6 @@
 // Mirror of the server lexer (core/.../lang/lex/Lexer.java): the same word breaks, quoting and nesting rules.
 // Anything the mirror is unsure of (a lex error, an unterminated quote) means: nothing is typed.
+// It mirrors the lexer, not the parser: a script that lexes but does not parse may still name its `@` words.
 const isBreak = (c: string): boolean => c === ' ' || c === '\t' || c === '\r' || c === '\n' || c === '|' || c === ';' || c === '&' || c === '<' || c === '>'
   || c < ' ' || c === '\x7f';
 const isControl = (c: string): boolean => (c < ' ' && c !== '\t' && c !== '\r' && c !== '\n') || c === '\x7f';
@@ -45,7 +46,7 @@ export function typedPaths(s: string): { inputs: Set<string>; targets: Set<strin
     if (c === '\\' && s[i + 1] === '\r' && s[i + 2] === '\n') { i += 3; continue; }
     if (isControl(c)) return none;
     if (c === ' ' || c === '\t' || c === '\r') { i++; continue; }
-    if (c === '\n') { op('\n', 1); continue; }
+    if (c === '\n') { if (prev === '>' || prev === '>>' || prev === '<') return none; op('\n', 1); continue; }
     if (c === '#' && (i === 0 || isBreak(s[i - 1]))) { while (i < s.length && s[i] !== '\n') i++; continue; }
     if (c === '|' || c === ';' || c === '<') { op(c === '|' && s[i + 1] === '|' ? '||' : c, c === '|' && s[i + 1] === '|' ? 2 : 1); continue; }
     if (c === '>') { op(s[i + 1] === '>' ? '>>' : '>', s[i + 1] === '>' ? 2 : 1); continue; }
