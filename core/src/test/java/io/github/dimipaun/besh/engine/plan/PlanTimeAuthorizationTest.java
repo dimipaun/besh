@@ -5,8 +5,18 @@ import static io.github.dimipaun.besh.api.InputKind.NONE;
 import static io.github.dimipaun.besh.api.OutputKind.TEXT;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.dimipaun.besh.api.CommandInfo;
+import io.github.dimipaun.besh.api.CommandRegistry;
 import io.github.dimipaun.besh.api.InputKind;
+import io.github.dimipaun.besh.api.OutputKind;
+import io.github.dimipaun.besh.api.ShellCommand;
+import io.github.dimipaun.besh.api.ShellService.Item;
 import io.github.dimipaun.besh.lang.ast.Node;
+import io.github.dimipaun.besh.spi.Authorizer;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -146,5 +156,63 @@ class PlanTimeAuthorizationTest {
     void walksIfCondition() {
         assertThat(denied(script(new Node.If(cmd("secret"), script(cmd("ok")), null, pos()))).commands())
                 .containsExactly("secret");
+    }
+
+    /** The commands {@code ok}, {@code txt} and {@code probe}, with {@code pb} as an alias of {@code probe}. */
+    private static CommandRegistry aliased() {
+        CommandRegistry base = registry(info("ok", NONE, TEXT, null), info("txt", InputKind.TEXT, TEXT, null),
+                info("probe", NONE, OutputKind.NONE, "sure?"));
+        return new CommandRegistry() {
+            public Collection<CommandInfo> commands() { return base.commands(); }
+            public Optional<CommandInfo> find(String n) { return base.find(n.equals("pb") ? "probe" : n); }
+            public ShellCommand instantiate(String n, List<Object> a) { throw new UnsupportedOperationException(); }
+        };
+    }
+
+    private static Node.Command readingFile(String name) {
+        return new Node.Command(name, List.of(),
+                List.of(new Node.Redirect(Node.RedirectKind.IN, false, lit("f"), pos())), pos());
+    }
+
+    @Test
+    void anAliasIsAuthorizedAndConfirmedByItsCanonicalName() {
+        List<String> asked = new ArrayList<>();
+        Plan r = new Planner(aliased(), allow(Set.of("probe"), asked), limits(8)).plan("u", script(cmd("pb")));
+        assertThat(asked).containsExactly("probe");
+        assertThat(((Plan.Ok) r).confirmations()).containsExactly(new Item(Item.Kind.CONFIRM, "probe", "sure?"));
+    }
+
+    @Test
+    void aDeniedAliasIsReportedAsTyped() {
+        List<String> asked = new ArrayList<>();
+        Plan r = new Planner(aliased(), allow(Set.of("pb"), asked), limits(8)).plan("u", script(cmd("pb")));
+        assertThat(asked).containsExactly("probe");
+        assertThat(r).isEqualTo(new Plan.Denied(List.of("pb")));
+    }
+
+    @Test
+    void kindErrorsNameTheCanonicalCommand() {
+        Planner q = new Planner(aliased(), allow(Set.of("ok", "txt", "probe"), new ArrayList<>()), limits(8));
+        assertThat(((Plan.Invalid) q.plan("u", script(pipe(cmd("ok"), cmd("pb"))))).message())
+                .isEqualTo("'probe' reads no input, so nothing can be piped into it");
+        assertThat(((Plan.Invalid) q.plan("u", script(pipe(cmd("pb"), cmd("txt"))))).message())
+                .isEqualTo("'probe' produces no output to pipe");
+        assertThat(((Plan.Invalid) q.plan("u", script(readingFile("pb")))).message())
+                .isEqualTo("'probe' reads no input, so it cannot take an input redirect");
+    }
+
+    @Test
+    void aDeniedAliasLooksUnknownEvenWhenTheAuthorizerAllowsNamesItDoesNotKnow() {
+        Authorizer denyList = new Authorizer() {
+            public boolean mayRun(String user, String command) { return !command.equals("probe"); }
+            public boolean mayRun(String user, String command, List<Object> args) { return true; }
+        };
+        Planner q = new Planner(aliased(), denyList, limits(8));
+        for (String name : List.of("pb", "nope")) {
+            for (Node.Script s : List.of(script(cmd(name)), script(pipe(cmd("ok"), cmd(name))),
+                    script(pipe(cmd(name), cmd("txt"))), script(readingFile(name)))) {
+                assertThat(q.plan("u", s)).isEqualTo(new Plan.Denied(List.of(name)));
+            }
+        }
     }
 }

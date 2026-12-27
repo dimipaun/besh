@@ -20,7 +20,8 @@ import java.util.Set;
  * Checks a parsed script before anything runs. Order is a security property (F50): first every command, at any
  * depth, is authorized; only a fully authorized script reaches the depth and kind checks, so a plan error
  * can never reveal a command the user may not run. The host {@link Authorizer} must not throw for unknown
- * names: a throw becomes a 500 where a denied name gets a 403.
+ * names: a throw becomes a 500 where a denied name gets a 403. An alias is authorized by its canonical name;
+ * only a denial echoes the name as typed, so a denied alias looks like an unknown command.
  */
 public final class Planner {
     private static final String CONVERTER = "t2r";
@@ -45,7 +46,7 @@ public final class Planner {
      *   <li>A kind error points at the downstream stage until T7 records pipe positions.</li>
      *   <li>A command that appears twice yields two confirmation items.</li>
      * </ul>
-     * The registry is read once per command name; that one {@link CommandInfo} serves authorization, the kind
+     * The registry is read once per name as typed; that one {@link CommandInfo} serves authorization, the kind
      * checks, the converter hint and the confirmation prompt.
      */
     public Plan plan(String user, Node.Script script) {
@@ -55,41 +56,45 @@ public final class Planner {
 
         Set<String> names = new LinkedHashSet<>();
         commands.forEach(c -> names.add(c.name()));
-        names.add(CONVERTER);
+        String converter = registry.builtin(CONVERTER);
+        names.add(converter);
         Map<String, CommandInfo> infos = new HashMap<>();
         for (String n : names) registry.find(n).ifPresent(i -> infos.put(n, i));
 
         Set<String> denied = new LinkedHashSet<>();
         for (Command c : commands) {
             // unknown and denied are one outcome (F50); ask the authorizer either way
-            boolean may = authorizer.mayRun(user, c.name());
-            if (!may || !infos.containsKey(c.name())) denied.add(c.name());
+            CommandInfo info = infos.get(c.name());
+            boolean may = authorizer.mayRun(user, info == null ? c.name() : info.name());
+            if (!may || info == null) denied.add(c.name());
         }
         if (!denied.isEmpty()) return new Plan.Denied(List.copyOf(denied));
 
         for (Pipeline p : pipelines) {
-            Plan.Invalid bad = check(user, p, infos);
+            Plan.Invalid bad = check(user, p, infos, converter);
             if (bad != null) return bad;
         }
         for (Command c : commands) {
-            if (infos.get(c.name()).accepts() != InputKind.NONE) continue;
+            CommandInfo info = infos.get(c.name());
+            if (info.accepts() != InputKind.NONE) continue;
             for (Redirect r : c.redirects()) {
                 if (r.kind() == Node.RedirectKind.IN) {
-                    return new Plan.Invalid("'" + c.name() + "' reads no input, so it cannot take an input redirect",
+                    return new Plan.Invalid("'" + info.name() + "' reads no input, so it cannot take an input redirect",
                             r.position());
                 }
             }
         }
         List<Item> confirms = new ArrayList<>();
         for (Command c : commands) {
-            infos.get(c.name()).confirmPrompt()
-                    .ifPresent(prompt -> confirms.add(new Item(Item.Kind.CONFIRM, c.name(), prompt)));
+            CommandInfo info = infos.get(c.name());
+            info.confirmPrompt()
+                    .ifPresent(prompt -> confirms.add(new Item(Item.Kind.CONFIRM, info.name(), prompt)));
         }
         return new Plan.Ok(confirms);
     }
 
     /** Only called once every command is allowed, so every name in a message is one the user may run. */
-    private Plan.Invalid check(String user, Pipeline p, Map<String, CommandInfo> infos) {
+    private Plan.Invalid check(String user, Pipeline p, Map<String, CommandInfo> infos, String converter) {
         if (p.elements().size() > limits.maxPipelineDepth()) {
             return new Plan.Invalid("pipeline has " + p.elements().size() + " stages; the limit is "
                     + limits.maxPipelineDepth(), p.position());
@@ -101,18 +106,19 @@ public final class Planner {
             }
             if (prev != null) {
                 OutputKind out = emits(prev, infos);
-                InputKind in = infos.get(((Command) el).name()).accepts();
-                String name = ((Command) el).name();
+                CommandInfo info = infos.get(((Command) el).name());
+                InputKind in = info.accepts();
+                String name = info.name();
                 if (in == InputKind.NONE) {
                     return new Plan.Invalid("'" + name + "' reads no input, so nothing can be piped into it",
                             el.position());
                 }
                 if (out == OutputKind.NONE) {
-                    return new Plan.Invalid("'" + ((Command) prev).name() + "' produces no output to pipe",
+                    return new Plan.Invalid("'" + infos.get(((Command) prev).name()).name() + "' produces no output to pipe",
                             el.position());
                 }
                 if (out == OutputKind.TEXT && in == InputKind.RECORDS) {
-                    return new Plan.Invalid("'" + name + "' needs records but gets text" + hint(user, infos),
+                    return new Plan.Invalid("'" + name + "' needs records but gets text" + hint(user, infos, converter),
                             el.position());
                 }
             }
@@ -126,9 +132,9 @@ public final class Planner {
     }
 
     /** Suggests a converter only if the user may run it; a hint must not reveal a hidden command (F50). */
-    private String hint(String user, Map<String, CommandInfo> infos) {
-        return infos.containsKey(CONVERTER) && authorizer.mayRun(user, CONVERTER)
-                ? "; insert '" + CONVERTER + "'" : "";
+    private String hint(String user, Map<String, CommandInfo> infos, String converter) {
+        return infos.containsKey(converter) && authorizer.mayRun(user, converter)
+                ? "; insert '" + converter + "'" : "";
     }
 
     private void walk(Node n, List<Command> commands, List<Pipeline> pipelines) {
