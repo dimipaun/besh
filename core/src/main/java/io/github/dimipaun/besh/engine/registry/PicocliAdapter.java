@@ -133,7 +133,7 @@ final class PicocliAdapter {
                 spec.positionalParameters().forEach(p -> refuseUnclearPlace(spec, p));
             }
             List<ArgSpec> again = new ArrayList<>();
-            for (ArgSpec arg : declared(spec)) {
+            for (ArgSpec arg : renumber ? declared(spec) : List.copyOf(spec.args())) {
                 if (arg.interactive()) {
                     refuseIrreplaceable(spec, arg);
                 } else if (!renumber || arg.isOption() || arg.group() != null) {
@@ -159,6 +159,10 @@ final class PicocliAdapter {
         for (CommandSpec mixin : spec.mixins().values()) {
             List<ArgSpec> ordered = declared(mixin);
             ordered.removeIf(arg -> !holds(args, arg)); // a policy may have removed one
+            if (args.stream().filter(arg -> holds(ordered, arg)).count() != ordered.size()) {
+                throw new IllegalArgumentException("command '" + spec.qualifiedName()
+                        + "' has an interactive parameter and the same mixin twice");
+            }
             Iterator<ArgSpec> next = List.copyOf(ordered).iterator();
             args.replaceAll(arg -> holds(ordered, arg) ? next.next() : arg);
         }
@@ -222,6 +226,8 @@ final class PicocliAdapter {
                 && spec.mixins().values().stream().anyMatch(m -> !m.positionalParameters().isEmpty())) {
             // picocli numbers a mixin's parameters twice, and with an index among them the result depends on the steps
             other = "a mixin, and only some parameters have an index";
+        } else if (all.stream().anyMatch(q -> !q.index().isVariable() && q.index().min() != q.index().max())) {
+            other = "one with an index range"; // picocli sorts by the old number of one that is added again
         } else {
             return;
         }
