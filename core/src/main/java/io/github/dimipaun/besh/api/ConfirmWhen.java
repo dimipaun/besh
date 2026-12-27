@@ -23,7 +23,8 @@ import java.util.Optional;
  *       {@code -}, the command is refused. Allowed are {@code --name=$x}, where the literal text before the first
  *       expansion holds a {@code =}, and everything after a literal {@code --}. Such an argument is refused as well
  *       when its value is no JSON value, for example a {@code Date}, an enum or a {@code UUID} that host code put
- *       in a record.</li>
+ *       in a record. A value attached to an option, as in {@code --name=$x}, is that option's value or an
+ *       argument error; it never becomes another option, also when the option's value is optional.</li>
  * </ul>
  *
  * <p>What besh does not guard, so the host must:
@@ -33,6 +34,10 @@ import java.util.Optional;
  *       names of picocli subcommands: a computed value can select one.</li>
  *   <li>A host rewrite of the arguments that turns a word without a leading {@code -} into an option, or that drops
  *       a literal {@code --}: the check reads the words as they were before the rewrite.</li>
+ *   <li>A computed word after an option that takes an optional or a variable number of values. It may be taken as
+ *       one of them, so the words after it may be bound otherwise than the question says ({@code --ids 1 $x 101},
+ *       {@code --keep $x}). Let a destructive command take such values joined with {@code =}, or give the option a
+ *       fixed arity.</li>
  *   <li>The wording. A place in the script that was announced runs even if the question there is now a different one,
  *       or if the user saw only the generic text.</li>
  * </ul>

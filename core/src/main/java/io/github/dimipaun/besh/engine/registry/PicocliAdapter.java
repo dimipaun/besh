@@ -81,8 +81,10 @@ final class PicocliAdapter {
     static ShellCommand bind(Class<? extends ShellCommand> type, List<Object> args, ParsePolicy policy) {
         ShellCommand instance = newInstance(type);
         try {
-            commandLine(instance, policy)
-                    .parseArgs(args.stream().map(PicocliAdapter::asString).toArray(String[]::new));
+            CommandLine cl = commandLine(instance, policy);
+            String[] words = args.stream().map(PicocliAdapter::asString).toArray(String[]::new);
+            refuseReparsedValues(cl, words);
+            cl.parseArgs(words);
         } catch (CommandLine.UnmatchedArgumentException ex) {
             throw new BindException("unknown option or unexpected argument", ex);
         } catch (CommandLine.ParameterException ex) {
@@ -93,6 +95,75 @@ final class PicocliAdapter {
             throw new IllegalArgumentException("invalid arguments", ex);
         }
         return instance;
+    }
+
+    /**
+     * Refuses a word such as {@code --opt=--all} when the value of {@code --opt} is optional. picocli would parse it
+     * as {@code --opt --all}: an option that neither the authorizer nor the user's confirmation saw. With a mandatory
+     * value picocli refuses the same words itself. Checks against every command of the tree, because only the parse
+     * tells which one a word belongs to.
+     */
+    private static void refuseReparsedValues(CommandLine cl, String[] words) {
+        Set<CommandSpec> tree = tree(cl.getCommandSpec());
+        for (String word : words) {
+            if (word.equals("--")) {
+                return;
+            }
+            for (CommandSpec spec : tree) {
+                ArgSpec option = reparsed(spec, word);
+                if (option != null) {
+                    throw new CommandLine.MissingParameterException(cl, option, "an attached value is not a value");
+                }
+            }
+        }
+    }
+
+    /** The option in {@code word} whose attached value picocli would not take as its value, or null. */
+    private static ArgSpec reparsed(CommandSpec spec, String word) {
+        String separator = spec.parser().separator();
+        int at = word.indexOf(separator);
+        if (at > 0) {
+            OptionSpec option = option(spec, word.substring(0, at));
+            if (option != null) {
+                return optional(option) && isArgument(spec, word.substring(at + separator.length())) ? option : null;
+            }
+        }
+        if (!word.startsWith("-") || option(spec, word) != null) {
+            return null;
+        }
+        for (int i = 1; i < word.length() - 1; i++) { // -abc, where the rest may be the value of any of them
+            OptionSpec option = spec.posixOptionsMap().get(word.charAt(i));
+            if (option == null) {
+                return null;
+            }
+            String value = word.substring(i + 1);
+            if (value.equals(separator)) { // picocli drops the empty value and takes the next argument for it
+                return option;
+            }
+            if (optional(option) && isArgument(spec, value.startsWith(separator) ? value.substring(separator.length()) : value)) {
+                return option;
+            }
+        }
+        return null;
+    }
+
+    private static boolean optional(OptionSpec option) {
+        return option.arity().min() == 0;
+    }
+
+    private static OptionSpec option(CommandSpec spec, String name) {
+        OptionSpec option = spec.optionsMap().get(name);
+        return option != null ? option : spec.negatedOptionsMap().get(name);
+    }
+
+    /** As picocli's own {@code varargCanConsumeNextValue}, negated: it reads {@code value} as an argument of its own. */
+    private static boolean isArgument(CommandSpec spec, String value) {
+        CommandSpec parent = spec.parent();
+        int at = value.indexOf(spec.parser().separator());
+        return value.equals("--") || spec.subcommands().containsKey(value)
+                || parent != null && parent.subcommandsRepeatable() && parent.subcommands().containsKey(value)
+                || option(spec, value) != null || at > 0 && option(spec, value.substring(0, at)) != null
+                || value.length() > 2 && value.startsWith("-") && spec.posixOptionsMap().containsKey(value.charAt(1));
     }
 
     /** The one place that makes a parser: the policy first, then the pins, which it cannot undo. */

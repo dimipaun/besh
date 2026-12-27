@@ -59,6 +59,7 @@ class ConfirmWhenE2ETest {
         @Option(names = "--late") boolean late;
         @Option(names = "--confirm") boolean confirm;
         @Option(names = "--limit") int limit;
+        @Option(names = {"-o", "--opt"}, arity = "0..1") String opt;
         @Option(names = "--company") String company;
         @Parameters List<String> ids = List.of();
 
@@ -273,6 +274,52 @@ class ConfirmWhenE2ETest {
         vars.put("it", Map.of("o", "req"));
         assertThat(prepare(script)).isEqualTo(READY);
         assertThat(run(script, false).errors).singleElement().asString().endsWith(OPTION);
+        assertThat(RAN).isEmpty();
+    }
+
+    /** picocli would parse the value of an option whose value is optional once more, so it could be another option. */
+    @ParameterizedTest
+    @ValueSource(strings = {"--opt=$x", "-o=$x", "--opt=\"$x\"", "\"--opt=$x\"", "--opt='--force'", "--opt=--force"})
+    void anAttachedValueNeverBecomesAnotherOption(String word) {
+        for (String value : List.of("--force", "--")) {
+            RAN.clear();
+            String script = "x=$(give -- " + value + "); cmd --remove " + word.replace("--force", value) + " 101";
+            Prepared p = prepare(script);
+            Sink s = run(script, true);
+            assertThat(s.errors).singleElement().asString().endsWith(": cmd: invalid arguments");
+            if (word.contains("$x")) {
+                assertThat(p).isEqualTo(asks("Remove [101]?"));
+                assertThat(s.status).isEqualTo(1);
+            } else {
+                assertThat(p).isInstanceOf(Prepared.Invalid.class);
+                assertThat(s.status).isEqualTo(Shell.INVALID_STATUS);
+            }
+            assertThat(RAN).isEmpty();
+        }
+    }
+
+    @Test
+    void anAttachedNegativeNumberAndAFixedArityValueStayAllowed() {
+        assertThat(run("x=$(give -- -5); cmd --opt=$x a; cmd --opt=-5 b", false).status).isZero();
+        assertThat(run("x=$(give -- -acme); cmd --company=$x c", false).status).isZero();
+        assertThat(RAN).containsExactly("read [a]", "read [b]", "read -acme [c]");
+    }
+
+    /** The rule reads {@code --opt=...} as a value, so nothing may bind {@code --force} from it. */
+    @Test
+    void anAuthorizerThatReadsAttachedValuesIsNotBypassed() {
+        List<List<Object>> allowed = new CopyOnWriteArrayList<>();
+        shell = shell(new Authorizer() {
+            @Override public boolean mayRun(String user, String command) { return true; }
+            @Override public boolean mayRun(String user, String command, List<Object> args) {
+                boolean may = args.stream().noneMatch(a -> a.equals("--force"));
+                if (may && command.equals("cmd")) allowed.add(args);
+                return may;
+            }
+        });
+        assertThat(run("cmd --force 101", true).status).isEqualTo(127);
+        assertThat(run("cmd --opt=--force 101", true).status).isEqualTo(Shell.INVALID_STATUS);
+        assertThat(allowed).as("the rule let it pass").contains(List.of("--opt=--force", "101"));
         assertThat(RAN).isEmpty();
     }
 
