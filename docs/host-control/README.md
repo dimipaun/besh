@@ -1,6 +1,6 @@
 # Host control: what a large existing shell needs from besh
 
-**Status: every task approved by the owner on 2026-12-26; implementation starting.**
+**Status: implemented on 2026-12-26 in pull requests #75 to #91, with the release prepared in T40. The 0.2.0 release itself is still to be made by the owner.**
 
 - Owner: Dimi Paun
 - Date: 2026-12-26

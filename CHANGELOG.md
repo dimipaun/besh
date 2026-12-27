@@ -4,29 +4,28 @@ Changes a host can notice, for `besh-core` and `besh-http`.
 
 ## 0.2.0 (unreleased)
 
-Every method and constructor of the 0.1.0 API is still there.
+Every public method and constructor of 0.1.0 is still there. The first list is ordered by how likely you are to notice the change.
 
 ### Check before you upgrade
 
-- **A bad argument is found before anything runs.** Arguments known before the run are now checked for the whole script first: a 400 with the position, and nothing runs, where 0.1.0 ran the commands before it. This includes code that would not run, so `cmd --bogus || echo no` is refused. A converter that looks up what an earlier command creates now fails; look it up in `run`.
-- **Commands are created and bound while planning too**, several times per request and also when they never run. Constructors, setters, converters and `mayRun(user, command, args)` must have no side effects.
-- **Planning has a time limit**, `maxExecutionTime`, besides that of the run. One HTTP request plans twice, so it can take up to three times the limit. Interrupting the thread that called `prepare` now stops planning.
-- **An attached value never becomes another option.** `--opt=--all`, where the value of `--opt` is optional, used to switch on `--all`. It is now refused with `invalid arguments`; so are `--opt=--` and `--opt=` with the name of a subcommand.
-- **`nounset` asks for the right variables.** `${x.f}` with no `x` now gives a 428 for `x`, not an error while running. `$?` no longer gives a 428.
-- **Aliases work.** `@Command(aliases = ...)` was ignored. An alias now runs its command, under the canonical name for the authorizer and the audit. An alias that equals another name or alias, a built-in's (`sort`, `test`, `count`...) included, makes `build()` fail. For a clash with a built-in, use `renameBuiltin`.
-- **Registration errors come from `build()`.** An invalid command class or a name that is taken used to throw from `ShellBuilder.command(...)` or `commands(...)`.
-- **Interactive options and parameters never read standard input.** One with `interactive = true` typed without its value used to prompt on the server's console. It is now an ordinary argument that needs its value in the script, and `build()` fails where picocli makes that impossible, for example in an `@ArgGroup`.
-- **The argument check gets its own copy of the list.** An `Authorizer` that edits the list it receives no longer changes what the command gets.
-- **Besh no longer interrupts the thread that calls it** when a client leaves a silent run; it asks `ResultSink.cancelled()` about every 100 ms and stops its own thread. The default is false, so a class that wraps a `ResultSink` or an `EventSink` must forward `cancelled()` or `abandoned()`, or such a run is not stopped. An interrupt you send to that thread still cancels the run.
-- **Source changes for code that uses the protocol classes.** The sealed `Event` has a new case, `Detached`, so an exhaustive `switch` over it no longer compiles. `ScriptRequest` has an eighth component, so a record pattern needs it too. `DefaultProtocolHandler` has a second constructor with seven arguments, so a literal `null` as the seventh needs a cast.
+- **A bad argument is found before anything runs.** Arguments known before the run are checked for the whole script first. An error is a 400 with the position, and nothing runs; 0.1.0 answered 200 and ran the commands before it. This includes code that would not run: `cmd --bogus || echo no` is now refused. Correct such scripts. If a converter looks up what an earlier command creates, do the lookup in `run` instead.
+- **Commands are created and bound while planning too**, and the authorizer's `mayRun(user, command, args)` is asked then: several times per request, also for commands that never run. Remove side effects from constructors, setters, converters and that check.
+- **Aliases work.** `@Command(aliases = ...)` was ignored; now an alias runs its command, and the authorizer and the audit see the command's own name. An alias that equals another name or alias, also a built-in's (`sort`, `test`, `count`...), makes `build()` fail: remove it, or rename the built-in with `renameBuiltin`.
+- **Registration errors come from `build()`**, not from `ShellBuilder.command(...)` or `commands(...)`: an invalid command class, or a name that is taken. Move any `catch` or test that expects them.
+- **Interactive options and parameters never read standard input.** With `interactive = true` and no value, 0.1.0 prompted on the server's console. Now the value must be in the script, where it is audited, so do not ask for passwords this way. `build()` fails where picocli makes this impossible, for example in an `@ArgGroup`: remove `interactive` there.
+- **Besh no longer interrupts the thread that calls it** when a client leaves a silent run. It asks `ResultSink.cancelled()` about every 100 ms and stops its own thread. If you wrap a `ResultSink` or an `EventSink`, forward `cancelled()` or `abandoned()`: the default is false, and such a run would go on. Interrupting the calling thread yourself still cancels the run.
+- **Planning has its own time limit**, also `maxExecutionTime`. One HTTP request plans twice, so it can take up to three times the limit: check your proxy and client timeouts. Interrupting the thread that called `prepare` now stops planning.
+- **`nounset` asks for the right variables.** `${x.f}` with no `x` is now a 428 for `x`, not an error while running, and `$?` no longer gives a 428. A client that answers 428 needs no change.
+- **An attached value never becomes another option.** If the value of `--opt` is optional, `--opt=--all` used to switch on `--all`. It is now an argument error, and so are `--opt=--` and `--opt=` with the name of a subcommand. Write the options as separate words.
+- **Code that uses the protocol classes may not compile.** `Event` has a new case, `Detached`: add it to an exhaustive `switch`. `ScriptRequest` has an eighth component: add it to a record pattern. `DefaultProtocolHandler` has a second constructor with seven arguments: cast a literal `null` in the seventh place.
+- **The argument check gets its own copy of the list.** An `Authorizer` that edits it no longer changes what the command gets. To change arguments, use a `ParsePolicy`.
 
 ### New
 
-- `ConfirmWhen`: a command asks for confirmation only for some of its options. `@Confirm` still asks every time. Status 125 means that a command was refused while running because nobody was asked, or because a value computed while running would have become an option.
-- `ShellBuilder.parsePolicy(ParsePolicy)`: the host adjusts the option parser, rewrites old spellings before the authorizer sees them, and chooses the text of a parse error. Built-ins ignore it. Some settings change what your argument rules must check; see `docs/embedding.md`.
-- `ShellBuilder.renameBuiltin(from, to)`: gives a built-in another name, so that a host command can have it. Review the authorizer rules of both names: a rule that allowed the built-in now allows the host's command. `each` cannot be renamed.
+- `ConfirmWhen`: a command asks for confirmation only for some of its options. `@Confirm` still asks every time. The new status 125 means that such a command was refused while running, because the user was not asked, or because a value computed while running looked like an option.
+- `ShellBuilder.parsePolicy(ParsePolicy)`: adjusts the option parser for your own commands, rewrites old spellings before the authorizer sees them, and chooses the text of a parse error. Some settings change what your argument rules must check.
+- `ShellBuilder.renameBuiltin(from, to)`: gives a built-in, except `each`, another name, so that your command can have it. Review the authorizer rules of both names: a rule that allowed the built-in now allows your command.
 - `Besh.handler()`: serves besh from a server you already have.
-- `Besh.detacher(Detacher)`: scripts sent with the new `Detach: true` header are checked and confirmed, then handed to the host to run in the background. The client gets a new `detached` event with the host's id for the job. Without a `Detacher` the header is a 400. `ShellService.DETACH` is the `prepare` flag behind it.
-- A detached script has two request entries in the audit: one with status 0 when it is ready to be handed over, which stays if the `Detacher` then fails, and one for its later run.
+- `Besh.detacher(Detacher)`: a script sent with the new `Detach: true` header line is checked and confirmed, then handed to you to run in the background. The client gets a new `detached` event with your id for the job. Without a `Detacher` the line is a 400. A detached script has two request entries in the audit: one with status 0 when it is ready to be handed over, which stays if the `Detacher` then fails, and one for its later run.
 
-See [docs/embedding.md](docs/embedding.md) for how to use them.
+[docs/embedding.md](https://github.com/dimipaun/besh/blob/main/docs/embedding.md) says how to use them.
