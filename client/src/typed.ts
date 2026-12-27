@@ -35,6 +35,7 @@ function group(s: string, from: number): number {
 export function typedPaths(s: string): { inputs: Set<string>; targets: Set<string> } {
   const inputs = new Set<string>(), targets = new Set<string>();
   const none = { inputs: new Set<string>(), targets: new Set<string>() };
+  if (/\r(?!\n)/.test(s)) return none; // the server ends a line at a lone CR; this mirror does not
   let prev: string | null = null, i = 0;
   const op = (o: string, n: number) => { prev = o; i += n; };
   while (i < s.length) {
