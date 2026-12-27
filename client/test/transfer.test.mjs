@@ -77,6 +77,26 @@ test('an upload URL that is not allowed makes the 428 unusable', async (t) => {
   }
 });
 
+test('a 428 that names one file twice is unusable', async (t) => {
+  const files = stub({ inputs: ['f', 'g'] });
+  const twice = missing(fileItem('f', 1), { kind: 'variable', name: 'v' }, fileItem('f', 2));
+  const { fk, client } = await start(t, [twice], files);
+  assert.deepEqual(await client.run('x', noAsk), { kind: 'refused', httpStatus: 428, started: false, body: '' });
+  assert.deepEqual([files.calls, fk.posts.length], [[], 1]);
+
+  const two = await start(t, [missing(fileItem('f', 1), fileItem('g', 2)), answer(200, [END])], files);
+  assert.deepEqual(await two.client.run('x'), ended);
+  assert.deepEqual(files.calls.map(([, name]) => name), ['f', 'g']);
+});
+
+test('without files or with detach, a file named twice is unsupported and listed twice', async (t) => {
+  const file = { kind: 'file', name: 'f' };
+  for (const [files, options] of [[undefined, {}], [stub({ inputs: ['f'] }), { detach: true }]]) {
+    const { client } = await start(t, [missing(fileItem('f', 1), fileItem('f', 2))], files);
+    assert.deepEqual(await client.run('x', options), { kind: 'unsupported', items: [file, file] });
+  }
+});
+
 test('an upload URL cannot add a header line', async (t) => {
   const { fk, client } = await start(t, [missing({ ...fileItem('f'), upload: 'https://h.example/a\r\nConfirm: b' }), answer(200, [END])], stub({ inputs: ['f'] }));
   await client.run('x');

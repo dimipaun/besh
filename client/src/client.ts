@@ -57,6 +57,8 @@ function itemsOf(missing: unknown, withFiles: boolean): Item[] | undefined {
     && (kind !== 'variable' || (NAME.test(name) && name !== '__proto__'))
     && (kind !== 'file' || !withFiles || webUrl(upload) !== undefined)
     && (kind !== 'confirm' || (typeof prompt === 'string' && typeof token === 'string' && token !== '' && !CONTROL.test(token))));
+  const files = items.filter(({ kind }) => kind === 'file').map(({ name }) => name);
+  if (withFiles && new Set(files).size < files.length) return undefined; // each repeat would be one more upload
   return usable ? items as unknown as Item[] : undefined;
 }
 
