@@ -118,6 +118,51 @@ Then `Besh.http(shell).options(options)`. The same options carry the CORS allow-
 
 `@file` uploads and `> @file` downloads go through the shell's `FileStager`. The default is in-memory and **test-grade**, and its URLs point at `http://localhost/staging`, which is wrong for a real server. For a demo, build an `InMemoryFileStager` whose public URL is your `http://host:port` plus `Besh`'s staging path (default `/staging`; see the `Besh` Javadoc). For production implement `FileStager` over your storage, hand out URLs from it, and `Besh` mounts no staging endpoint for a stager that is not the in-memory one (`.stagingPath(null)` also disables it). The check is `instanceof InMemoryFileStager`, so a host that wraps the in-memory stager gets a 404 on `/staging`: call `.stagingPath(null)` and hand out your own URLs.
 
+## Mounting in an existing server
+
+A host that already has a server, with its own TLS, token check and rate limits, serves besh on one of its paths with `Besh.handler()`. It returns the `ProtocolHandler` that `Besh.start()` would serve, wired the same way, and opens no port. It needs an authenticator, as `start()` does. Take the handler once, when the application starts, and share it between requests: one `Besh` gives either one handler or one server, and a second call throws.
+
+In a servlet, override `service`, so that `OPTIONS` (the CORS preflight) reaches besh too:
+
+```
+private final Besh besh = Besh.http(shell).authenticator(authenticator).options(options);
+private final ProtocolHandler handler = besh.handler();
+
+@Override
+protected void service(HttpServletRequest req, HttpServletResponse res) throws IOException {
+    Map<String, List<String>> headers = new LinkedHashMap<>();
+    for (String name : Collections.list(req.getHeaderNames())) {
+        headers.put(name, Collections.list(req.getHeaders(name)));
+    }
+    handler.handle(req.getMethod(), ProtocolHandler.headers(headers), req.getInputStream(), (status, type, extra) -> {
+        res.setStatus(status);
+        res.setContentType(type);
+        extra.forEach(res::addHeader);
+        return res.getOutputStream();
+    });
+}
+
+@Override
+public void destroy() {
+    besh.close();
+}
+```
+
+- **Identity.** Besh ignores the container's principal. The `Authenticator` is given only the headers, and runs on the thread that calls `handle`: verify the credential there, or read a security context bound to that thread. Never trust a user name from a header that the client can send.
+- **Headers** go through `ProtocolHandler.headers`, with every value of a repeated header. It makes the lookup case-insensitive; without it the `Origin` check could miss a header.
+- **Flush after each event.** Besh calls `flush()` on the stream you return after every event, and that must send the bytes to the client. A filter that compresses or buffers the response holds the events back.
+- **Let a write failure throw.** An `IOException` from the response stream is how besh learns that the client left, and it then cancels the run. Do not catch it in a wrapper around the stream.
+- **The response is used from other threads.** Besh usually calls the response callback, and writes to its stream, from its own threads (the engine's or a ping's), not from the one that called `handle`. A response wrapper must not rely on thread-locals.
+- **`handle` holds its thread for the whole run**, and longer when the client reads slowly. Size the pool for it. `maxExecutionTime` does not always end it: the default `SyncExecutor` never interrupts a command at the limit, so a command that neither emits nor checks `isCancelled()` runs past it and keeps the thread. `VirtualThreadExecutor` interrupts the command at the limit, and abandons it 5 s later if it ignores that (its own thread may go on). Use that executor, or put timeouts inside your commands.
+- **Interrupting that thread cancels the run**, with either executor: the interrupt is passed on to the command. A command that ignores it keeps `handle` waiting under `SyncExecutor`, and is abandoned after 5 s under `VirtualThreadExecutor`. Besh never interrupts your thread itself, and your interrupt is still set when `handle` returns.
+- **Answer anything `handle` throws with a plain 500 and no text.** An `Error` from host code, such as your `Authenticator`, can escape `handle` with its message; do not let the container show it. When the response has already started, just end it: without an `end` event the client treats it as cut off.
+- **Body size.** Besh reads at most `maxBodyBytes` plus one byte and answers a larger body with its own 413. `start()` raises the cap of its transport to allow that, but it cannot raise yours: allow at least `maxBodyBytes` + 1 bytes on this path, or the client gets your container's own error instead.
+- **What `start()` would add is yours**: the exact path, the total number of connections, and header and body timeouts. The limits on concurrent requests in `Limits` still apply.
+- **Staging is not mounted.** `stagingPath` has no effect on a handler. Use your own `FileStager`, whose URLs point at your storage, or serve the in-memory one yourself.
+- **Closing.** Stop routing requests to besh, then call `close()`. Afterwards a request that would run a script gets a 500 and no command runs, but the authorizer, the stager and the completers may still be called, so close besh before the resources they use. A run already going is not cancelled, but it gets no more pings, so a silent one no longer notices that its client left; it ends by itself, at the time limit where the executor can enforce it (see above), or when you interrupt the thread that called `handle` and the command heeds it.
+
+A host that calls `Shell.run` itself and wraps a `ResultSink` in its own class must forward `cancelled()` to the wrapped sink. The method has a default that returns false, so a wrapper without it compiles, but a silent run is then no longer cancelled when its client leaves.
+
 ## Proxies and buffering (U5)
 
 Responses are chunked NDJSON, one event per line, flushed as they are produced; the server sends a `ping` line after 5 s of silence. A reverse proxy or CDN that buffers response bodies delays everything until the end of the request and can time out an idle stream. The built-in transport is plain HTTP (the JDK `HttpServer`, no TLS): beyond loopback, put a TLS-terminating proxy in front, or bearer tokens and data travel in cleartext. Whether your infrastructure buffers is something only you can check; this has not been verified against any particular proxy. Turn response buffering off for the Besh path (for nginx, `proxy_buffering off;` on that location), raise the proxy's read timeout above the ping interval and your `maxExecutionTime`, and check with a slow command that events arrive as they are emitted. `Besh.pingAfter(...)` changes the silence before a ping.

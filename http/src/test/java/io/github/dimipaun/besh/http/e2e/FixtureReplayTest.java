@@ -8,6 +8,7 @@ import io.github.dimipaun.besh.http.demo.Demo;
 import io.github.dimipaun.besh.http.stub.Fixture;
 import io.github.dimipaun.besh.security.DefaultLimits;
 import io.github.dimipaun.besh.spi.Limits;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,10 +21,14 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
-/** Replays all 17 protocol fixtures over real HTTP against the demo host, so the server cannot drift from the spec. */
+/**
+ * Replays all 17 protocol fixtures over real HTTP against the demo host, served by Besh and mounted in
+ * a server of the host, so neither can drift from the spec.
+ */
 class FixtureReplayTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Pattern PLACEHOLDER = Pattern.compile("<(upload-url|download-url|token)(:\\d+)?>");
@@ -33,10 +38,17 @@ class FixtureReplayTest {
     List<DynamicTest> everyFixture() {
         List<Fixture> all = Fixture.all();
         assertThat(all).hasSize(17);
-        return all.stream().map(f -> DynamicTest.dynamicTest(f.name(), () -> replay(f))).toList();
+        return all.stream().flatMap(f -> Stream.of(
+                DynamicTest.dynamicTest(f.name() + " started", () -> replay(f, Demo::start)),
+                DynamicTest.dynamicTest(f.name() + " mounted", () -> replay(f, Demo::mounted)))).toList();
     }
 
-    private static void replay(Fixture f) throws Exception {
+    /** One way to serve the demo host. */
+    private interface Server {
+        Demo open(Limits limits, Duration slowGap) throws IOException;
+    }
+
+    private static void replay(Fixture f, Server server) throws Exception {
         boolean cancel = f.name().equals("08-cancel");
         boolean hold = f.name().equals("16-too-many");
         Limits limits = switch (f.name()) { // the limits the fixtures assume of the demo host
@@ -44,7 +56,7 @@ class FixtureReplayTest {
             case "16-too-many" -> DefaultLimits.builder().maxConcurrentRequestsPerUser(1).build();
             default -> DefaultLimits.defaults();
         };
-        try (Demo demo = Demo.start(limits, cancel || hold ? Duration.ofSeconds(30) : Duration.ofMillis(1500))) {
+        try (Demo demo = server.open(limits, cancel || hold ? Duration.ofSeconds(30) : Duration.ofMillis(1500))) {
             Map<String, String> bound = new HashMap<>();
             if (cancel) {
                 Fixture.Exchange x = f.exchanges().getFirst();

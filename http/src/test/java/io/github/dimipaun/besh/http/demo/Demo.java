@@ -1,5 +1,7 @@
 package io.github.dimipaun.besh.http.demo;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import io.github.dimipaun.besh.Shell;
 import io.github.dimipaun.besh.api.Accepts;
 import io.github.dimipaun.besh.api.Confirm;
@@ -16,6 +18,8 @@ import io.github.dimipaun.besh.engine.exec.SyncExecutor;
 import io.github.dimipaun.besh.http.Besh;
 import io.github.dimipaun.besh.http.jdk.JdkHttpTransport;
 import io.github.dimipaun.besh.http.protocol.request.RequestOptions;
+import io.github.dimipaun.besh.http.staging.InMemoryStagingEndpoint;
+import io.github.dimipaun.besh.http.wire.ProtocolHandler;
 import io.github.dimipaun.besh.security.AllowListAuthorizer;
 import io.github.dimipaun.besh.spi.Authenticator;
 import io.github.dimipaun.besh.spi.FileStager;
@@ -25,6 +29,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -37,6 +42,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import picocli.CommandLine.Command;
 
@@ -60,10 +67,12 @@ public final class Demo implements AutoCloseable {
 
     private final Besh besh;
     private final int port;
+    private final Runnable stopHost;
 
-    private Demo(Besh besh, int port) {
+    private Demo(Besh besh, int port, Runnable stopHost) {
         this.besh = besh;
         this.port = port;
+        this.stopHost = stopHost;
     }
 
     /** Accepts the fixtures' bearer token as user {@code alice}. */
@@ -188,21 +197,70 @@ public final class Demo implements AutoCloseable {
      * @throws IOException when the port cannot be bound
      */
     public static Demo start(Limits limits, Executor executor, Duration slowGap) throws IOException {
+        int port = reset(slowGap);
+        Besh besh = besh(limits, stager(limits, port), executor, port);
+        besh.start();
+        return new Demo(besh, port, () -> { });
+    }
+
+    /**
+     * Mounts {@link Besh#handler} in a server the host owns: a second JDK server with a fixed pool of platform threads
+     * and no body cap of its own. The steps are those of the servlet example in docs/embedding.md.
+     *
+     * @param limits the one limits object of the shell, the stager and the endpoint
+     * @param slowGap the silence of {@code slow-count} between n=1 and n=2
+     * @return the running demo
+     * @throws IOException when the port cannot be bound
+     */
+    public static Demo mounted(Limits limits, Duration slowGap) throws IOException {
+        int port = reset(slowGap);
+        var stager = stager(limits, port);
+        Besh besh = besh(limits, stager, new ErrorsLast(), port);
+        ProtocolHandler handler = besh.handler();
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        server.setExecutor(pool);
+        server.createContext("/besh", ex -> serve(handler, ex));
+        server.createContext("/staging", new InMemoryStagingEndpoint(stager, limits)); // handler() mounts no staging
+        server.start();
+        return new Demo(besh, port, () -> {
+            server.stop(0);
+            pool.shutdownNow();
+        });
+    }
+
+    private static void serve(ProtocolHandler handler, HttpExchange ex) throws IOException {
+        try (ex) {
+            handler.handle(ex.getRequestMethod(), ProtocolHandler.headers(ex.getRequestHeaders()), ex.getRequestBody(),
+                    (status, type, headers) -> {
+                        ex.getResponseHeaders().set("Content-Type", type);
+                        headers.forEach(ex.getResponseHeaders()::add);
+                        ex.sendResponseHeaders(status, status == 204 ? -1 : 0);
+                        return ex.getResponseBody();
+                    });
+        }
+    }
+
+    /** Resets the command signals and returns a free port: the stager's URLs need it before the server is bound. */
+    private static int reset(Duration slowGap) throws IOException {
         stopped = new CountDownLatch(1);
         completed.set(false);
         gap = slowGap;
-        int port;
-        try (ServerSocket s = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) { // the stager's URLs need the port first
-            port = s.getLocalPort();
+        try (ServerSocket s = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) {
+            return s.getLocalPort();
         }
-        var stager = new InMemoryFileStager(KEY, limits, "http://127.0.0.1:" + port + "/staging", Duration.ofMinutes(10), CLOCK);
-        Besh besh = Besh.http(shell(limits, stager, executor))
+    }
+
+    private static FileStager stager(Limits limits, int port) {
+        return new InMemoryFileStager(KEY, limits, "http://127.0.0.1:" + port + "/staging", Duration.ofMinutes(10), CLOCK);
+    }
+
+    private static Besh besh(Limits limits, FileStager stager, Executor executor, int port) {
+        return Besh.http(shell(limits, stager, executor))
                 .authenticator(AUTHENTICATOR)
                 .options(RequestOptions.defaults().withConfirmKey(KEY).withClock(CLOCK))
                 .transport(new JdkHttpTransport.Config(InetAddress.getLoopbackAddress(), port, "/besh", 1 << 20, 256, 2))
                 .pingAfter(Duration.ofMillis(500));
-        besh.start();
-        return new Demo(besh, port);
     }
 
     /** Returns the server's base URL, without a path. */
@@ -217,6 +275,7 @@ public final class Demo implements AutoCloseable {
     @Override
     public void close() {
         besh.close();
+        stopHost.run();
     }
 
     /** A raw streaming POST, to read some events and then drop the connection. */
