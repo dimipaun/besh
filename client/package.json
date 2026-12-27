@@ -16,6 +16,17 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./files": {
+      "types": "./dist/files.d.ts",
+      "default": "./dist/files.js"
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "files": [
+        "./dist/files.d.ts"
+      ]
     }
   },
   "sideEffects": false,
