@@ -2,7 +2,7 @@
 
 Changes you can notice in `besh-client`. The server has [its own changelog](https://github.com/dimipaun/besh/blob/main/CHANGELOG.md).
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-27)
 
 File transfer in Node. Without the new `files` option, and in browsers, everything works as in 0.1.0.
 
