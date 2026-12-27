@@ -263,6 +263,33 @@ class EarlyBindingTest {
     }
 
     @Test
+    void thePlaceholderListIsRewrittenToo() {
+        rewrite = a -> a.stream().map(x -> x.equals("--old") ? "--remove" : x).toList();
+        Word x = word(var("x"));
+        Command c = cmd("co", lit("--old"), x);
+        assertThat(plan(new Args(), c)).isEqualTo(ok(c, "Remove <computed>?", x));
+    }
+
+    @Test
+    void anErrorFromHostCodeOnAPlaceholderMeansItDoesNotBind() {
+        binds = a -> { if (a.contains("<computed>")) throw new AssertionError("secret"); return true; };
+        Word x = word(var("x"));
+        Command read = cmd("co", lit("--info"), x);
+        assertThat(plan(new Args(), read)).isEqualTo(ok(read, null, x));
+        binds = a -> { throw new AssertionError("secret"); };
+        assertThat(plan(new Args(), read)).isEqualTo(ok(read, GENERIC, x));
+    }
+
+    @Test
+    void aBlankPromptIsGeneric() {
+        for (String blank : List.of("", " \t\n")) {
+            prompt = a -> Optional.of(blank);
+            Command c = cmd("co", lit("7"));
+            assertThat(plan(new Args(), c)).isEqualTo(ok(c, GENERIC));
+        }
+    }
+
+    @Test
     void anEnumBindsNeitherPlaceholderSoTheItemIsGeneric() {
         binds = a -> !a.contains("<computed>") && !a.contains("0");
         Word x = word(var("x"));

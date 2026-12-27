@@ -170,15 +170,17 @@ public final class Planner {
     private Optional<ShellCommand> bind(String name, List<Object> args) {
         try {
             return Optional.ofNullable(registry.instantiate(name, Objects.requireNonNull(registry.rewrite(name, args))));
-        } catch (RuntimeException e) {
+        } catch (VirtualMachineError e) {
+            throw e;
+        } catch (Throwable e) { // an Error too: a host converter may assert on the placeholder, and the real value may bind
             return Optional.empty();
         }
     }
 
-    /** The command's question, empty when it needs none, or {@code fallback} when it fails to say (F73). */
+    /** The command's question, empty when it needs none, or {@code fallback} when it fails to say (F73) or the text is blank. */
     private static Optional<String> ask(ShellCommand bound, String fallback) {
         try {
-            return Objects.requireNonNull(((ConfirmWhen) bound).confirmPrompt());
+            return ((ConfirmWhen) bound).confirmPrompt().map(p -> p.isBlank() ? fallback : p);
         } catch (VirtualMachineError e) {
             throw e;
         } catch (Throwable e) { // an Error from host code (AssertionError...) must not count as "no confirmation" either
