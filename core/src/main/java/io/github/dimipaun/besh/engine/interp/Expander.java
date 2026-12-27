@@ -45,6 +45,11 @@ final class Expander {
         return words(ws, false);
     }
 
+    /** As {@link #words}, but keeps apart what each word gave, in the order of {@code ws}. */
+    List<List<Object>> valuesByWord(List<Word> ws) {
+        return valuesByWord(ws, false);
+    }
+
     /** Charges {@code n} bytes about to be allocated; a fatal error if the budget cannot hold them. */
     void charge(long n, Position pos) {
         if (n > 0 && !run.s.budget.tryCharge(n)) {
@@ -61,22 +66,34 @@ final class Expander {
         }
     }
 
+    private List<Object> words(List<Word> ws, boolean json) {
+        return flat(valuesByWord(ws, json));
+    }
+
+    /** A new list of all the values; {@link #valuesByWord} charged its slots. */
+    static List<Object> flat(List<List<Object>> byWord) {
+        List<Object> out = new ArrayList<>();
+        byWord.forEach(out::addAll);
+        return out;
+    }
+
     /**
      * The values of several words, bounded as they are built: the logical total (a floor per element, so empty
-     * strings count) stops a hostile fan-out, and each element's slot is charged before it is added.
+     * strings count) stops a hostile fan-out, and each element's slot in the flat list is charged before the next word.
      */
-    private List<Object> words(List<Word> ws, boolean json) {
-        List<Object> out = new ArrayList<>();
+    private List<List<Object>> valuesByWord(List<Word> ws, boolean json) {
+        List<List<Object>> out = new ArrayList<>(ws.size());
         long total = 0, max = run.s.cfg.limits.maxVariableBytes();
         for (Word w : ws) {
-            for (Object v : word(w, json)) {
+            List<Object> values = word(w, json);
+            for (Object v : values) {
                 total += ELEMENT + measure(v, w.position());
                 if (total > max) {
                     throw tooBig(w.position());
                 }
                 charge(ELEMENT, w.position());
-                out.add(v);
             }
+            out.add(values);
         }
         return out;
     }

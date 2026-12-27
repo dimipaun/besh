@@ -2,6 +2,7 @@ package io.github.dimipaun.besh.engine.interp;
 
 import com.fasterxml.jackson.core.exc.StreamConstraintsException;
 import io.github.dimipaun.besh.api.CommandInfo;
+import io.github.dimipaun.besh.api.ConfirmWhen;
 import io.github.dimipaun.besh.api.Executor;
 import io.github.dimipaun.besh.api.InputKind;
 import io.github.dimipaun.besh.api.Output;
@@ -21,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Evaluates statements in one variable scope. {@code checked} is true where errexit must not fire (conditions
@@ -29,6 +31,8 @@ import java.util.Objects;
  */
 final class Run {
     static final int EXIT_NOT_AVAILABLE = 127;
+    /** A {@link ConfirmWhen} command would do something the user was not shown (F74). */
+    static final int EXIT_NOT_CONFIRMED = 125;
 
     final Session s;
     final Store store;
@@ -229,6 +233,7 @@ final class Run {
     /**
      * Expands, finds, rewrites, authorizes and binds each stage in order, then executes; a denied or unknown
      * command runs nothing. Planning already authorized every name, so no rewrite sees a command denied by name (F52).
+     * A {@link ConfirmWhen} command is refused after the authorizer allowed it, so 125 tells nothing about a denied one.
      */
     private int pipeline(List<Node> els, boolean checked) {
         if (els.size() > s.cfg.limits.maxPipelineDepth()) {
@@ -248,7 +253,8 @@ final class Run {
                     stages.add(stage(source(v, el.position()), List.of(), el.position()));
                     continue;
                 }
-                List<Object> args = ex.words(c.args());
+                List<List<Object>> byWord = ex.valuesByWord(c.args());
+                List<Object> args = Expander.flat(byWord);
                 CommandInfo info = null;
                 try {
                     info = s.cfg.registry.find(c.name()).orElse(null);
@@ -274,11 +280,19 @@ final class Run {
                     out.err(c.position() + ": not available: " + c.name()); // as typed (F59)
                     return finish(EXIT_NOT_AVAILABLE, checked);
                 }
+                if (hidesOption(c.args(), byWord)) {
+                    out.err(c.position() + ": " + name + ": an argument computed while running must not start with '-'");
+                    return finish(EXIT_NOT_CONFIRMED, checked);
+                }
                 ShellCommand bound;
                 try {
                     bound = s.cfg.registry.instantiate(name, args);
                 } catch (RuntimeException e) {
                     throw invalidArguments(c, name, e);
+                }
+                if (bound instanceof ConfirmWhen cw && !s.req.asked().contains(c.position()) && asks(cw)) {
+                    out.err(c.position() + ": " + name + ": needs confirmation");
+                    return finish(EXIT_NOT_CONFIRMED, checked);
                 }
                 // redirects open only after the command bound, so a bad command leaves its target untouched
                 Redirect second = c.redirects().stream().filter(r -> r.kind() != RedirectKind.IN).skip(1).findFirst().orElse(null);
@@ -354,6 +368,62 @@ final class Run {
             if (file != null) {
                 file.close();
             }
+        }
+    }
+
+    /**
+     * Whether a word the plan could not show the user would bind as an option (F65). Judged on the words as expanded,
+     * before {@code rewrite}. The plan lists only words of {@link ConfirmWhen} commands.
+     */
+    private boolean hidesOption(List<Word> words, List<List<Object>> byWord) {
+        for (int i = 0; i < words.size(); i++) {
+            Word w = words.get(i);
+            StringBuilder literal = new StringBuilder();
+            boolean allLiteral = literalStart(w.parts(), literal);
+            if (allLiteral && literal.toString().equals("--")) {
+                return false; // the binder takes no option after it
+            }
+            if (!s.req.computed().contains(w.position()) || literal.indexOf("=") >= 0) {
+                continue; // in --name=$x the option is literal text
+            }
+            for (Object v : byWord.get(i)) {
+                long mark = ex.pending;
+                boolean option = ex.text(v, w.position()).startsWith("-");
+                ex.releaseTo(mark); // the text is dropped at once
+                if (option) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Appends the literal text, quoted or not, before the first part that is not literal; true if there is no such part. */
+    private static boolean literalStart(List<WordPart> parts, StringBuilder to) {
+        for (WordPart p : parts) {
+            switch (p) {
+                case Literal l -> to.append(l.text());
+                case SingleQuoted q -> to.append(q.text());
+                case DoubleQuoted d -> {
+                    if (!literalStart(d.parts(), to)) {
+                        return false;
+                    }
+                }
+                default -> {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** A throw or a null counts as a prompt (F73). */
+    private static boolean asks(ConfirmWhen command) {
+        try {
+            Optional<String> prompt = command.confirmPrompt();
+            return prompt == null || prompt.isPresent();
+        } catch (RuntimeException e) {
+            return true;
         }
     }
 

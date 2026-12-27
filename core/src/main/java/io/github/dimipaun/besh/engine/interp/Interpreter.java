@@ -1,8 +1,11 @@
 package io.github.dimipaun.besh.engine.interp;
 
 import io.github.dimipaun.besh.api.CommandRegistry;
+import io.github.dimipaun.besh.api.ConfirmWhen;
 import io.github.dimipaun.besh.api.Executor;
 import io.github.dimipaun.besh.api.Output;
+import io.github.dimipaun.besh.engine.plan.Plan;
+import io.github.dimipaun.besh.lang.Position;
 import io.github.dimipaun.besh.lang.ast.Node;
 import io.github.dimipaun.besh.spi.Auditor;
 import io.github.dimipaun.besh.spi.Authorizer;
@@ -69,9 +72,31 @@ public final class Interpreter {
      * @param flags {@code errexit}, {@code nounset}, {@code pipefail}
      * @param deadline when the run is cancelled (the executor enforces it per pipeline, the interpreter between statements)
      * @param cancelled true once the caller cancelled the run
+     * @param asked the plan's {@link Plan.Ok#asked()}: a {@link ConfirmWhen} command at any other position is refused
+     *     when it asks for confirmation
+     * @param computed the plan's {@link Plan.Ok#computed()}: the argument words refused when they turn out to be options
      */
     public record Request(String user, Map<String, Object> variables, Map<String, String> files, Set<String> flags,
-            Instant deadline, BooleanSupplier cancelled) {
+            Instant deadline, BooleanSupplier cancelled, Set<Position> asked, Set<Position> computed) {
+        public Request {
+            asked = Set.copyOf(asked);
+            computed = Set.copyOf(computed);
+        }
+
+        /**
+         * A run without a plan's two sets: every {@link ConfirmWhen} prompt is refused, and no argument is checked.
+         *
+         * @param user as above
+         * @param variables as above
+         * @param files as above
+         * @param flags as above
+         * @param deadline as above
+         * @param cancelled as above
+         */
+        public Request(String user, Map<String, Object> variables, Map<String, String> files, Set<String> flags,
+                Instant deadline, BooleanSupplier cancelled) {
+            this(user, variables, files, flags, deadline, cancelled, Set.of(), Set.of());
+        }
     }
 
     /**
