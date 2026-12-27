@@ -15,6 +15,7 @@ import io.github.dimipaun.besh.api.ShellService.Item;
 import io.github.dimipaun.besh.api.ShellService.Prepared;
 import io.github.dimipaun.besh.security.AllowListAuthorizer;
 import io.github.dimipaun.besh.spi.Auditor;
+import io.github.dimipaun.besh.spi.Authorizer;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -150,7 +151,10 @@ class DetachPlanTest {
     @Test
     void aFailureWhilePlanningIsRethrownAndAuditedOnce() {
         InternalError boom = new InternalError("boom"); // the shell turns any lesser throwable of an authorizer into a denial
-        Shell s = builder().auditor(audit).authorizer((user, command) -> { throw boom; }).build();
+        Shell s = builder().auditor(audit).authorizer(new Authorizer() {
+            @Override public boolean mayRun(String user, String command) { throw boom; }
+            @Override public boolean mayRun(String user, String command, List<Object> args) { throw boom; }
+        }).build();
         assertThatThrownBy(() -> s.prepare(USER, "echo hi", Map.of(), Map.of(), DETACH, false)).isSameAs(boom);
         assertThat(audit.requests).extracting(Auditor.RequestEntry::status).containsExactly(Shell.MISSING_STATUS);
     }
