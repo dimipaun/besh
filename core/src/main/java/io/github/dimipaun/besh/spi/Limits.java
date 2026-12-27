@@ -2,7 +2,11 @@ package io.github.dimipaun.besh.spi;
 
 import java.time.Duration;
 
-/** Bounds on untrusted input and on work done. Every limit but {@link #maxExecutionTime} fails closed with a clear error. */
+/**
+ * Bounds on untrusted input and on work done. Reaching a limit other than {@link #maxExecutionTime} gives an error,
+ * apart from two fallbacks that docs/embedding.md names. The limits on the body, the headers, the output and concurrent
+ * requests are applied by {@code besh-http}, those on staged objects by the {@link FileStager}.
+ */
 public interface Limits {
 
     /**
@@ -48,9 +52,9 @@ public interface Limits {
     int maxPipelineDepth();
 
     /**
-     * Returns the most iterations of one loop.
+     * Returns the most loop iterations of one run, all loops and {@code each} elements together.
      *
-     * @return the most iterations of one loop
+     * @return the most loop iterations of one run
      */
     long maxLoopIterations();
 
@@ -60,7 +64,9 @@ public interface Limits {
      *
      * <p>The limit is checked between commands, and when a command emits or asks {@code isCancelled()}. A command
      * that does neither runs past it under the default {@code SyncExecutor}; {@code VirtualThreadExecutor} interrupts
-     * it. Nothing interrupts a converter or an {@link Authorizer} that hangs while planning.
+     * it. The limit does not interrupt a converter, a setter or an {@link Authorizer} that hangs, while planning or
+     * just before a command, except inside a block under {@code VirtualThreadExecutor}. Cancelling the request does:
+     * interrupting the calling thread, or during the run {@code ResultSink.cancelled()}.
      *
      * @return the longest a script may execute
      */

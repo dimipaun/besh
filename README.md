@@ -3,7 +3,7 @@
 Backend Shell 🐚: embed a small, safe shell in your Java application and let authenticated users script it over HTTP. A script is a pipeline of commands you registered (`users | head -n 2`), run as the caller, streamed back as NDJSON.
 
 - **Deny by default.** Nothing runs until you allow-list it; every command is checked at plan time and again at run time with its resolved arguments.
-- **Bounded.** Script size, pipeline depth, loop iterations, output bytes and per-user staging all have limits that fail closed. Execution time is limited too, but by default a command must cooperate to be stopped ([details](docs/embedding.md#limits)).
+- **Bounded.** Script size, pipeline depth, loop iterations, output bytes and per-user staging are limited over HTTP, and reaching a limit gives an error. Execution time is limited too, but by default a command must cooperate to be stopped ([details](docs/embedding.md#limits)).
 - **Stateless.** One `POST` per script; the client carries variables between requests.
 - **Built-ins.** Text/record conversion, filtering and logic commands ship with the core.
 

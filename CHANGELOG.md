@@ -22,7 +22,7 @@ Every method and constructor of the 0.1.0 API is still there.
 
 ### New
 
-- `ConfirmWhen`: a command asks for confirmation only for some of its options. `@Confirm` still asks every time. Status 125 means that a command was refused while running because nobody was asked.
+- `ConfirmWhen`: a command asks for confirmation only for some of its options. `@Confirm` still asks every time. Status 125 means that a command was refused while running because nobody was asked, or because a value computed while running would have become an option.
 - `ShellBuilder.parsePolicy(ParsePolicy)`: the host adjusts the option parser, rewrites old spellings before the authorizer sees them, and chooses the text of a parse error. Built-ins ignore it. Some settings change what your argument rules must check; see `docs/embedding.md`.
 - `ShellBuilder.renameBuiltin(from, to)`: gives a built-in another name, so that a host command can have it. Review the authorizer rules of both names: a rule that allowed the built-in now allows the host's command. `each` cannot be renamed.
 - `Besh.handler()`: serves besh from a server you already have.

@@ -29,7 +29,7 @@ AllowListAuthorizer authorizer = AllowListAuthorizer.of("greet")
 
 A refusal by its predicate (or by any `mayRun(user, command, args)`) is not reported at plan time: such a command still plans and is offered in completion, and the run refuses it. For per-user rules, implement `Authorizer` yourself.
 
-**Keep the authorizer fast.** There is no deadline on `mayRun`. At plan time both checks run on the `besh-engine` thread (in `prepare` and again in `run`), the argument check runs again on the thread executing the command, and completion calls the plan-time check on the caller's thread. An authorizer that hangs holds that thread and one of the user's request permits (4 per user and 64 in total by default) until the request ends; if it also ignores interruption (non-interruptible), cancelling or a deadline cannot free it and the permit stays pinned indefinitely. Make it non-blocking: no remote call without its own timeout, ideally a local cache. A cache means a cached grant outlives a revocation until it refreshes, so keep the TTL short; the authorizer is called from many request threads at once, so it must be thread-safe.
+**Keep the authorizer fast.** There is no deadline on `mayRun`. At plan time both checks run on the `besh-engine` thread (in `prepare` and again in `run`), the argument check runs again on the thread executing the command, and completion calls the plan-time check on the caller's thread. An authorizer that hangs holds that thread and one of the user's request permits (4 per user and 64 in total by default) until the request ends. Do not count on the time limit to interrupt it ([Limits](#limits)); cancelling the request does, unless it ignores interruption, and then the permit stays pinned. Make it non-blocking: no remote call without its own timeout, ideally a local cache. A cache means a cached grant outlives a revocation until it refreshes, so keep the TTL short; the authorizer is called from many request threads at once, so it must be thread-safe.
 
 **Option-like variable values.** A variable value that starts with `-` reaches the command's option parser (picocli) as an option, as in bash (`x=-rf` then `cmd $x`); besh adds no `--` boundary. The caller writes both the script and the variables, so this gives them nothing they could not type directly. The exception is a confirmation it would skip, so a [`ConfirmWhen`](#confirmation-that-depends-on-the-options) command refuses an option that comes from a value computed while running. The argument check exists for per-user ARGUMENT rules: it receives the command's raw tokens after expansion (`List<Object>`, options included, so `head -n 2` is `[-n, 2]`, and a variable's value may be a number), and a host that must forbid a given option refuses it there (in `mayRun(user, command, args)` or the `AllowListAuthorizer` predicate), or validates in the command. A run-time denial reports status 127 (`not available`, with the script position), unlike the plan-time 126, and does not stop the script unless errexit is set.
 
@@ -81,7 +81,7 @@ The question is asked before the script runs. What the user sees depends on what
 
 - The text for computed arguments also appears when besh cannot be sure of yours: a computed value that does not bind as text (a number option), a prompt that shortens or changes the value, or a prompt that throws. If the class has `@Confirm` too, its text replaces both general texts.
 - **The answer must depend on the bound options only.** It is asked several times, also on instances that never run, and `<computed>` may stand where a real value will be.
-- **Status 125** means the command was refused while running: `needs confirmation` when it asks and the user was not asked (for example, it asks only above a limit and the number is computed), or `an argument computed while running must not start with '-'`. `--name=$x`, and words after a literal `--`, may start with `-`.
+- **Status 125** means the command was refused while running: `needs confirmation` when it asks and the user was not asked (for example, it asks only above a limit and the number is computed), or `an argument computed while running must not start with '-'`. Words after a literal `--` may start with `-`, and so may the value in `--name=$x`, unless it reads as another option.
 - **Not protected:** options declared without a leading `-`, and a computed word after an option that takes an optional or a variable number of values, where the prompt may be wrong. The `ConfirmWhen` Javadoc has the full list.
 
 ## Audit
@@ -110,7 +110,7 @@ Besh does not escape Unicode bidirectional controls (U+202A-202E, U+2066-2069) i
 
 ## Limits
 
-`DefaultLimits` holds conservative defaults (for example 1 MiB body, 64 KiB script, 30 s execution, 10 MiB output, 4 concurrent requests per user, 64 in total). Every limit but `maxExecutionTime` fails closed with a clear error. Start from the builder:
+`DefaultLimits` holds conservative defaults (for example 1 MiB body, 64 KiB script, 30 s execution, 10 MiB output, 4 concurrent requests per user, 64 in total). Start from the builder:
 
 ```java
 DefaultLimits limits = DefaultLimits.builder()
@@ -121,11 +121,15 @@ DefaultLimits limits = DefaultLimits.builder()
 
 Pass the **one** limits object to `Shell.builder().limits(...)`. `Besh` reads it from the shell for the request handler, the response writer and the staging endpoint; if you build your own stager, give it the same object.
 
+Over HTTP, reaching any limit but `maxExecutionTime` gives an error: the request or the pipeline is refused or cut off, or, in `t2r`, the single line is skipped. Two cases fall back instead: `Render: text` sends JSON lines after a notice when there are too many rows or the table is too large, and confirmation prompts that together pass `maxOutputBytes` become a general text. `maxLoopIterations` is one budget for the whole run, all loops and `each` elements together.
+
+`Shell.run` called directly does not apply the limits on body, headers, total output and concurrent requests; your `ResultSink` must bound the output. The staged-object limits are enforced by the `FileStager`, so your own must do it.
+
 **`maxExecutionTime`** needs more care:
 
 - The run gets the full limit, and so does planning. One HTTP request plans twice, so it can take up to three times the limit.
 - It is checked between commands, and when a command emits or calls `isCancelled()`. Under the default `SyncExecutor`, a command that does neither runs past the limit. `VirtualThreadExecutor` interrupts the command at the limit, and abandons it 5 s later if it ignores that (its own thread may go on). Use that executor, or put timeouts inside your commands.
-- Nothing interrupts a converter, a setter or an authorizer that hangs while planning.
+- The limit does not interrupt a converter, a setter or an authorizer that hangs, while planning or just before a command (except inside a block under `VirtualThreadExecutor`). Cancelling the request does: interrupting the thread that called besh or, during the run, `ResultSink.cancelled()`, which over HTTP means that the client left.
 
 ## Thread context and transactions (D13)
 
