@@ -1,6 +1,7 @@
 package io.github.dimipaun.besh.engine.interp;
 
 import com.fasterxml.jackson.core.exc.StreamConstraintsException;
+import io.github.dimipaun.besh.api.Block;
 import io.github.dimipaun.besh.api.CommandInfo;
 import io.github.dimipaun.besh.api.ConfirmWhen;
 import io.github.dimipaun.besh.api.Executor;
@@ -19,6 +20,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -290,7 +292,9 @@ final class Run {
                 } catch (RuntimeException e) {
                     throw invalidArguments(c, name, e);
                 }
-                if (bound instanceof ConfirmWhen cw && !s.req.asked().contains(c.position()) && asks(cw)) {
+                // a class that asks, behind a wrapper that does not show it, counts as asking
+                if (!s.req.asked().contains(c.position())
+                        && (bound instanceof ConfirmWhen cw ? asks(cw) : s.cfg.registry.confirmsWhen(name))) {
                     out.err(c.position() + ": " + name + ": needs confirmation");
                     return finish(EXIT_NOT_CONFIRMED, checked);
                 }
@@ -387,10 +391,12 @@ final class Run {
                 continue; // in --name=$x the option is literal text
             }
             for (Object v : byWord.get(i)) {
-                if (!(v instanceof String || v instanceof Number)) {
-                    continue; // no other JSON value's text starts with '-', and serializing it charges the budget
+                if (v == null || v instanceof Boolean || v instanceof Block || v instanceof Map
+                        || v instanceof Collection || v instanceof Record) {
+                    continue; // their JSON text never starts with '-', and serializing it would charge the budget
                 }
-                if (ex.text(v, w.position()).startsWith("-")) {
+                // a host object that is no JSON value (Jackson's RawValue) may bind as any text
+                if (!(v instanceof String || v instanceof Number) || ex.text(v, w.position()).startsWith("-")) {
                     return true;
                 }
             }

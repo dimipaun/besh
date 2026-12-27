@@ -8,6 +8,7 @@ import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.api.ResultSink;
 import io.github.dimipaun.besh.api.ShellService;
 import io.github.dimipaun.besh.complete.DefaultCompleter;
+import io.github.dimipaun.besh.engine.interp.ArgumentPlans;
 import io.github.dimipaun.besh.engine.interp.Interpreter;
 import io.github.dimipaun.besh.engine.plan.Plan;
 import io.github.dimipaun.besh.engine.plan.Planner;
@@ -38,8 +39,9 @@ import java.util.function.Supplier;
  * audit. Build one with {@link #builder()}.
  *
  * <p>Each request's parse, plan and run happen on a dedicated engine thread with a 1 MB stack (the parser's tree
- * ceiling is sized for at least 512 KB). The caller blocks until it finishes; interrupting the caller cancels the run,
- * and so does a sink whose {@link ResultSink#cancelled} turns true. The shell never interrupts the caller.
+ * ceiling is sized for at least 512 KB). The caller blocks until it finishes; interrupting the caller cancels the
+ * planning or the run, and so does a sink whose {@link ResultSink#cancelled} turns true. The shell never interrupts
+ * the caller.
  * Audit: a request refused at {@code prepare} (denied, invalid, missing items) is audited there with status
  * {@value #DENIED_STATUS} (denied), {@value #INVALID_STATUS} (invalid) or {@value #MISSING_STATUS} (missing), and one
  * that is ready to be detached ({@link ShellService#DETACH}) with status 0; a
@@ -114,7 +116,9 @@ public final class Shell implements ShellService {
         Throwable failure = null;
         try {
             boolean detach = flags.contains(DETACH);
-            Planned p = onEngine(() -> plan(user, script, vars, files, flags, confirmed, detach), new AtomicBoolean(), () -> false);
+            AtomicBoolean cancelled = new AtomicBoolean();
+            Planned p = onEngine(() -> plan(user, script, vars, files, flags, confirmed, detach, cancelled), cancelled,
+                    () -> false);
             status[0] = p.prepared instanceof Prepared.Ready ? (detach ? 0 : -1) : refusalStatus(p.prepared);
             return p.prepared;
         } catch (Throwable t) {
@@ -152,11 +156,16 @@ public final class Shell implements ShellService {
         return completer.complete(user, line, cursor, vars);
     }
 
-    private record Planned(Prepared prepared, Node.Script ast) {
+    /** {@code ok} and {@code ast} are null when the script does not parse or plan. */
+    private record Planned(Prepared prepared, Node.Script ast, Plan.Ok ok) {
+        Planned(Prepared refused) {
+            this(refused, null, null);
+        }
     }
 
     private Planned plan(String user, String script, Map<String, Object> vars, Map<String, String> files,
-            Set<String> flags, boolean confirmed, boolean detach) {
+            Set<String> flags, boolean confirmed, boolean detach, AtomicBoolean cancelled) {
+        Interpreter.Request request = request(user, vars, files, flags, cancelled, new Plan.Ok(List.of()));
         Node.Script ast;
         try {
             ast = parser.parse(script);
@@ -164,19 +173,20 @@ public final class Shell implements ShellService {
             String suffix = " at " + e.position();
             String m = e.getMessage();
             return new Planned(new Prepared.Invalid(m.endsWith(suffix) ? m.substring(0, m.length() - suffix.length()) : m,
-                    e.position().line(), e.position().column()), null);
-        }
-        Plan plan = planner.plan(user, ast);
-        if (plan instanceof Plan.Denied d) {
-            return new Planned(new Prepared.Denied(d.commands()), null);
-        }
-        if (plan instanceof Plan.Invalid i) {
-            return new Planned(new Prepared.Invalid(i.message(), i.position().line(), i.position().column()), null);
+                    e.position().line(), e.position().column()));
         }
         Needs needs = Needs.of(ast);
+        Plan plan = planner.plan(user, ast, ArgumentPlans.of(interpreter, request, needs.bound, needs.inBlocks));
+        if (plan instanceof Plan.Denied d) {
+            return new Planned(new Prepared.Denied(d.commands()));
+        }
+        if (plan instanceof Plan.Invalid i) {
+            return new Planned(new Prepared.Invalid(i.message(), i.position().line(), i.position().column()));
+        }
+        Plan.Ok ok = (Plan.Ok) plan;
         if (detach && needs.firstPath != null) {
             return new Planned(new Prepared.Invalid("a detached script cannot use @path", needs.firstPath.line(),
-                    needs.firstPath.column()), null);
+                    needs.firstPath.column()));
         }
         List<Item> missing = new ArrayList<>();
         for (String path : needs.paths) {
@@ -188,25 +198,31 @@ public final class Shell implements ShellService {
             }
         }
         if (missing.isEmpty() && !confirmed) {
-            missing.addAll(((Plan.Ok) plan).confirmations()); // confirmations only once nothing else is missing (F38)
+            missing.addAll(ok.confirmations()); // confirmations only once nothing else is missing (F38)
         }
-        return new Planned(missing.isEmpty() ? new Prepared.Ready() : new Prepared.Missing(missing), ast);
+        return new Planned(missing.isEmpty() ? new Prepared.Ready() : new Prepared.Missing(missing), ast, ok);
+    }
+
+    /** One planning or one run of a request; the time limit of each counts from its own start. */
+    private Interpreter.Request request(String user, Map<String, Object> vars, Map<String, String> files, Set<String> flags,
+            AtomicBoolean cancelled, Plan.Ok plan) {
+        return new Interpreter.Request(user, vars, files, flags, Instant.now().plus(limits.maxExecutionTime()),
+                cancelled::get, plan.asked(), plan.computed());
     }
 
     private int execute(String user, String script, Map<String, Object> vars, Map<String, String> files, Set<String> flags,
             boolean confirmed, ResultSink sink, AtomicBoolean cancelled, int[] refusal) {
         Map<String, Object> echo = validVars(vars);
         try {
-            Planned p = plan(user, script, vars, files, flags, confirmed, false);
+            Planned p = plan(user, script, vars, files, flags, confirmed, false, cancelled);
             if (!(p.prepared instanceof Prepared.Ready)) {
                 refusal[0] = refusalStatus(p.prepared); // audited as refused even if the sink throws
                 sink.error(refusal(p.prepared));
                 sink.end(refusalStatus(p.prepared), echo);
                 return refusalStatus(p.prepared);
             }
-            Interpreter.Request req = new Interpreter.Request(user, vars, files, flags,
-                    Instant.now().plus(limits.maxExecutionTime()), cancelled::get);
-            Interpreter.Result r = interpreter.run(p.ast, req, new SinkOutput(sink));
+            Interpreter.Result r = interpreter.run(p.ast, request(user, vars, files, flags, cancelled, p.ok),
+                    new SinkOutput(sink));
             for (Map.Entry<String, String> d : r.downloads().entrySet()) {
                 sink.file(d.getKey(), stager.mintDownload(user, d.getValue()).url());
             }

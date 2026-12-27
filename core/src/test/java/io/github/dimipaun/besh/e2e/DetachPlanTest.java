@@ -160,18 +160,31 @@ class DetachPlanTest {
     }
 
     @Test
-    void anInterruptedCallerGetsReadyAndKeepsItsInterrupt() {
+    void anInterruptedCallerStopsPlanningAndKeepsItsInterrupt() {
+        Shell s = builder().auditor(audit).authorizer(new Authorizer() { // planning is still busy when the interrupt arrives
+            @Override
+            public boolean mayRun(String user, String command) {
+                try {
+                    Thread.sleep(20_000);
+                } catch (InterruptedException e) {
+                    return true;
+                }
+                return false;
+            }
+
+            @Override public boolean mayRun(String user, String command, List<Object> args) { return true; }
+        }).build();
         Prepared p;
         boolean interrupted;
         Thread.currentThread().interrupt();
         try {
-            p = prepare("echo hi", Map.of(), DETACH);
+            p = s.prepare(USER, "echo hi", Map.of(), Map.of(), DETACH, false);
         } finally {
             interrupted = Thread.interrupted(); // cleared here, so it cannot reach another test
         }
-        assertThat(p).isEqualTo(new Prepared.Ready());
+        assertThat(p).isEqualTo(new Prepared.Invalid("planning exceeds the time limit", 1, 1)); // F70
         assertThat(interrupted).isTrue();
-        assertThat(audit.requests).extracting(Auditor.RequestEntry::status).containsExactly(0);
+        assertThat(audit.requests).extracting(Auditor.RequestEntry::status).containsExactly(Shell.INVALID_STATUS);
     }
 
     @Test

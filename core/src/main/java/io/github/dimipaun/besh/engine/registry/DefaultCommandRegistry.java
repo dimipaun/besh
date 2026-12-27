@@ -237,6 +237,12 @@ public final class DefaultCommandRegistry implements CommandRegistry {
         return CommandRegistry.super.explain(name, error);
     }
 
+    @Override
+    public boolean confirmsWhen(String name) {
+        Entry e = entry(name);
+        return e != null && ConfirmWhen.class.isAssignableFrom(e.type());
+    }
+
     /** {@inheritDoc} Takes the canonical name only: the caller authorizes the name it passes here. */
     @Override
     public ShellCommand instantiate(String name, List<Object> args) {
@@ -246,6 +252,6 @@ public final class DefaultCommandRegistry implements CommandRegistry {
         }
         ShellCommand command = PicocliAdapter.bind(e.type(), args, policyFor(e));
         return e.builtin() == null || e.builtin().equals(name) ? command
-                : new RenamedCommand(command, e.builtin(), name);
+                : RenamedCommand.of(command, e.builtin(), name);
     }
 }
