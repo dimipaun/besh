@@ -123,10 +123,14 @@ public final class DefaultCompleter implements Completer {
         return filter(out, word);
     }
 
-    /** The command's info only if it exists and the caller may run it; unknown and denied look the same. */
+    /**
+     * The command's info only if it exists and the caller may run it; unknown and denied look the same. An alias is
+     * authorized by its canonical name.
+     */
     private CommandInfo visible(String user, String name) {
-        boolean may = authorizer.mayRun(user, name);
-        return registry.find(name).filter(i -> may).orElse(null);
+        CommandInfo info = registry.find(name).orElse(null);
+        boolean may = authorizer.mayRun(user, info == null ? name : info.name()); // ask either way
+        return may ? info : null;
     }
 
     private static List<Candidate> variables(String word, Map<String, Object> vars) {

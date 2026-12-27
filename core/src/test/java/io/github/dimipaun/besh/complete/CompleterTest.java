@@ -12,6 +12,7 @@ import io.github.dimipaun.besh.api.OutputKind;
 import io.github.dimipaun.besh.api.ShellCommand;
 import io.github.dimipaun.besh.security.AllowListAuthorizer;
 import io.github.dimipaun.besh.security.DefaultLimits;
+import io.github.dimipaun.besh.spi.Authorizer;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -236,5 +237,51 @@ class CompleterTest {
         List<String> got = completer.complete("u", "echo $v", 7, many).candidates().stream().map(Candidate::text).toList();
         assertThat(got).hasSize(DefaultCompleter.MAX_CANDIDATES).first().isEqualTo("$v000");
         assertThat(got.get(199)).isEqualTo("$v199");
+    }
+
+    /** {@code pb} is an alias of {@code probe}. */
+    private static DefaultCompleter aliased(Authorizer auth) {
+        CommandInfo probe = info("probe", new OptionInfo(List.of("--type"), "the type", List.of("info", "warn")));
+        return new DefaultCompleter(new CommandRegistry() {
+            public Collection<CommandInfo> commands() { return List.of(probe); }
+            public Optional<CommandInfo> find(String n) {
+                return n.equals("pb") || n.equals("probe") ? Optional.of(probe) : Optional.empty();
+            }
+            public ShellCommand instantiate(String n, List<Object> a) { throw new UnsupportedOperationException(); }
+        }, auth, DefaultLimits.defaults());
+    }
+
+    private static List<String> texts(DefaultCompleter c, String line) {
+        return c.complete("u", line, line.length(), Map.of()).candidates().stream().map(Candidate::text).toList();
+    }
+
+    @Test
+    void anAliasIsNotOfferedButItsCommandsOptionsAre() {
+        DefaultCompleter c = aliased(AllowListAuthorizer.of("probe"));
+        assertThat(texts(c, "p")).containsExactly("probe");
+        assertThat(texts(c, "pb")).isEmpty();
+        assertThat(texts(c, "pb --")).containsExactly("--type");
+        assertThat(texts(c, "pb --type ")).containsExactly("info", "warn");
+    }
+
+    @Test
+    void aDeniedAliasLooksUnknownEvenWhenTheAuthorizerAllowsNamesItDoesNotKnow() {
+        DefaultCompleter c = aliased(new Authorizer() {
+            public boolean mayRun(String user, String command) { return !command.equals("probe"); }
+            public boolean mayRun(String user, String command, List<Object> args) { return true; }
+        });
+        for (String line : List.of("", "p", "pb", "pb ", "pb --", "pb --type ", "nosuch --", "nosuch --type ")) {
+            assertThat(texts(c, line)).as(line).isEmpty();
+        }
+    }
+
+    @Test
+    void theAuthorizerIsAskedAboutAnUnregisteredNameToo() {
+        List<String> asked = new java.util.ArrayList<>();
+        texts(aliased(new Authorizer() {
+            public boolean mayRun(String user, String command) { return asked.add(command); }
+            public boolean mayRun(String user, String command, List<Object> args) { return true; }
+        }), "nosuch --");
+        assertThat(asked).containsExactly("nosuch");
     }
 }
