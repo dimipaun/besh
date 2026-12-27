@@ -50,7 +50,7 @@ test('rule 1: a script is sent again only after an answered 428 and once after a
   assert.equal(fixed.fk.posts.length, 1);
 });
 
-test('rule 1: every POST has an id of its own, by which the server refuses a repeat', async (t) => {
+test('rule 1: every POST has an id, by which the server refuses a repeat; only the retry after a 401 keeps it', async (t) => {
   const { fk, client } = await start(t, [answer(401), ask(), answer(200, [END]), answer(200, [END]), answer(409, [{ error: 'again' }])],
     { headers: () => ({ 'besh-request-id': 'fixed' }) });
   await client.run('x', yes);
@@ -59,7 +59,9 @@ test('rule 1: every POST has an id of its own, by which the server refuses a rep
   const { kind, httpStatus, started } = await client.run('x');
   assert.deepEqual([kind, httpStatus, started], ['refused', 409, true]);
   const ids = fk.posts.map((p) => p.headers['besh-request-id']);
-  assert.equal(new Set(ids).size, 5);
+  // The 401 can be the answer to a repeat of a POST that ran; with a new id the retry would run it again.
+  assert.equal(ids[0], ids[1]);
+  assert.equal(new Set(ids).size, 4);
   for (const id of ids) assert.match(id, /^[0-9a-f]{32}$/);
 });
 

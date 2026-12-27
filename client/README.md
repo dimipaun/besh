@@ -142,7 +142,7 @@ A complete page. Serve the package's `dist` folder, here as `/besh-client/`, and
 
 **`cutOff` when nothing ran.** A redirect to a login page, an origin the server does not allow and a failed CORS preflight all look like a lost connection. If every run ends as `cutOff`, check these first.
 
-**Browsers can send a request twice.** When a connection breaks before an answer starts, Chrome may send the same request again without telling the page, also after a confirmation. The client gives every request an id, and besh 0.3.0 or later refuses the second one with a 409, so the script does not run twice. An older server, or another server process behind a load balancer, does not recognise it: there, make commands that delete or change something safe to repeat.
+**Browsers can send a request twice.** When a connection breaks before an answer starts, Chrome may send the same request again without telling the page, also after a confirmation. The client gives every request an id, and besh 0.3.0 or later refuses the second one with a 409, so the script does not run twice. In rare cases the second one is refused before that check, for example with a 401 because the login just expired: then the result says `started: false` although the script ran. An older server, or another server process behind a load balancer, does not recognise it: there, make commands that delete or change something safe to repeat.
 
 ## Showing server text
 

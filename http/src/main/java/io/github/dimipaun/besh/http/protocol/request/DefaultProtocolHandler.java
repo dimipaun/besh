@@ -33,7 +33,7 @@ import java.util.regex.Pattern;
 
 /**
  * The request side of the Besh protocol (docs/protocol.md). It is the authentication, SSRF and CSRF boundary:
- * Origin and Content-Type first, then 401, 409, 429, 413, header and parse errors, denial (403), then 428.
+ * Origin and Content-Type first, then 401, a bad request id (400), 409, 429, 413, header and parse errors, denial (403), then 428.
  * It never dereferences a {@code File} value and never trusts a {@code Confirm} token it did not mint.
  */
 public final class DefaultProtocolHandler implements ProtocolHandler {

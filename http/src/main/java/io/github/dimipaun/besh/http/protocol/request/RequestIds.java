@@ -19,13 +19,10 @@ final class RequestIds {
     static final Duration KEEP = Duration.ofMinutes(10);
     static final int MAX = 100_000;
 
-    private record Key(String user, String id) {
-    }
-
     private final Clock clock;
     private final int max;
-    private final Set<Key> open = new HashSet<>();
-    private final Map<Key, Instant> ran = new LinkedHashMap<>(); // the oldest first
+    private final Set<String> open = new HashSet<>();
+    private final Map<String, Instant> ran = new LinkedHashMap<>(); // the oldest first
 
     RequestIds(Clock clock, int max) {
         this.clock = clock;
@@ -47,11 +44,11 @@ final class RequestIds {
         for (var ends = ran.values().iterator(); ends.hasNext() && !ends.next().isAfter(old); ) {
             ends.remove();
         }
-        Key key = new Key(user, id);
+        String key = id + ' ' + user; // an id has no space
         return !ran.containsKey(key) && open.add(key) ? new Claim(key) : null;
     }
 
-    private synchronized void settle(Key key, boolean started) {
+    private synchronized void settle(String key, boolean started) {
         open.remove(key);
         if (started) {
             ran.put(key, clock.instant());
@@ -63,10 +60,10 @@ final class RequestIds {
 
     /** One request's hold on its id. The id is free again after {@link #close}, unless the script may have run. */
     final class Claim implements AutoCloseable {
-        private final Key key;
+        private final String key;
         private boolean started;
 
-        private Claim(Key key) {
+        private Claim(String key) {
             this.key = key;
         }
 

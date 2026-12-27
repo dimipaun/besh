@@ -221,6 +221,9 @@ export class BeshClient {
 
   /** Sends one request, and once more after the first 401 of the call when `headers` can give new credentials. */
   async #post(call: Call, body: string): Promise<Response | CutOff> {
+    // A browser may send a POST again by itself; by this id the server refuses the second one (F120). The retry keeps it,
+    // because the 401 can be the answer to that second one.
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
     for (let unauthorized = false; ; unauthorized = true) {
       call.check();
       const source = this.#headers;
@@ -228,8 +231,7 @@ export class BeshClient {
       let headers: Headers;
       try { headers = new Headers(given); } catch { throw new TypeError('a header has an invalid name or value'); }
       headers.set('Content-Type', 'application/x-besh');
-      // A browser may send a POST again by itself; by this id the server refuses the second one (F120).
-      headers.set('Besh-Request-Id', Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''));
+      headers.set('Besh-Request-Id', id);
       const send = this.#fetch ?? globalThis.fetch; // a browser's fetch fails when it is called as a method
       call.check();
       call.started = true;

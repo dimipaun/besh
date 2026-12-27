@@ -1,13 +1,18 @@
 package io.github.dimipaun.besh.http.protocol.request;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.dimipaun.besh.api.ShellService.Prepared;
 import io.github.dimipaun.besh.security.DefaultLimits;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 
 /** A request that arrives twice with the same {@code Besh-Request-Id} runs once (F120). */
@@ -92,6 +97,30 @@ class RequestIdTest {
         h.service.runFailure = new IllegalStateException();
         h.post(id("a"), "\nusers");
         assertThat(h.post(id("a"), "\nusers").status()).isEqualTo(409);
+        h.service.sneakyRun = new AssertionError("escapes");
+        assertThatThrownBy(() -> h.post(id("b"), "\nusers")).isInstanceOf(AssertionError.class);
+        h.service.sneakyRun = null;
+        assertThat(h.post(id("b"), "\nusers").status()).isEqualTo(409);
+    }
+
+    @Test
+    void onlyOneOfManyAtTheSameMomentGetsTheId() throws Exception {
+        RequestIds ids = new RequestIds(new Harness.TestClock(), RequestIds.MAX);
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            for (int round = 0; round < 2000; round++) {
+                String id = "r" + round;
+                CyclicBarrier together = new CyclicBarrier(4);
+                Callable<Boolean> claim = () -> {
+                    together.await();
+                    return ids.claim("alice", id) != null;
+                };
+                int won = 0;
+                for (var f : pool.invokeAll(Collections.nCopies(4, claim))) {
+                    won += f.get() ? 1 : 0;
+                }
+                assertThat(won).isEqualTo(1);
+            }
+        }
     }
 
     @Test

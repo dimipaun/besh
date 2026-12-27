@@ -182,7 +182,7 @@ Then `Besh.http(shell).options(options)`. The same options carry the CORS allow-
 A browser may send a request again by itself when its connection breaks, even a confirmed one. `besh-client` gives every request an id in the HTTP header `Besh-Request-Id`, and besh answers a repeat with 409 instead of running it again ([protocol.md](protocol.md), "Request ids"). There is nothing to configure, but:
 
 - If a proxy, gateway or framework of yours answers the CORS preflight or filters request headers, let `Besh-Request-Id` through.
-- The ids are kept for 10 minutes in the memory of one process. With several nodes, route a user to the same node (sticky sessions); otherwise a repeat that reaches another node runs again. The same is true after a restart.
+- The ids are kept for 10 minutes in the memory of one process, at most 100,000 for all users together. With several nodes, route a user to the same node (sticky sessions); otherwise a repeat that reaches another node runs again. The same is true after a restart.
 - A client that sends no id gets no protection, so commands that must not run twice should still be safe to repeat.
 
 ## Files and the staging endpoint
