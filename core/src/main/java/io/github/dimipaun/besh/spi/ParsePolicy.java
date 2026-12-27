@@ -1,0 +1,69 @@
+package io.github.dimipaun.besh.spi;
+
+import java.util.List;
+import picocli.CommandLine;
+import picocli.CommandLine.Model.CommandSpec;
+
+/**
+ * Lets a host adjust how the arguments of its own commands are parsed, for example to keep option spellings its
+ * users rely on. Built-ins ignore it. Set with {@code ShellBuilder.parsePolicy}.
+ *
+ * <p>All methods may be called from several threads at once.
+ *
+ * <p>These parser settings are safety rules, so besh sets them again after {@link #configure}, on subcommands too,
+ * and for built-ins as well. With them the authorizer sees the same option names that picocli binds:
+ * <ul>
+ * <li>off: {@code @file} expansion, abbreviated and case-insensitive names of options and subcommands,
+ *     {@code trimQuotes}, and {@code collectErrors}, which would run a command whose arguments did not parse;</li>
+ * <li>the end-of-options delimiter is {@code --};</li>
+ * <li>a command's {@code preprocessor} is the one it declares, because a preprocessor can change arguments after the
+ *     authorizer saw them: use {@link #rewrite};</li>
+ * <li>interactive options and positional parameters are ordinary ones that need a value on the command line, so the
+ *     server's standard input is never read. {@code build()} fails where picocli cannot do this: in an
+ *     {@code @ArgGroup}, in a repeatable subcommand, and for a positional parameter whose place would change because
+ *     it or its neighbours have no {@code index}.</li>
+ * </ul>
+ * Case-insensitive enum <em>values</em> and repeated options are free to use. Code that a command class declares
+ * itself, such as a preprocessor, a parameter consumer or a converter, is the host's own responsibility.
+ */
+public interface ParsePolicy {
+
+    /**
+     * Adjusts picocli's parser, for example to accept enum values in any case or a repeated option. It runs in
+     * {@code build()} and again for every parser besh makes, so for every bind and every rewrite, possibly on
+     * several threads. A throw fails {@code build()}; later it gives the user the fixed {@code invalid arguments}.
+     *
+     * @param commandLine a new parser for one host command, not shared with any other call
+     */
+    default void configure(CommandLine commandLine) {
+    }
+
+    /**
+     * Rewrites the expanded arguments before they are authorized and bound, for example an old option name to the
+     * new one. The authorizer, the audit entry, {@code Context.rawArgs()} and the parser all get the result.
+     *
+     * <p>It may run several times for one command, also on placeholder text for values that are not known yet, so
+     * the result must depend only on the inputs. It must neither turn an argument without a leading {@code -} into
+     * an option nor drop a literal {@code --}: the check for options hidden in computed values looks at the
+     * arguments before the rewrite. A throw or a null result gives the user the fixed {@code invalid arguments}.
+     *
+     * @param spec the command's options, from a parser made for this call and set up by {@link #configure}
+     * @param args the typed values, unmodifiable; an element may be null (JSON null), which {@code List.copyOf}
+     *     refuses. Pass a value on as the same object unless you mean to change it
+     * @return the arguments to use; the default returns {@code args}
+     */
+    default List<Object> rewrite(CommandSpec spec, List<Object> args) {
+        return args;
+    }
+
+    /**
+     * Returns the text to show for a parse error. The default shows nothing of picocli's own message, because that
+     * may echo an argument value.
+     *
+     * @param error the parse error
+     * @return the text, without position or command name; null, or a throw, gives the fixed {@code invalid arguments}
+     */
+    default String describe(CommandLine.ParameterException error) {
+        return null;
+    }
+}

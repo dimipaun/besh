@@ -9,13 +9,25 @@ import com.fasterxml.jackson.databind.module.SimpleModule;
 import io.github.dimipaun.besh.record.RecordJson;
 import java.io.IOException;
 import io.github.dimipaun.besh.api.*;
+import io.github.dimipaun.besh.spi.ParsePolicy;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import picocli.CommandLine;
+import picocli.CommandLine.IParameterPreprocessor;
+import picocli.CommandLine.Model.ArgSpec;
+import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Model.OptionSpec;
+import picocli.CommandLine.Model.PositionalParamSpec;
 
-/** Binds arguments to a fresh picocli command instance and describes a command class. */
+/**
+ * Binds arguments to a fresh picocli command instance and describes a command class. A {@code policy} is the host's,
+ * or null for a built-in and for a host without one.
+ */
 final class PicocliAdapter {
     /** Records go through the project codec (also when nested in lists or maps); Jackson would emit them as beans. */
     private static final ObjectMapper JSON = new ObjectMapper().registerModule(new SimpleModule().addSerializer(
@@ -27,10 +39,19 @@ final class PicocliAdapter {
                 }
             }));
 
+    /** The arguments did not bind; the cause is picocli's error, whose text may echo a value. */
+    static final class BindException extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+
+        BindException(String message, CommandLine.ParameterException cause) {
+            super(message, cause);
+        }
+    }
+
     private PicocliAdapter() {
     }
 
-    static CommandInfo describe(Class<? extends ShellCommand> type) {
+    static CommandInfo describe(Class<? extends ShellCommand> type, ParsePolicy policy) {
         CommandLine.Command cmd = type.getAnnotation(CommandLine.Command.class);
         if (cmd == null || cmd.name().isEmpty() || cmd.name().equals("<main class>")) {
             throw new IllegalArgumentException(type.getName() + " needs a picocli @Command with a name");
@@ -39,34 +60,127 @@ final class PicocliAdapter {
         Emits e = type.getAnnotation(Emits.class);
         Confirm c = type.getAnnotation(Confirm.class);
         List<CommandInfo.OptionInfo> opts = new ArrayList<>();
-        for (OptionSpec o : commandLine(newInstance(type)).setInterpolateVariables(false).getCommandSpec().options()) {
+        for (OptionSpec o : commandLine(newInstance(type), policy).setInterpolateVariables(false)
+                .getCommandSpec().options()) {
             opts.add(new CommandInfo.OptionInfo(List.of(o.names()), String.join(" ", o.description()), List.copyOf(values(o))));
         }
         return new CommandInfo(cmd.name(), List.copyOf(opts), a == null ? InputKind.TEXT : a.value(),
                 e == null ? OutputKind.TEXT : e.value(), Optional.ofNullable(c).map(Confirm::value));
     }
 
-    static ShellCommand bind(Class<? extends ShellCommand> type, List<Object> args) {
+    /** Returns the spec of a new parser, for one {@link ParsePolicy#rewrite} call. */
+    static CommandSpec spec(Class<? extends ShellCommand> type, ParsePolicy policy) {
+        return commandLine(newInstance(type), policy).getCommandSpec();
+    }
+
+    static ShellCommand bind(Class<? extends ShellCommand> type, List<Object> args, ParsePolicy policy) {
         ShellCommand instance = newInstance(type);
         try {
-            commandLine(instance).parseArgs(args.stream().map(PicocliAdapter::asString).toArray(String[]::new));
+            commandLine(instance, policy)
+                    .parseArgs(args.stream().map(PicocliAdapter::asString).toArray(String[]::new));
         } catch (CommandLine.UnmatchedArgumentException ex) {
-            throw new IllegalArgumentException("unknown option or unexpected argument", ex);
+            throw new BindException("unknown option or unexpected argument", ex);
         } catch (CommandLine.ParameterException ex) {
             // picocli's text echoes the offending value; name only the option or parameter
             String what = ex.getArgSpec() == null ? "" : " for " + ex.getArgSpec().paramLabel();
-            throw new IllegalArgumentException("invalid or missing value" + what, ex);
+            throw new BindException("invalid or missing value" + what, ex);
         } catch (CommandLine.PicocliException ex) {
             throw new IllegalArgumentException("invalid arguments", ex);
         }
         return instance;
     }
 
-    /** Script input must never reach the filesystem: no @argfiles (also in subcommands), no env or system-property switches. */
-    private static CommandLine commandLine(ShellCommand instance) {
+    /** The one place that makes a parser: the policy first, then the pins, which it cannot undo. */
+    private static CommandLine commandLine(ShellCommand instance, ParsePolicy policy) {
         CommandLine cl = new CommandLine(instance);
-        cl.setExpandAtFiles(false); // recursive: applies to subcommands too
+        if (policy != null) {
+            // a preprocessor changes arguments after the authorizer saw them, so only a declared one stays
+            Map<CommandSpec, IParameterPreprocessor> declared = new HashMap<>();
+            tree(cl.getCommandSpec()).forEach(spec -> declared.put(spec, spec.preprocessor()));
+            try {
+                policy.configure(cl);
+            } catch (RuntimeException ex) {
+                throw new IllegalArgumentException(
+                        "the parse policy failed to configure command '" + cl.getCommandName() + "'", ex);
+            }
+            declared.forEach((spec, preprocessor) -> spec.preprocessor(preprocessor));
+        }
+        pin(cl.getCommandSpec());
         return cl;
+    }
+
+    /**
+     * Script input must never reach the filesystem or the server's console, and the authorizer must see the same
+     * options that picocli binds. {@link ParsePolicy} documents the settings.
+     */
+    private static void pin(CommandSpec root) {
+        Set<CommandSpec> tree = tree(root);
+        List<List<String>> positions = positions(tree);
+        List<Runnable> replacements = new ArrayList<>();
+        for (CommandSpec spec : tree) {
+            spec.parser().expandAtFiles(false).abbreviatedOptionsAllowed(false).abbreviatedSubcommandsAllowed(false)
+                    .trimQuotes(false).endOfOptionsDelimiter("--").collectErrors(false);
+            spec.optionsCaseInsensitive(false).subcommandsCaseInsensitive(false);
+            for (ArgSpec arg : List.copyOf(spec.args())) {
+                if (arg.interactive()) {
+                    refuseIrreplaceable(spec, arg);
+                    spec.remove(arg);
+                    if (!arg.inherited()) { // adding one with scope INHERIT adds it to the subcommands too
+                        replacements.add(() -> spec.add(ordinary(arg)));
+                    }
+                }
+            }
+        }
+        replacements.forEach(Runnable::run); // only now: a name still present in a subcommand would clash
+        // picocli numbers parameters without an index in the order it got them, and an added copy comes last:
+        // better no build than a value bound to the wrong parameter
+        if (!positions(tree).equals(positions)) {
+            throw new IllegalArgumentException("command '" + root.qualifiedName()
+                    + "' has an interactive parameter: give every positional parameter an index");
+        }
+    }
+
+    private static List<List<String>> positions(Set<CommandSpec> tree) {
+        return tree.stream().map(spec -> spec.positionalParameters().stream()
+                .map(p -> p.paramLabel() + p.index()).sorted().toList()).toList();
+    }
+
+    /** Copies an interactive option or positional as one that takes its value from the command line. */
+    private static ArgSpec ordinary(ArgSpec arg) {
+        // root(null): the copy is its own root; with the old one, a default would overwrite a value from a subcommand
+        if (arg instanceof OptionSpec option) {
+            return OptionSpec.builder(option).interactive(false).root(null).arity("1").build();
+        }
+        PositionalParamSpec.Builder copy =
+                PositionalParamSpec.builder((PositionalParamSpec) arg).interactive(false).root(null);
+        return (arg.arity().max() == 0 ? copy.arity("1").required(true) : copy).build();
+    }
+
+    private static void refuseIrreplaceable(CommandSpec spec, ArgSpec arg) {
+        String what = "interactive " + (arg instanceof OptionSpec o ? "option " + o.longestName()
+                : "parameter " + arg.paramLabel()) + " of command '" + spec.qualifiedName() + "' cannot be ";
+        if (arg.group() != null) {
+            throw new IllegalArgumentException(what + "in an @ArgGroup");
+        }
+        // for a repeated subcommand picocli makes a new parser from the annotations, which would prompt again
+        for (CommandSpec p = spec.parent(); p != null && !arg.inherited(); p = p.parent()) {
+            if (p.subcommandsRepeatable()) {
+                throw new IllegalArgumentException(what + "in a repeatable subcommand");
+            }
+        }
+    }
+
+    /** Returns the command and all its subcommands, each once: an alias lists one again. */
+    private static Set<CommandSpec> tree(CommandSpec root) {
+        Set<CommandSpec> all = new LinkedHashSet<>();
+        collect(root, all);
+        return all;
+    }
+
+    private static void collect(CommandSpec spec, Set<CommandSpec> all) {
+        if (all.add(spec)) {
+            spec.subcommands().values().forEach(sub -> collect(sub.getCommandSpec(), all));
+        }
     }
 
     private static List<String> values(OptionSpec o) {
