@@ -1,0 +1,42 @@
+{
+  "name": "besh-client",
+  "version": "0.1.0",
+  "description": "A client for the besh protocol, for Node and browsers",
+  "license": "Apache-2.0",
+  "author": "Dimi Paun",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dimipaun/besh.git",
+    "directory": "client"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.12"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "prepack": "rm -rf dist && npm run build",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:pack": "npm run build && node --test test/e2e/pack.test.mjs",
+    "test:demo": "npm run build && node --test test/e2e/demo.test.mjs",
+    "test:browser": "npm run build && node --test test/e2e/browser.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "playwright-core": "1.66.1",
+    "typescript": "5.9.3"
+  }
+}
