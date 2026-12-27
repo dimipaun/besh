@@ -97,7 +97,7 @@ All answers were given on 2026-12-26 by Dimi Paun.
 Planning, for each command in script order, after the 403 and the existing plan checks:
 
 1. **All arguments known:** rewrite, then ask `mayRun(user, command, args)`. Refused: go on to the next command. Allowed: bind. A bind error is a 400 at the command's position. If the command implements `ConfirmWhen` and returns a prompt, issue an item with it.
-2. **Some computed, and the command implements `ConfirmWhen`:** bind with `<computed>`, then with `0`, as D27 says. Never a 400. When even the known parts cannot be expanded, issue the generic item.
+2. **Some computed, and the command implements `ConfirmWhen`:** bind with `<computed>`, then with `0`, as D27 says. Never a 400. When the arguments cannot be expanded at planning (here, or in step 1 for a `ConfirmWhen` command), issue the generic item and also list in `Plan.Ok.computed` every word with a part that is not literal, inside double quotes too, because the user was not shown its value.
 3. **Some computed, any other command:** nothing; the run reports errors as today.
 4. A class with `@Confirm` always gets an item, with the `ConfirmWhen` text when step 1 or 2 gave one.
 
