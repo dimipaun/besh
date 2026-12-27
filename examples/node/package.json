@@ -1,0 +1,13 @@
+{
+  "name": "besh-example",
+  "private": true,
+  "description": "An example terminal client for besh, built on besh-client. Not published.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "besh-client": "^0.2.0"
+  }
+}

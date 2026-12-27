@@ -1,4 +1,4 @@
-// besh-client/files against a real folder and a server that is not trusted. Cases ported from examples/node/besh.test.mjs.
+// besh-client/files against a real folder and a server that is not trusted.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
@@ -266,7 +266,7 @@ const PRIVATE = ['169.254.169.254', '10.0.0.1', '127.0.0.1:1', 'localhost', '[::
   '[::7f00:1]', '[::a00:1]', '[64:ff9b::7f00:1]', '[64:ff9b::127.0.0.1]', '[64:ff9b::a9fe:a9fe]', '[fe80::1%25eth0]', '[fe80::1]', '0x7f.1', '127.1',
   '127.0.0.1.', '127.0.0.1..', '0.0.0.0', '[::]', '100.64.0.1', '100.127.255.255', '[fc00::1]', '[fd12:3456::1]', '[fec0::1]', '[feff::1]', '[ff02::1]',
   '[ff0e::1]', '224.0.0.1', '239.255.255.255', '255.255.255.255', '198.18.0.1', '198.19.255.1', '192.0.0.8', '[::ffff:198.18.0.1]',
-  // Not in the example: other IPv6 forms that carry an IPv4 address to a translator or a tunnel.
+  // Other IPv6 forms that carry an IPv4 address to a translator or a tunnel.
   '[::ffff:0:127.0.0.1]', '[64:ff9b:1::a00:1]', '[2002:7f00:1::]', '[2002:a9fe:a9fe::1]', '[2001::1]', '[2001:0:1::1]'];
 const PUBLIC = ['198.17.0.1', '198.20.0.1', '192.0.1.1', '223.255.255.255', '[fe7f::1]', '11.0.0.1', '126.0.0.1', '128.0.0.1', '169.253.0.1', '172.15.0.1',
   '172.32.0.1', '192.167.0.1', '100.63.0.1', '100.128.0.1', '[2606:4700::1111]', '[2001:4860:4860::8888]', '[64:ff9b::808:808]', '[::ffff:8.8.8.8]',
