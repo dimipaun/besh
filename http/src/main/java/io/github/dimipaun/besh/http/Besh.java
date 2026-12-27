@@ -139,14 +139,6 @@ public final class Besh implements AutoCloseable {
         EventSinkFactory sinks = (body, text) -> {
             var w = new NdjsonEventWriter(body, limits, text, System::nanoTime, ping);
             w.schedule(scheduler);
-            Thread handler = Thread.currentThread();
-            // only a ping's failed write (a silent pipeline) needs the interrupt; a cancel from a stage or handler thread
-            // (output limit, failed write) already stops that thread, and interrupting would break the chunked stream
-            w.onCancel(() -> {
-                if (Thread.currentThread().getName().equals(PING_THREAD)) {
-                    handler.interrupt();
-                }
-            });
             return w;
         };
         JdkHttpTransport t = new JdkHttpTransport(

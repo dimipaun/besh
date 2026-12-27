@@ -21,4 +21,15 @@ public interface EventSink {
     default boolean endRefused() {
         return send(new Event.Err("end variables exceed the output limit"));
     }
+
+    /**
+     * Says whether the client was found gone by something other than a {@link #send}, such as a failed ping: no
+     * producer has been told, so a silent one must be stopped. May be called from any thread and must not block.
+     * The default never reports it.
+     *
+     * @return true once the client is known to be gone
+     */
+    default boolean abandoned() {
+        return false;
+    }
 }

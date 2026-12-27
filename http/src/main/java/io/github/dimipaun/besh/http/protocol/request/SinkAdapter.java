@@ -51,6 +51,11 @@ final class SinkAdapter implements ResultSink {
         }
     }
 
+    @Override
+    public boolean cancelled() {
+        return sink.abandoned();
+    }
+
     private boolean send(Event e) {
         live = live && sink.send(e);
         return live;

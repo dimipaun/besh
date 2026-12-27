@@ -71,6 +71,7 @@ import java.util.function.LongSupplier;
  * interval; {@link #schedule} calls it periodically. It is best effort: if a sender holds the lock (for instance
  * blocked writing to a stalled client) the tick is skipped; {@link #schedule} runs each tick on its own virtual
  * thread, so a client whose write blocks cannot stall the shared scheduler and the pings of other responses.
+ * A ping that cannot be written also turns {@link #abandoned} true, which is how a silent run learns of it.
  * The clock is injectable, so tests never sleep.
  *
  * <p><b>Minimum limit.</b> {@link Limits#maxOutputBytes()} must be at least {@link #MIN_OUTPUT_BYTES}: twice the
@@ -125,6 +126,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
     private boolean ended;
     private boolean truncated;
     private boolean failed;
+    private volatile boolean abandoned; // read without the lock, which a stalled sender may hold
     private long total;
     private long lastWrite;
 
@@ -234,7 +236,7 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         List<Runnable> fire = List.of();
         try {
             if (!ended && !failed && !truncated && nanos.getAsLong() - lastWrite >= pingAfterNanos) {
-                sendLocked(new Event.Ping());
+                abandoned = !sendLocked(new Event.Ping());
                 fire = takeListeners();
             }
         } finally {
@@ -301,6 +303,15 @@ public final class NdjsonEventWriter implements EventSink, AutoCloseable {
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * Returns true once a ping's own write failed. A failed {@link #send} and the output limit do not count: their
+     * producer was already told by the false it got. Never waits for a stalled sender.
+     */
+    @Override
+    public boolean abandoned() {
+        return abandoned;
     }
 
     /**
