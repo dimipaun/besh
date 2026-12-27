@@ -37,7 +37,7 @@ users | head -n $limit
 A client should send the HTTP header `Besh-Request-Id` with a new random value for every `POST`, also for one that answers a 428. Only a retry after a 401 keeps the value of the refused request: that 401 may be the answer to a repeat of a request that ran. The value is 1 to 64 characters of `A-Z a-z 0-9 _ -`. A browser may send a `POST` again by itself when the connection breaks before the answer starts, and the page does not learn of it. By the id the server recognises the second one, so the script does not run twice (F120).
 
 - A request whose id the same user already sent is a 409, while the first is being served and for 10 minutes after its script ran or was handed over. **A 409 does not say that nothing ran**: the first request may have run, and its answer is lost. Check before sending the script again.
-- When nothing ran (any 4xx other than that 409, or a completion), the server forgets the id.
+- When nothing ran (any 4xx other than that 409, or a completion), the server forgets the id. After a 500 it may keep it.
 - The id alone decides; the server does not compare the scripts. It is not a secret and gives no rights.
 - Without the header nothing is checked. A malformed or repeated header is a 400 with `where` = `header`.
 - It is an HTTP header, not a line of the body, because the server needs it before it counts the user's concurrent requests. A server before 0.3.0 ignores it, but refuses it in the preflight of a page on another origin.

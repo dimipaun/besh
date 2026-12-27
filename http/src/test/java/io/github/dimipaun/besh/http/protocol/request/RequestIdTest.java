@@ -104,7 +104,7 @@ class RequestIdTest {
     }
 
     @Test
-    void onlyOneOfManyAtTheSameMomentGetsTheId() throws Exception {
+    void manyAtTheSameMomentAreCountedRight() throws Exception {
         RequestIds ids = new RequestIds(new Harness.TestClock(), RequestIds.MAX);
         try (var pool = Executors.newFixedThreadPool(4)) {
             for (int round = 0; round < 2000; round++) {
@@ -112,7 +112,14 @@ class RequestIdTest {
                 CyclicBarrier together = new CyclicBarrier(4);
                 Callable<Boolean> claim = () -> {
                     together.await();
-                    return ids.claim("alice", id) != null;
+                    try (RequestIds.Claim own = ids.claim("alice", id + "-" + Thread.currentThread().threadId())) {
+                        own.ran();
+                    }
+                    RequestIds.Claim c = ids.claim("alice", id);
+                    if (c != null) {
+                        c.ran();
+                    }
+                    return c != null && ids.claim("alice", id + "-" + Thread.currentThread().threadId()) == null;
                 };
                 int won = 0;
                 for (var f : pool.invokeAll(Collections.nCopies(4, claim))) {

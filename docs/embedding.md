@@ -248,8 +248,8 @@ interface JobStore {
 
 /**
  * Runs detached scripts, two at a time. Waiting jobs are only in memory, so a restart loses them. It does NOT refuse
- * duplicates: a request that a client repeats becomes a second job. It has no limit per user either: one user can fill
- * the queue, and everyone else then gets a 500.
+ * duplicates: a request that a client repeats without the same request id becomes a second job. It has no limit per
+ * user either: one user can fill the queue, and everyone else then gets a 500.
  */
 static class BackgroundJobs implements Detacher, AutoCloseable {
     private final ShellService shell; // same commands, policy and authorizer as the shell that serves the requests

@@ -280,7 +280,7 @@ Considered and declined: a CommonJS build (D39), an idle limit (F112), a `declin
 
 - U10, U14: the owner, on the first stages.
 - U11: the owner's host, with its React page.
-- O13: the owner, on the request id.
+- O13: closed after the build by D40.
 - U12: the first run of `client.yml`.
 - U13: nobody yet; the README names the tested browser.
 
