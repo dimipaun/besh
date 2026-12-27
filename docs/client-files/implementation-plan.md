@@ -8,7 +8,7 @@
 
 **Tech stack:** TypeScript 5.9.3 by plain `tsc`, `node:test`, Node 22.13 or later. No runtime dependency.
 
-**Spec:** [`spec.md`](spec.md). **Status: the owner approved T54 to T57 on 2026-12-27, each built by a fresh agent and reviewed independently. T58, the merges and the release are not approved.**
+**Spec:** [`spec.md`](spec.md). **Status: the owner approved T54 to T57 on 2026-12-27, each built by a fresh agent and reviewed independently. They are implemented. The release of 0.2.0 and T58 are not done, and neither they nor the merges are approved.**
 
 ## Conventions
 
@@ -61,7 +61,7 @@ export interface FileOutcome { name: string; saved: boolean; reason?: string }
   - In one 428: ask for the variables first, then upload the files, in the server's order. A declined variable uploads nothing. Confirm items beside either are ignored, as today.
   - An item whose `upload` is not an allowed URL makes the 428 unusable (`refused`), like any bad item. The `File` value is `new URL(upload).href`, so it cannot hold a line break.
   - A name not in `typed().inputs` is not uploaded: `fileFailed`, `the script does not name it as an input`.
-  - A 400 with `where: 'header'` and a `file` that this run uploaded: forget that URL and post again. It counts towards the 5 asks. On the last ask: `fileFailed`, `the server kept asking for it`.
+  - A 400 with `where: 'header'` and a `file` that this run uploaded: forget that URL and post again. It does not count towards the 5 asks: only 428s do. On the last ask: `fileFailed`, `the server kept asking for it`.
   - A `file` event whose name is not in `typed().targets` is not fetched: `saved: false`, `the script does not name it as a target`. Only these count towards the cap of 200. A second event for a name is ignored.
   - `skippedFiles` lists every name that was not saved. `call.check()` comes before each upload and download.
 - **Tests**, with a stub `FileTransfer` that records its calls:

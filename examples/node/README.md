@@ -2,7 +2,7 @@
 
 This is an **example** client for the Besh protocol in [`docs/protocol.md`](../../docs/protocol.md). It is **unpublished**: no package, no releases, no support promise. It exists to prove that a third party can build a client from the document, and to show the F48 guards a client must have. Copy it if it helps.
 
-For your own project, use [`besh-client`](../../client/README.md) instead (`npm install besh-client`). This example stays because it transfers files, which `besh-client` does not do yet.
+For your own project, use [`besh-client`](../../client/README.md) instead (`npm install besh-client`). It transfers files in Node too. This example stays as a terminal client, and as a second implementation that tests the protocol.
 
 - One file, `besh.mjs`. Node 22+ standard library only (imports `node:` modules only). No dependencies.
 - Interactive: one script per line. `node examples/node/besh.mjs <endpoint-url>` (or set `BESH_URL`). Set `BESH_TOKEN` to send `Authorization: Bearer <token>` to the script endpoint (never to upload or download URLs).
@@ -23,7 +23,7 @@ Prompts: an empty line answers a variable prompt with the empty string; end of i
 
 `Client.complete(script, offset)` requires an integer `offset` from 0 to `script.length` (UTF-16 units) and throws a `TypeError` otherwise: without a `Complete` header the request would run the script.
 
-Known gaps, left as follow-ups: bidi override characters are not neutralised, `vars` integers above 2^53 lose precision, an overwrite does not reset the file mode, and there is no hardlink fallback where `link` is unsupported.
+Known gaps, left as follow-ups: bidi override characters are not neutralised, `vars` integers above 2^53 lose precision, an overwrite does not reset the file mode, and there is no hardlink fallback where `link` is unsupported. `besh-client/files` guards more than this example, which among others does not notice that a file or folder changed while it asked or downloaded. The example can also save a file after a late cancel, from a partial answer (206), or from a compressed answer that was cut short.
 
 ## Tests
 

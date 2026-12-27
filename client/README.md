@@ -116,11 +116,11 @@ if (result.started) console.log('It may have run. Check before you run it again.
 - `overwrite(name)`: called when a download would replace a file. Only `true` replaces it. Without this function, existing files are kept.
 - `maxBytes`: the largest file, up or down. 52,428,800 bytes (50 MiB) by default.
 
-**Which files.** Only files that the script itself names are touched, whatever the server asks for. Write the path plainly, outside quotes, `$(...)` and `[...]`. A path that is built from a variable, that comes after `>>`, or that holds a quote, a backslash, a brace or a parenthesis does not count. A path is relative and has no `..`. A symlink is not read or replaced, and a folder must exist before a file can be saved in it.
+**Which files.** Only files that the script itself names are touched, whatever the server asks for. Write `@` and the path as a word of its own, outside quotes, `$(...)` and `[...]`. A path does not count when it comes after `>>`, or when it holds white space, `$`, a quote, a backtick, a backslash, a brace or a parenthesis. So a file with a space in its name must be renamed first. A path is relative and has no `..`. A symlink is not read or replaced, and a folder must exist before a file can be saved in it. Give `folder` only what the person or program that writes the script may read and change: new files are created without asking.
 
-**Uploads** come first. If one fails, nothing runs and the result is `fileFailed`.
+**Uploads** come first, before any `confirm`, so a run you decline has already sent its files to the server's storage. If an upload fails, nothing runs and the result is `fileFailed`.
 
-**Downloads** come while the script runs, so one that fails does not stop the script or change its `status`. Look at `files` in the result: each entry has `name`, `saved` and, when it was not saved, a `reason`, such as `it exists already`.
+**Downloads** come after the script has run, so one that fails does not change its `status`. A script with a non-zero `status` can still have its files saved, empty or incomplete, and `overwrite` is still asked: check `status` before you use them. Look at `files` in the result: each entry has `name`, `saved` and, when it was not saved, a `reason`, such as `it exists already`.
 
 **Limits**
 
@@ -191,7 +191,7 @@ A complete page. Serve the package's `dist` folder, here as `/besh-client/`, and
 
 | `kind` | What happened | Send it again? |
 | --- | --- | --- |
-| `end` | The script ran. `status` is 0 when it succeeded, `vars` holds its variables, and `skippedFiles` names the files it wrote with `> @path` that were not saved: all of them without the `files` option. With that option, `files` says for each one whether it was saved, and why not. | Not needed. After another `status`, a part of it may have taken effect: check first. |
+| `end` | The script ran. `status` is 0 when it succeeded, `vars` holds its variables, and `skippedFiles` names the files it wrote with `> @path` that were not saved: all of them without the `files` option. With that option, `files` says for each one whether it was saved, and why not. | Not needed. After another `status`, a part of it may have taken effect: check first. The same goes for a file that was not saved: running the script again repeats everything it does. |
 | `detached` | The server accepted the script as a background job. `id` is its name for the job. | No, that can start a second job. |
 | `refused`, `started: false` | The server said no and nothing ran. `httpStatus` and `body` say why; `error`, `where`, `line`, `column`, `denied`, `variable` and `retryAfter` are there when the server gave them. | Yes, once you have fixed the cause. After a 429, wait `retryAfter` seconds. |
 | `refused`, `started: true` | The server, or a proxy before it, failed (a 5xx), or the browser sent the request twice and the server refused the second one (a 409, see below). | **Not by yourself.** The script may have run: check first. |
@@ -241,7 +241,7 @@ Output and errors reach you exactly as the server sent them, and they can hold c
 
 **Time and limits**
 
-- A slow `onOut` or `onErr` can make the script wait, while its time limit on the server (30 seconds by default) keeps counting. Collect the records and do slow work after the run. A large download and a slow answer to `overwrite` count too.
+- A slow `onOut` or `onErr` can make the script wait, while its time limit on the server (30 seconds by default) keeps counting. Collect the records and do slow work after the run. A slow answer to `overwrite` does not count, because downloads start after the script has run, but the download URL can expire meanwhile: then the file is not saved.
 - A server can limit how many requests a user has at once. A run right after another one, or a `complete` during a run, can then be `refused` with status 429.
 - The client has no timeout. Even an error answer that never ends holds the call until you cancel, so where that matters give a `signal`, such as `AbortSignal.timeout(60_000)`.
 
