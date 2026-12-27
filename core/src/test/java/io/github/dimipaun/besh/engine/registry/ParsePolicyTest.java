@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
@@ -34,11 +35,14 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.ParameterException;
 import picocli.CommandLine.Parameters;
 import picocli.CommandLine.ScopeType;
+import picocli.CommandLine.Spec;
 
 class ParsePolicyTest {
     enum Type { INFO, WARN }
 
     abstract static class Base implements ShellCommand {
+        String own; // set by OwnParameter
+
         @Override
         public int run(Input in, Output out, Context ctx) {
             return 0;
@@ -325,12 +329,6 @@ class ParsePolicyTest {
         @Parameters(interactive = true) String only;
     }
 
-    @Command(name = "unclear")
-    public static class UnclearOrder extends Base {
-        @Parameters(interactive = true) String password;
-        @Parameters String user;
-    }
-
     @Command(name = "ask3", subcommands = Middle.class)
     public static class InheritedPositional extends Base {
         @Parameters(interactive = true, scope = ScopeType.INHERIT) String secret;
@@ -354,12 +352,158 @@ class ParsePolicyTest {
         assertThat(((InheritedPositional) r.instantiate("ask3", List.of("mid", "a"))).secret).isEqualTo("a");
     }
 
-    /** Picocli numbers these itself, and the replaced one would silently trade places with the other. */
+    static class Names {
+        @Parameters String user;
+    }
+
+    // Each pair differs only in "interactive", so both must give every field the same value.
+
+    @Command(name = "x")
+    public static class UserFirstAsks extends Base {
+        @Parameters String user;
+        @Parameters(interactive = true) String password;
+    }
+
+    @Command(name = "x")
+    public static class UserFirstPlain extends Base {
+        @Parameters String user;
+        @Parameters String password;
+    }
+
+    @Command(name = "x")
+    public static class PasswordFirstAsks extends Base {
+        @Parameters(interactive = true) String password;
+        @Parameters String user;
+    }
+
+    @Command(name = "x")
+    public static class PasswordFirstPlain extends Base {
+        @Parameters String password;
+        @Parameters String user;
+    }
+
+    @Command(name = "x")
+    public static class SeveralAsks extends Base {
+        @Parameters(interactive = true) String password;
+        @Parameters String user;
+        @Parameters(interactive = true) char[] pin;
+        @Parameters List<String> rest;
+    }
+
+    @Command(name = "x")
+    public static class SeveralPlain extends Base {
+        @Parameters String password;
+        @Parameters String user;
+        @Parameters char[] pin;
+        @Parameters List<String> rest;
+    }
+
+    @Command(name = "x")
+    public static class GroupFirstAsks extends Base {
+        @ArgGroup Names names;
+        @Parameters(index = "0", interactive = true) String password;
+    }
+
+    @Command(name = "x")
+    public static class GroupFirstPlain extends Base {
+        @ArgGroup Names names;
+        @Parameters(index = "0") String password;
+    }
+
+    @Command(name = "x")
+    public static class GroupLastAsks extends Base {
+        @Parameters(index = "1", interactive = true) String password;
+        @Parameters(index = "0") String host;
+        @ArgGroup Names names;
+    }
+
+    @Command(name = "x")
+    public static class GroupLastPlain extends Base {
+        @Parameters(index = "1") String password;
+        @Parameters(index = "0") String host;
+        @ArgGroup Names names;
+    }
+
+    @Command(name = "x")
+    public static class GroupUnclear extends Base {
+        @Parameters(interactive = true) String password;
+        @ArgGroup Names names;
+    }
+
+    @Command(name = "x", subcommands = OwnParameter.class)
+    public static class InheritedAsks extends Base {
+        @Parameters(interactive = true, scope = ScopeType.INHERIT) String secret;
+    }
+
+    @Command(name = "x", subcommands = OwnParameter.class)
+    public static class InheritedPlain extends Base {
+        @Parameters(scope = ScopeType.INHERIT) String secret;
+    }
+
+    @Command(name = "sub")
+    public static class OwnParameter {
+        @Spec CommandSpec spec;
+
+        @Parameters
+        void own(String value) {
+            ((Base) spec.parent().userObject()).own = value;
+        }
+    }
+
     @Test
-    void anUnclearPositionOfAnInteractiveParameterFailsBuild() {
-        assertThatThrownBy(() -> Shell.builder().command(UnclearOrder.class).build())
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("unclear")
-                .hasMessageContaining("index");
+    void anInteractiveParameterWithoutAnIndexTakesItsDeclaredPlace() throws Exception {
+        var user = (UserFirstAsks) host(null, UserFirstAsks.class).instantiate("x", List.of("ann", "pw"));
+        assertThat(List.of(user.user, user.password)).containsExactly("ann", "pw");
+        var password = (PasswordFirstAsks) host(null, PasswordFirstAsks.class).instantiate("x", List.of("pw", "ann"));
+        assertThat(List.of(password.user, password.password)).containsExactly("ann", "pw");
+
+        assertThat(sameAsTwin(UserFirstAsks.class, UserFirstPlain.class)).isPositive();
+        assertThat(sameAsTwin(PasswordFirstAsks.class, PasswordFirstPlain.class)).isPositive();
+        assertThat(sameAsTwin(SeveralAsks.class, SeveralPlain.class)).isPositive();
+        assertThat(sameAsTwin(GroupFirstAsks.class, GroupFirstPlain.class)).isPositive();
+        assertThat(sameAsTwin(GroupLastAsks.class, GroupLastPlain.class)).isPositive();
+        assertThat(sameAsTwin(InheritedAsks.class, InheritedPlain.class)).isPositive();
+    }
+
+    @Test
+    void anUnclearPlaceNextToAGroupedParameterFailsBuild() {
+        assertThatThrownBy(() -> Shell.builder().command(GroupUnclear.class).build())
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("@ArgGroup")
+                .hasMessageContaining("give parameter <password> an index");
+    }
+
+    /** Checks that both classes bind, or refuse, the same arguments alike; returns how many lists bound. */
+    private static int sameAsTwin(Class<? extends ShellCommand> asks, Class<? extends ShellCommand> plain)
+            throws Exception {
+        int bound = 0;
+        for (List<Object> args : List.of(List.<Object>of(), List.<Object>of("a"), List.<Object>of("a", "b"),
+                List.<Object>of("a", "b", "c"), List.<Object>of("a", "b", "c", "d"), List.<Object>of("sub", "a"),
+                List.<Object>of("sub", "a", "b"))) {
+            String expected = outcome(plain, args);
+            assertThat(outcome(asks, args)).as("%s %s", asks.getSimpleName(), args).isEqualTo(expected);
+            bound += expected.equals("refused") ? 0 : 1;
+        }
+        return bound;
+    }
+
+    private static String outcome(Class<? extends ShellCommand> type, List<Object> args) throws Exception {
+        ShellCommand c;
+        try {
+            c = host(null, type).instantiate("x", args);
+        } catch (PicocliAdapter.BindException e) {
+            return "refused";
+        }
+        return values(c) + ((Base) c).own;
+    }
+
+    private static Map<String, String> values(Object o) throws Exception {
+        Map<String, String> out = new TreeMap<>();
+        for (var f : o.getClass().getDeclaredFields()) {
+            Object v = f.get(o);
+            out.put(f.getName(), v instanceof char[] c ? new String(c)
+                    : v instanceof Names n ? values(n).toString() : String.valueOf(v));
+        }
+        return out;
     }
 
     @Command(name = "top", subcommands = Middle.class)

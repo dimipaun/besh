@@ -10,7 +10,9 @@ import io.github.dimipaun.besh.record.RecordJson;
 import java.io.IOException;
 import io.github.dimipaun.besh.api.*;
 import io.github.dimipaun.besh.spi.ParsePolicy;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -115,34 +117,36 @@ final class PicocliAdapter {
      */
     private static void pin(CommandSpec root) {
         Set<CommandSpec> tree = tree(root);
-        List<List<String>> positions = positions(tree);
-        List<Runnable> replacements = new ArrayList<>();
+        // picocli numbers parameters without an index as they are added, and interactive ones before the others: when
+        // there is one, add them all again, so they are numbered in declaration order as if none were interactive
+        boolean renumber = tree.stream().flatMap(spec -> spec.positionalParameters().stream())
+                .anyMatch(ArgSpec::interactive);
+        Deque<Runnable> additions = new ArrayDeque<>();
         for (CommandSpec spec : tree) {
             spec.parser().expandAtFiles(false).abbreviatedOptionsAllowed(false).abbreviatedSubcommandsAllowed(false)
                     .trimQuotes(false).endOfOptionsDelimiter("--").collectErrors(false);
             spec.optionsCaseInsensitive(false).subcommandsCaseInsensitive(false);
+            List<ArgSpec> again = new ArrayList<>();
             for (ArgSpec arg : List.copyOf(spec.args())) {
                 if (arg.interactive()) {
                     refuseIrreplaceable(spec, arg);
-                    spec.remove(arg);
-                    if (!arg.inherited()) { // adding one with scope INHERIT adds it to the subcommands too
-                        replacements.add(() -> spec.add(ordinary(arg)));
-                    }
+                } else if (!renumber || arg.isOption() || arg.group() != null) {
+                    continue;
+                }
+                if (arg instanceof PositionalParamSpec p && p.index().isRelative()
+                        && spec.positionalParameters().stream().anyMatch(other -> other.group() != null)) {
+                    // a grouped one cannot be added again, so the numbers would come out differently
+                    throw new IllegalArgumentException("command '" + spec.qualifiedName() + "' has an interactive"
+                            + " parameter and one in an @ArgGroup: give parameter " + p.paramLabel() + " an index");
+                }
+                spec.remove(arg);
+                if (!arg.inherited()) { // adding one with scope INHERIT adds it to the subcommands too
+                    again.add(arg.interactive() ? ordinary(arg) : arg);
                 }
             }
+            additions.push(() -> again.forEach(spec::add)); // a subcommand's own before inherited ones, like picocli
         }
-        replacements.forEach(Runnable::run); // only now: a name still present in a subcommand would clash
-        // picocli numbers parameters without an index in the order it got them, and an added copy comes last:
-        // better no build than a value bound to the wrong parameter
-        if (!positions(tree).equals(positions)) {
-            throw new IllegalArgumentException("command '" + root.qualifiedName()
-                    + "' has an interactive parameter: give every positional parameter an index");
-        }
-    }
-
-    private static List<List<String>> positions(Set<CommandSpec> tree) {
-        return tree.stream().map(spec -> spec.positionalParameters().stream()
-                .map(p -> p.paramLabel() + p.index()).sorted().toList()).toList();
+        additions.forEach(Runnable::run); // only now: a name still present in a subcommand would clash
     }
 
     /** Copies an interactive option or positional as one that takes its value from the command line. */

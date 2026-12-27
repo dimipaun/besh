@@ -11,7 +11,8 @@ import picocli.CommandLine.Model.CommandSpec;
  * <p>All methods may be called from several threads at once.
  *
  * <p>These parser settings are safety rules, so besh sets them again after {@link #configure}, on subcommands too,
- * and for built-ins as well. With them the authorizer sees the same option names that picocli binds:
+ * and for built-ins as well. They keep picocli from reading a file, or from taking a loosely spelled or quoted
+ * argument for an option:
  * <ul>
  * <li>off: {@code @file} expansion, abbreviated and case-insensitive names of options and subcommands,
  *     {@code trimQuotes}, and {@code collectErrors}, which would run a command whose arguments did not parse;</li>
@@ -20,11 +21,15 @@ import picocli.CommandLine.Model.CommandSpec;
  *     authorizer saw them: use {@link #rewrite};</li>
  * <li>interactive options and positional parameters are ordinary ones that need a value on the command line, so the
  *     server's standard input is never read. {@code build()} fails where picocli cannot do this: in an
- *     {@code @ArgGroup}, in a repeatable subcommand, and for a positional parameter whose place would change because
- *     it or its neighbours have no {@code index}.</li>
+ *     {@code @ArgGroup}, in a repeatable subcommand, and for a positional parameter without an {@code index} next
+ *     to one in an {@code @ArgGroup}.</li>
  * </ul>
- * Case-insensitive enum <em>values</em> and repeated options are free to use. Code that a command class declares
- * itself, such as a preprocessor, a parameter consumer or a converter, is the host's own responsibility.
+ * Case-insensitive enum <em>values</em> and repeated options are free to use. Other settings are not reset although
+ * they change what an argument means, so an authorizer that looks at arguments must allow for the ones you set:
+ * another {@code separator}, a default value provider, {@code stopAtPositional},
+ * {@code allowOptionsAsOptionParameters}, {@code toggleBooleanFlags} with a repeated flag, and
+ * {@code unmatchedArgumentsAllowed}. Code that a command class declares itself, such as a preprocessor, a parameter
+ * consumer or a converter, is the host's own responsibility.
  */
 public interface ParsePolicy {
 
