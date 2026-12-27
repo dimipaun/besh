@@ -194,7 +194,7 @@ assertThat(broken.mayRun("alice", "greet")).isFalse(); // a failing lookup denie
 
 ## 9. Build the client
 
-Only if the user wants a client. **For JavaScript or TypeScript, in Node or a browser, use `besh-client`**, and follow [its README](../client/README.md). `npm install besh-client` works once 0.1.0 is published; the README says what to do until then. It implements the protocol; from the rules below you still need 1, the first two points of 8, a `confirm` callback that asks the human (6), its README's rules for showing server text, and a smoke test against your real server (9).
+Only if the user wants a client. **For JavaScript or TypeScript, in Node or a browser, use `besh-client`**, and follow [its README](../client/README.md). Install it with `npm install besh-client`. It implements the protocol; from the rules below you still need 1, the first two points of 8, a `confirm` callback that asks the human (6), its README's rules for showing server text, and a smoke test against your real server (9).
 
 Follow all the rules below only for a client in another language, or one that transfers files, which `besh-client` does not. The Node example (`examples/node/besh.mjs`, README beside it; "the Node client" below) is an **unpublished example** with known gaps (its README "Known gaps"): copy its patterns, do not depend on it. It needs Node 22+.
 
@@ -235,5 +235,5 @@ Follow all the rules below only for a client in another language, or one that tr
 - [embedding.md](embedding.md): host interfaces, authorization, audit, limits, proxies. Read second.
 - [api.md](api.md): what each public interface guarantees.
 - [protocol.md](protocol.md): the wire protocol; section 9 sends client authors there.
-- [client](../client/README.md): `besh-client`, the JavaScript client for Node and browsers (on npm once 0.1.0 is published).
+- [client](../client/README.md): `besh-client`, the JavaScript client for Node and browsers.
 - [examples/node](../examples/node/README.md): the unpublished Node example client and its known gaps.

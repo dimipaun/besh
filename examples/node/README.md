@@ -2,7 +2,7 @@
 
 This is an **example** client for the Besh protocol in [`docs/protocol.md`](../../docs/protocol.md). It is **unpublished**: no package, no releases, no support promise. It exists to prove that a third party can build a client from the document, and to show the F48 guards a client must have. Copy it if it helps.
 
-For your own project, use [`besh-client`](../../client/README.md) instead; it can be installed from npm once 0.1.0 is published. This example stays because it transfers files, which `besh-client` does not do yet.
+For your own project, use [`besh-client`](../../client/README.md) instead (`npm install besh-client`). This example stays because it transfers files, which `besh-client` does not do yet.
 
 - One file, `besh.mjs`. Node 22+ standard library only (imports `node:` modules only). No dependencies.
 - Interactive: one script per line. `node examples/node/besh.mjs <endpoint-url>` (or set `BESH_URL`). Set `BESH_TOKEN` to send `Authorization: Bearer <token>` to the script endpoint (never to upload or download URLs).

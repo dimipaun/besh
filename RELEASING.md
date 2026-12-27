@@ -38,16 +38,7 @@ The npm package `besh-client` (`client/`) has its own version, its own notes in 
 1. Once `client/` is complete on `main` (it has `test/e2e/browser.test.mjs`): `cp docs/pending-workflows/client*.yml .github/workflows/`, then commit and push. Copy both files: `client-release.yml` runs the checks of `client.yml`.
 2. Create a GitHub Environment named `npm` (Settings > Environments) with the deployment tag rule `client-v*` and yourself as required reviewer. It holds no secret. As with the Maven release, a tag on another commit runs that commit's own workflow file, so this rule and the reviewer, and then your approval on npm, are the real protection.
 3. Turn on 2FA for your npm account.
-4. In `client/CHANGELOG.md` replace "unreleased" with the date, delete the paragraph "This works once 0.1.0 is published…" from `client/README.md`, and merge both: the package holds these files, and a published version cannot be corrected. Then stage and approve 0.1.0 by hand, because npm accepts a trusted publisher only for a package that exists. **Do not push the tag `client-v0.1.0`**: it would start the workflow for a version that exists. This version has no provenance. From an up-to-date, clean checkout of `main`, with Node 22.14 or later and npm 11.15.0 or later:
-
-   ```
-   cd client
-   npm ci && npm test
-   npm login
-   npm stage publish      # prints the stage id; npm also makes a public 0.0.0-stage placeholder
-   ```
-
-   Then look at it and approve it as described below, and run `npm logout`: the login leaves a token on your machine. If you reject it, fix it on `main` and repeat this step, without a tag. Once it is approved, remove "once 0.1.0 is published" from `README.md`, `docs/agents.md` (twice), `docs/protocol.md` and `examples/node/README.md`.
+4. Done on 2026-12-27: 0.1.0 was staged and approved by hand, because npm accepts a trusted publisher only for a package that exists. It has no provenance. **Never push the tag `client-v0.1.0`**: it would start the workflow for a version that exists.
 
 ### Before the second release: the trusted publisher
 
@@ -57,7 +48,7 @@ On npmjs.com, open the settings of `besh-client` > Trusted Publisher > GitHub Ac
 
 ### Each release
 
-1. In `client/`, run `npm version X.Y.Z --no-git-tag-version` and write that version's section in `client/CHANGELOG.md`. Merge both.
+1. In `client/`, run `npm version X.Y.Z --no-git-tag-version` and write that version's section, with its date, in `client/CHANGELOG.md`. Merge both: the package holds that file, and a published version cannot be corrected.
 2. Tag the merged commit: `git switch main && git pull --ff-only`, check it with `git log -1`, then `git tag client-vX.Y.Z && git push origin client-vX.Y.Z`. The workflow refuses a tag that is not `client-v` plus the version in `client/package.json`, or a commit that is not on `main`.
 3. When the tests have passed, approve the `stage` job in GitHub. It uploads the version to npm's staging area and prints the stage id.
 4. Look at the staged version and approve it, as follows.

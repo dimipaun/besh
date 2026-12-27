@@ -63,5 +63,5 @@ Notes, honestly:
 - [docs/embedding.md](docs/embedding.md): host interfaces, authorization, audit, limits, thread context, multi-node, proxies, migrating a picocli REPL.
 - [docs/protocol.md](docs/protocol.md): the wire protocol and its conformance fixtures.
 - [docs/api.md](docs/api.md): what each public interface guarantees.
-- [client](client/README.md): `besh-client`, the JavaScript client for Node and browsers. `npm install besh-client` works once 0.1.0 is published.
+- [client](client/README.md): `besh-client`, the JavaScript client for Node and browsers. Install it with `npm install besh-client`.
 - [examples/node](examples/node): an example client that also transfers files (Node 22+, no dependencies, unpublished).
