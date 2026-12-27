@@ -142,6 +142,35 @@ class DetachPlanTest {
     }
 
     @Test
+    void nullFlagsThrowAndAreAuditedAsAFailure() {
+        assertThatThrownBy(() -> prepare("echo hi", Map.of(), null)).isInstanceOf(NullPointerException.class);
+        assertThat(audit.requests).extracting(Auditor.RequestEntry::status).containsExactly(Shell.MISSING_STATUS);
+    }
+
+    @Test
+    void aFailureWhilePlanningIsRethrownAndAuditedOnce() {
+        InternalError boom = new InternalError("boom"); // the shell turns any lesser throwable of an authorizer into a denial
+        Shell s = builder().auditor(audit).authorizer((user, command) -> { throw boom; }).build();
+        assertThatThrownBy(() -> s.prepare(USER, "echo hi", Map.of(), Map.of(), DETACH, false)).isSameAs(boom);
+        assertThat(audit.requests).extracting(Auditor.RequestEntry::status).containsExactly(Shell.MISSING_STATUS);
+    }
+
+    @Test
+    void anInterruptedCallerGetsReadyAndKeepsItsInterrupt() {
+        Prepared p;
+        boolean interrupted;
+        Thread.currentThread().interrupt();
+        try {
+            p = prepare("echo hi", Map.of(), DETACH);
+        } finally {
+            interrupted = Thread.interrupted(); // cleared here, so it cannot reach another test
+        }
+        assertThat(p).isEqualTo(new Prepared.Ready());
+        assertThat(interrupted).isTrue();
+        assertThat(audit.requests).extracting(Auditor.RequestEntry::status).containsExactly(0);
+    }
+
+    @Test
     void runIgnoresTheFlag() {
         Sink s = run(shell, "echo x > @./f; echo hi", Map.of(), Map.of(), DETACH);
         assertThat(s.status).isZero();

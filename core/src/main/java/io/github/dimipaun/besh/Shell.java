@@ -110,10 +110,10 @@ public final class Shell implements ShellService {
     public Prepared prepare(String user, String script, Map<String, Object> vars, Map<String, String> files,
             Set<String> flags, boolean confirmed) {
         Instant start = Instant.now();
-        boolean detach = flags.contains(DETACH);
         int[] status = {-1}; // stays -1 for Ready, unless detached; an escaping throwable is audited as a failure
         Throwable failure = null;
         try {
+            boolean detach = flags.contains(DETACH);
             Planned p = onEngine(() -> plan(user, script, vars, files, flags, confirmed, detach), new AtomicBoolean(), () -> false);
             status[0] = p.prepared instanceof Prepared.Ready ? (detach ? 0 : -1) : refusalStatus(p.prepared);
             return p.prepared;
