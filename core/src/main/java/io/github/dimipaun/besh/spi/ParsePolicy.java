@@ -21,10 +21,11 @@ import picocli.CommandLine.Model.CommandSpec;
  *     authorizer saw them: use {@link #rewrite};</li>
  * <li>interactive options and positional parameters are ordinary ones that need a value on the command line, so the
  *     server's standard input is never read. {@code build()} fails where picocli cannot do this: in an
- *     {@code @ArgGroup}, in a repeatable subcommand, and where the place of a positional parameter without an
- *     {@code index} would be unclear: next to one in an {@code @ArgGroup}, or when a mixin has positional parameters
- *     and only some of the command's have an {@code index}. Otherwise parameters without an {@code index}, those of
- *     mixins too, take their values in declaration order.</li>
+ *     {@code @ArgGroup}, in a repeatable subcommand, in one mixin added twice, next to two positional parameters
+ *     that picocli calls equal (same index and label), and where the place of one without an {@code index} is
+ *     unclear: next to one in an {@code @ArgGroup}, next to one with an index range such as {@code 0..1}, or when a
+ *     mixin has positional parameters and only some of the command's have an {@code index}. Otherwise parameters
+ *     without an {@code index}, those of mixins too, take their values in declaration order.</li>
  * </ul>
  * Case-insensitive enum <em>values</em> and repeated options are free to use. Other settings are not reset although
  * they change what an argument means, so an authorizer that looks at arguments must allow for the ones you set:

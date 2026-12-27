@@ -622,6 +622,60 @@ class ParsePolicyTest {
                 .hasMessageContaining("give parameter <host> an index");
     }
 
+    @Command(name = "x")
+    public static class RangeAsks extends Base {
+        @Parameters(index = "0..1") List<String> range;
+        @Parameters(index = "2", interactive = true) String password;
+        @Parameters(index = "0") String user;
+    }
+
+    @Command(name = "x")
+    public static class RangePlain extends Base {
+        @Parameters(index = "0..1") List<String> range;
+        @Parameters(index = "2") String password;
+        @Parameters(index = "0") String user;
+    }
+
+    @Command(name = "x")
+    public static class RangeUnclear extends Base {
+        @Parameters(index = "0..1") List<String> range;
+        @Parameters(index = "2", interactive = true) String password;
+        @Parameters(index = "0") String user;
+        @Parameters String host;
+    }
+
+    @Command(name = "x")
+    public static class RangeNothingAsked extends Base {
+        @Parameters(index = "0..1") List<String> range;
+        @Parameters(index = "2") String password;
+        @Parameters(index = "0") String user;
+        @Parameters String host;
+    }
+
+    @Test
+    void anIndexRangeNextToAParameterWithoutAnIndexFailsBuild() throws Exception {
+        assertThatThrownBy(() -> Shell.builder().command(RangeUnclear.class).build())
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("index range")
+                .hasMessageContaining("give parameter <host> an index");
+        host(null, RangeNothingAsked.class); // nothing interactive: left alone
+        assertThat(sameAsTwin(RangeAsks.class, RangePlain.class)).isPositive(); // all have an index
+    }
+
+    @Test
+    void oneMixinAddedTwiceFailsBuildOnlyWithAnInteractiveParameter() {
+        host(addedTwice(UserPasswordPlain.class), Probe.class);
+        assertThatThrownBy(() -> host(addedTwice(UserPasswordAsks.class), Probe.class))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("probe")
+                .hasMessageContaining("the same mixin twice");
+    }
+
+    private static ParsePolicy addedTwice(Class<?> mixin) {
+        return configure(cl -> {
+            CommandSpec spec = CommandSpec.forAnnotatedObject(mixin);
+            cl.getCommandSpec().addMixin("one", spec).addMixin("two", spec);
+        });
+    }
+
     @Test
     void twoParametersPicocliCannotTellApartFailBuild() {
         assertThatThrownBy(() -> Shell.builder().command(Alike.class).build())
