@@ -7,6 +7,7 @@
 | You supply | Interface | Default in `Shell.builder()` |
 | --- | --- | --- |
 | Commands | `ShellCommand` classes via `.command(...)`, or a `CommandProvider` via `.commands(...)` / `.discoverProviders()` | none (only the built-ins) |
+| How host commands' arguments are parsed | `ParsePolicy`, with `.parsePolicy(...)` ([below](#names-and-option-spellings)) | the strict parser |
 | Who may run what | `Authorizer` | **deny everything** |
 | Who the caller is | `Authenticator`, on `Besh.http(...)` | **none; required** |
 | Audit | `Auditor` | `LoggingAuditor` (logger `besh.audit`) |
@@ -167,6 +168,69 @@ A host that calls `Shell.run` itself and wraps a `ResultSink` in its own class m
 
 Responses are chunked NDJSON, one event per line, flushed as they are produced; the server sends a `ping` line after 5 s of silence. A reverse proxy or CDN that buffers response bodies delays everything until the end of the request and can time out an idle stream. The built-in transport is plain HTTP (the JDK `HttpServer`, no TLS): beyond loopback, put a TLS-terminating proxy in front, or bearer tokens and data travel in cleartext. Whether your infrastructure buffers is something only you can check; this has not been verified against any particular proxy. Turn response buffering off for the Besh path (for nginx, `proxy_buffering off;` on that location), raise the proxy's read timeout above the ping interval and your `maxExecutionTime`, and check with a slow command that events arrive as they are emitted. `Besh.pingAfter(...)` changes the silence before a ping.
 
+## Names and option spellings
+
+A host with an older shell can keep the names and spellings its users type.
+
+**Parsing.** A `ParsePolicy` adjusts the parser for the host's own commands; built-ins ignore it. This one accepts enum values in any case, lets the last of a repeated option win, accepts `-dry-run` for `--dry-run`, and names an unknown option in the error:
+
+```java
+/** Keeps the option spellings the users of the old shell type. */
+static class OldSpellings implements ParsePolicy {
+    @Override
+    public void configure(CommandLine commandLine) {
+        commandLine.setCaseInsensitiveEnumValuesAllowed(true); // -t info for the constant INFO
+        commandLine.setOverwrittenOptionsAllowed(true);        // the last --name wins
+    }
+
+    private static final Map<String, String> OLD_NAMES = Map.of("-dry-run", "--dry-run");
+
+    /** Replaces the old option names; everything after a literal "--" stays as it is. */
+    @Override
+    public List<Object> rewrite(CommandSpec spec, List<Object> args) {
+        List<Object> result = new ArrayList<>(args); // not List.copyOf: an argument may be null
+        for (int i = 0; i < result.size() && !"--".equals(result.get(i)); i++) {
+            if (result.get(i) instanceof String s) {
+                result.set(i, OLD_NAMES.getOrDefault(s, s));
+            }
+        }
+        return result;
+    }
+
+    /** Names an unknown option; other errors, and text that could be a value, keep "invalid arguments". */
+    @Override
+    public String describe(CommandLine.ParameterException error) {
+        return error instanceof CommandLine.UnmatchedArgumentException e && e.getUnmatched().get(0).matches("--[a-z][a-z-]*")
+                ? "unknown option " + e.getUnmatched().get(0) : null;
+    }
+}
+```
+
+- `rewrite` runs before the argument check, so `mayRun(user, command, args)`, the audit entry, `rawArgs()` and the command all get the new spelling: a rule that refuses `--remove-all` also refuses an old name you rewrite to it.
+- **Check the argument rules in your authorizer when you use these settings.** With repeated options allowed, a rule must check every occurrence, `--company=2` included. The last one before a literal `--` wins: `--company 1 --company 2` runs with 2, and so does `--company 2 -- --company 1`, where the words after `--` are not options. With enum values in any case, it must compare ignoring case: a rule that refuses `-t WARN` must also refuse `-t warn`.
+- `rewrite` cannot tell an option from a value: a value spelled exactly like an old name is rewritten too, also one that comes from a variable. `--name=-dry-run` avoids it. So list the old names one by one; a general rule such as "add a dash" would let data switch options on.
+- picocli's own message may echo an argument value. Without `describe`, or when it returns null, the user sees `invalid arguments`; return only text you would show.
+- A policy cannot turn on `@file` expansion, abbreviated or case-insensitive option names, and a few other settings: besh sets them again after `configure`. Map loose option names in `rewrite` instead. The `ParsePolicy` Javadoc has the full list, what `rewrite` must not do, and the settings that change what your authorizer has to allow for.
+
+**Interactive arguments.** An `interactive = true` option or parameter is always bound as an ordinary one that needs its value in the script, with or without a policy. Besh never prompts and never reads the server's standard input. Such a value is audited like any other argument, so do not ask for passwords this way. `build()` fails where picocli makes this impossible: in an `@ArgGroup`, in a repeatable subcommand, and in a few layouts of positional parameters and mixins that the `ParsePolicy` Javadoc lists. The message says what to change.
+
+**Aliases.** `@Command(aliases = ...)` works. An alias is resolved first, so authorizer rules, the audit and completion see the canonical name only: write rules for `group`, never for `grp`. A denied alias looks like an unknown command.
+
+**Clashes with a built-in.** Every name and alias must be unique, or `build()` fails. When your command has the name of a built-in, rename the built-in, in any order:
+
+```java
+Shell shell = Shell.builder()
+        .command(HostGroup.class)            // @Command(name = "group", aliases = "grp")
+        .renameBuiltin("group", "group-by")
+        .parsePolicy(new OldSpellings())
+        .authorizer(authorizer)              // sees "group" and "group-by", never "grp"
+        .build();
+```
+
+The built-in is then known only by its new name, in rules, audit, completion, its errors and hints. `each` cannot be renamed, because its `{ ... }` block syntax is tied to the name.
+
+**Review the authorizer rules of both names when you rename.** Rules go by name: one that allowed the harmless built-in `group` now allows your own `group`, and nothing allows `group-by` until you add it.
+
 ## Migrating an existing picocli REPL (D4)
 
 Besh does not migrate your application; that code is yours. A picocli command moves over with little change:
@@ -175,6 +239,7 @@ Besh does not migrate your application; that code is yours. A picocli command mo
 - Declare what it reads and writes: `@Accepts` and `@Emits` (`NONE`, `TEXT`, `RECORDS`, `ANY`; absent means `TEXT`).
 - Replace writes to `System.out` with `Output`: `print` for text, `emit` for records, `err` for errors. Both `print` and `emit` return false once downstream wants no more; stop then.
 - Commands are instantiated fresh per invocation, with options bound before `run`; they must have a no-argument constructor.
+- Old option spellings, aliases, interactive options and names that clash with a built-in: see [Names and option spellings](#names-and-option-spellings).
 
 `BaseCommand` keeps `input`, `output` and `context` in fields so a body written like a REPL command needs no plumbing. Implement `execute()`; `out(format, args...)` forwards to `print` and formats only when args are given, `emit(record)` forwards to `emit`:
 

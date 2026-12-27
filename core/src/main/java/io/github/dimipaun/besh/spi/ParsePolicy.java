@@ -27,12 +27,12 @@ import picocli.CommandLine.Model.CommandSpec;
  *     mixin has positional parameters and only some of the command's have an {@code index}. Otherwise parameters
  *     without an {@code index}, those of mixins too, take their values in declaration order.</li>
  * </ul>
- * Case-insensitive enum <em>values</em> and repeated options are free to use. Other settings are not reset although
- * they change what an argument means, so an authorizer that looks at arguments must allow for the ones you set:
- * another {@code separator}, a default value provider, {@code stopAtPositional},
- * {@code allowOptionsAsOptionParameters}, {@code toggleBooleanFlags} with a repeated flag, and
- * {@code unmatchedArgumentsAllowed}. Code that a command class declares itself, such as a preprocessor, a parameter
- * consumer or a converter, is the host's own responsibility.
+ * Other settings are not reset although they change what an argument means, so an authorizer that looks at arguments
+ * must allow for the ones you set. With repeated options allowed, it must check every occurrence, {@code --name=x}
+ * included, because the last one before a literal {@code --} wins; with enum <em>values</em> in any case, it must
+ * compare ignoring case. The same goes for another {@code separator}, a default value provider, {@code stopAtPositional}, {@code allowOptionsAsOptionParameters},
+ * {@code toggleBooleanFlags} with a repeated flag, and {@code unmatchedArgumentsAllowed}. Code that a command class
+ * declares itself, such as a preprocessor, a parameter consumer or a converter, is the host's own responsibility.
  */
 public interface ParsePolicy {
 
