@@ -48,19 +48,33 @@ public final class ShellBuilder {
     ShellBuilder() {
     }
 
-    /** Adds a host command class (a {@link ShellCommand} with a picocli {@code @Command}). */
+    /**
+     * Adds a host command class.
+     *
+     * @param type a {@link ShellCommand} with a picocli {@code @Command}
+     * @return this builder
+     */
     public ShellBuilder command(Class<? extends ShellCommand> type) {
         commands.add(Objects.requireNonNull(type, "type"));
         return this;
     }
 
-    /** Adds every command a provider supplies. */
+    /**
+     * Adds every command a provider supplies.
+     *
+     * @param provider the provider
+     * @return this builder
+     */
     public ShellBuilder commands(CommandProvider provider) {
         commands.addAll(provider.commands());
         return this;
     }
 
-    /** Adds every command of every provider {@link ServiceLoader} finds. */
+    /**
+     * Adds every command of every provider {@link ServiceLoader} finds.
+     *
+     * @return this builder
+     */
     public ShellBuilder discoverProviders() {
         ServiceLoader.load(CommandProvider.class).forEach(this::commands);
         return this;
@@ -94,37 +108,68 @@ public final class ShellBuilder {
         return this;
     }
 
-    /** Sets who may run what; the default denies everything. A throwing authorizer denies. */
+    /**
+     * Sets who may run what; the default denies everything. A throwing authorizer denies.
+     *
+     * @param authorizer the authorizer
+     * @return this builder
+     */
     public ShellBuilder authorizer(Authorizer authorizer) {
         this.authorizer = Objects.requireNonNull(authorizer, "authorizer");
         return this;
     }
 
-    /** Sets where audit entries go. */
+    /**
+     * Sets where audit entries go; the default is {@link LoggingAuditor}.
+     *
+     * @param auditor the auditor
+     * @return this builder
+     */
     public ShellBuilder auditor(Auditor auditor) {
         this.auditor = Objects.requireNonNull(auditor, "auditor");
         return this;
     }
 
-    /** Sets the bounds for the parser, planner, interpreter and the default stager. */
+    /**
+     * Sets the bounds for the parser, planner, interpreter and the default stager; the default is
+     * {@link DefaultLimits#defaults()}. A stager set with {@link #stager} keeps its own limits.
+     *
+     * @param limits the limits
+     * @return this builder
+     */
     public ShellBuilder limits(Limits limits) {
         this.limits = Objects.requireNonNull(limits, "limits");
         return this;
     }
 
-    /** Sets the stager; the default is in-memory (test-grade). */
+    /**
+     * Sets the stager; the default is in-memory (test-grade).
+     *
+     * @param stager the stager
+     * @return this builder
+     */
     public ShellBuilder stager(FileStager stager) {
         this.stager = Objects.requireNonNull(stager, "stager");
         return this;
     }
 
-    /** Sets how pipelines run; the default is {@link SyncExecutor}. */
+    /**
+     * Sets how pipelines run; the default is {@link SyncExecutor}.
+     *
+     * @param executor the executor
+     * @return this builder
+     */
     public ShellBuilder executor(Executor executor) {
         this.executor = Objects.requireNonNull(executor, "executor");
         return this;
     }
 
-    /** Carries host thread-bound state onto the engine thread that runs a request. */
+    /**
+     * Carries host thread-bound state onto the engine thread that runs a request; the default carries none.
+     *
+     * @param propagator the propagator
+     * @return this builder
+     */
     public ShellBuilder contextPropagator(ContextPropagator propagator) {
         this.propagator = Objects.requireNonNull(propagator, "propagator");
         return this;

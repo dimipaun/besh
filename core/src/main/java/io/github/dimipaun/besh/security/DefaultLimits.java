@@ -5,9 +5,28 @@ import java.time.Duration;
 import java.time.Instant;
 
 /**
- * Conservative limits for every F25/F45 bound. Start from {@link #defaults()} or override any value through
+ * Conservative values for every bound of {@link Limits}. Start from {@link #defaults()} or override any value through
  * {@link #builder()}; every value must be positive, the execution time must be addable to
  * the current instant, and per-user values must not exceed their totals.
+ *
+ * @param maxBodyBytes the largest request body, in bytes
+ * @param maxHeaderCount the most request headers
+ * @param maxScriptLength the longest script, in characters
+ * @param maxVarNestingDepth the deepest nesting of a {@code Var} header value
+ * @param maxLiteralNestingDepth the deepest nesting of record and list literals and substitutions
+ * @param maxPipelineDepth the most stages in one pipeline
+ * @param maxLoopIterations the most loop iterations of one run, all loops and {@code each} elements together
+ * @param maxExecutionTime the longest a script may execute; see {@link Limits#maxExecutionTime()}
+ * @param maxOutputBytes the most output bytes one response may carry
+ * @param maxRegexInputLength the longest input a regex may match against
+ * @param maxCaptureBytes the most bytes captured by one {@code $(...)}
+ * @param maxVariableBytes the most bytes one variable may hold
+ * @param maxBufferedRows the most rows sort, uniq, group and tail may buffer
+ * @param maxStagedObjectBytes the largest single staged object, in bytes
+ * @param maxStagedObjectsPerUser the most staged objects per user
+ * @param maxStagedBytesPerUser the most staged bytes per user
+ * @param maxConcurrentRequestsPerUser the most concurrent requests per user
+ * @param maxConcurrentRequests the most concurrent requests in total
  */
 public record DefaultLimits(long maxBodyBytes, int maxHeaderCount, int maxScriptLength, int maxVarNestingDepth,
         int maxLiteralNestingDepth, int maxPipelineDepth, long maxLoopIterations, Duration maxExecutionTime,
@@ -310,6 +329,7 @@ public record DefaultLimits(long maxBodyBytes, int maxHeaderCount, int maxScript
          * <p>Applies the same cross-checks as the constructor (per-user values must not exceed their totals).
          * Callers comparing deadlines must be overflow-safe and must not cast {@code long} limits to {@code int}.
          *
+         * @return the limits
          * @throws IllegalArgumentException if any value is not positive or a cross-check fails
          */
         public DefaultLimits build() {

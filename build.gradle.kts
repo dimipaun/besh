@@ -11,6 +11,14 @@ subprojects {
     // shortcut: --release 21 on whatever JDK runs Gradle, not a 21 toolchain; switch to a toolchain when CI and dev JDKs diverge.
     tasks.withType<JavaCompile> { options.release = 21 }
 
+    // Internal packages may leave out Javadoc comments. doclint is all or nothing per package, so the compiler
+    // checks the rest (broken links, bad HTML) everywhere.
+    tasks.named<JavaCompile>("compileJava") { options.compilerArgs.add("-Xdoclint:all/protected,-missing") }
+    val internal = listOf("complete", "engine.interp", "engine.plan", "engine.registry", "expr", "lang", "lang.*", "toolbox.*", "util")
+    tasks.withType<Javadoc> {
+        (options as StandardJavadocDocletOptions).addBooleanOption("Xdoclint/package:" + internal.joinToString(",") { "-io.github.dimipaun.besh.$it" }, true)
+    }
+
     val libs = rootProject.extensions.getByType<VersionCatalogsExtension>().named("libs")
     dependencies {
         "api"(libs.findLibrary("picocli").get())
