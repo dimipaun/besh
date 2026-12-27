@@ -212,6 +212,19 @@ test('a cut-off after a download is cutOff', async (t) => {
   assert.deepEqual([result.kind, result.started, files.calls.length], ['cutOff', true, 1]);
 });
 
+for (const [what, exchange, expected] of [
+  ['a 428', missing(fileItem('f')), { kind: 'unsupported', items: [{ kind: 'file', name: 'f' }] }],
+  ['a file event', answer(200, [fileEvent('f'), { type: 'detached', id: 'job-1' }, END]), { kind: 'detached', id: 'job-1' }],
+]) {
+  test(`a background run never calls files: ${what}`, async (t) => {
+    const files = stub({ inputs: ['f'], targets: ['f'] });
+    const typed = t.mock.method(files, 'typed');
+    const { client } = await start(t, [exchange], files);
+    assert.deepEqual(await client.run('x', { detach: true }), expected);
+    assert.deepEqual([files.calls, typed.mock.callCount()], [[], 0]);
+  });
+}
+
 test('complete never calls files', async (t) => {
   const files = { ...stub({ inputs: ['f'], targets: ['f'] }), typed: () => assert.fail('typed') };
   const { client } = await start(t, [missing(fileItem('f')), answer(200, [fileEvent('f'), END])], files);

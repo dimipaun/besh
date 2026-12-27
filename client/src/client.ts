@@ -184,7 +184,7 @@ export class BeshClient {
     { script, vars, flags }: { script: string; vars: VarStore; flags: Pick<RunOptions, 'set' | 'render' | 'detach'> },
     { onOut, onErr, confirm, variable }: Pick<RunOptions, 'onOut' | 'onErr' | 'confirm' | 'variable'>,
   ): Promise<RunResult> {
-    const files = this.#files;
+    const files = flags.detach ? undefined : this.#files; // a background job has no files
     const typed = files?.typed(script);
     const context = { endpoint: this.#endpoint, signal: call.signal };
     const uploaded = new Map<string, string>(); // the URL of each file
