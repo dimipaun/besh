@@ -1,0 +1,286 @@
+{
+  "schema_version": 3,
+  "plan": "docs/js-client/implementation-plan.md",
+  "stream": null,
+  "nodes": [
+    {
+      "id": "T42",
+      "title": "The package and its types",
+      "run": null,
+      "version": null,
+      "size": 0.5,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "client/package.json",
+          "client/package-lock.json",
+          "client/tsconfig.json",
+          "client/src/types.ts",
+          "client/test/package.test.mjs",
+          "client/LICENSE",
+          ".gitignore"
+        ]
+      }
+    },
+    {
+      "id": "T43",
+      "title": "Text and events",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "client/src/text.ts",
+          "client/src/events.ts",
+          "client/test/text.test.mjs",
+          "client/test/events.test.mjs"
+        ]
+      }
+    },
+    {
+      "id": "T44",
+      "title": "Variables and the request body",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "client/src/request.ts",
+          "client/test/request.test.mjs"
+        ]
+      }
+    },
+    {
+      "id": "T45",
+      "title": "The fixture reader and the fake server",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "client/test/support.mjs",
+          "client/test/support.test.mjs"
+        ]
+      }
+    },
+    {
+      "id": "T46",
+      "title": "BeshClient.run",
+      "run": null,
+      "version": null,
+      "size": 3,
+      "tier": "large",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "client/src/client.ts",
+          "client/src/index.ts",
+          "client/test/run.test.mjs",
+          "client/test/rules.test.mjs",
+          "client/test/fixtures.test.mjs",
+          "client/test/cases.mjs"
+        ]
+      }
+    },
+    {
+      "id": "T47",
+      "title": "Detach and completion",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "client/src/client.ts",
+          "client/test/detach.test.mjs",
+          "client/test/complete.test.mjs",
+          "client/test/cases.mjs"
+        ]
+      }
+    },
+    {
+      "id": "T48",
+      "title": "The packed package",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "client/test/e2e/pack.test.mjs"
+        ]
+      }
+    },
+    {
+      "id": "T49",
+      "title": "The demo host as a process",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "http/src/test/java/io/github/dimipaun/besh/http/demo/Demo.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/demo/DemoMain.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/demo/DemoMainTest.java",
+          "http/build.gradle.kts"
+        ]
+      }
+    },
+    {
+      "id": "T50",
+      "title": "The workflows and the release steps",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "docs/pending-workflows/client.yml",
+          "docs/pending-workflows/client-release.yml",
+          "RELEASING.md"
+        ]
+      }
+    },
+    {
+      "id": "T51",
+      "title": "The real server and a real browser",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "client/test/e2e/demo.mjs",
+          "client/test/e2e/demo.test.mjs",
+          "client/test/e2e/browser.test.mjs"
+        ]
+      }
+    },
+    {
+      "id": "T52",
+      "title": "The package's own documents",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "client/README.md",
+          "client/CHANGELOG.md",
+          "client/test/readme.test.mjs"
+        ]
+      }
+    },
+    {
+      "id": "T53",
+      "title": "The repository's documents",
+      "run": null,
+      "version": null,
+      "size": 0.5,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "docs/agents.md",
+          "docs/protocol.md",
+          "README.md",
+          "examples/node/README.md",
+          "http/src/test/java/io/github/dimipaun/besh/http/docs/DocSnippetsTest.java"
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "task": "T43",
+      "needs": "T42",
+      "reason": "the types and the build"
+    },
+    {
+      "task": "T44",
+      "needs": "T42",
+      "reason": "the types and the build"
+    },
+    {
+      "task": "T50",
+      "needs": "T42",
+      "reason": "the names of the scripts"
+    },
+    {
+      "task": "T46",
+      "needs": "T43",
+      "reason": "it calls the event reader; its rule tests need the real one"
+    },
+    {
+      "task": "T46",
+      "needs": "T44",
+      "reason": "it calls the body builder; its rule tests need the real one"
+    },
+    {
+      "task": "T46",
+      "needs": "T45",
+      "reason": "its tests use the fake server"
+    },
+    {
+      "task": "T47",
+      "needs": "T46",
+      "reason": "one file, client.ts"
+    },
+    {
+      "task": "T48",
+      "needs": "T46",
+      "reason": "it tests the installed exports"
+    },
+    {
+      "task": "T52",
+      "needs": "T47",
+      "reason": "its example is run against the whole interface"
+    },
+    {
+      "task": "T51",
+      "needs": "T42",
+      "reason": "it runs the scripts"
+    },
+    {
+      "task": "T51",
+      "needs": "T49",
+      "reason": "it starts the process"
+    },
+    {
+      "task": "T51",
+      "needs": "T47",
+      "reason": "it replays fixtures 07 and 19"
+    },
+    {
+      "task": "T51",
+      "needs": "T48",
+      "reason": "it runs what the workflow names"
+    },
+    {
+      "task": "T51",
+      "needs": "T50",
+      "reason": "it runs what the workflow names"
+    },
+    {
+      "task": "T53",
+      "needs": "T52",
+      "reason": "it links to the README"
+    }
+  ],
+  "decoupling": [],
+  "contract_changes": []
+}
