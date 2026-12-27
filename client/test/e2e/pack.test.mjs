@@ -9,8 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { answer, fake } from '../support.mjs';
 
 const CLIENT = fileURLToPath(new URL('../../', import.meta.url));
-const OLDEST = '22.12.0';
-const NODES = [OLDEST, '24.24.0', '26.15.1'];
+const NODES = ['22.13.0', '24.24.0', '26.15.1'];
 // What the npm package `node` installs from its install script, which npm can be set to block.
 const NODE_PACKAGE = `${process.platform === 'darwin' && process.arch === 'arm64' ? 'node-bin' : 'node'}-${process.platform}-${process.arch}`;
 
@@ -92,9 +91,7 @@ test('the packed package', { concurrency: true }, async (t) => {
     ...runs.map(({ version, how }) => t.test(`${how} on Node ${version}`, async () => {
       const { stdout, stderr } = await node(version, [how === 'import' ? 'import.mjs' : 'require.cjs', version, server.url]);
       assert.equal(stdout, '');
-      // Node's own warning, silent from 22.13 on (F116).
-      if (how === 'require' && version === OLDEST) assert.match(stderr, /ExperimentalWarning: CommonJS module .* is loading ES Module/);
-      else assert.equal(stderr, '');
+      assert.equal(stderr, ''); // Node before 22.13 warns about require of an ES module (F116)
     })),
     ...Object.entries(COMPILES).map(([name, settings]) => t.test(`compiles: ${name}`, async () => {
       const { error, stdout } = await compile(settings);

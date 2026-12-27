@@ -12,10 +12,9 @@ npm install besh-client
 
 This works once 0.1.0 is published. Until then, run `npm ci && npm pack` in the `client/` folder of the repository and install the `.tgz` file it writes.
 
-- **Node** 22.12 or later.
+- **Node** 22.13 or later, with `import` or `require`.
 - **Browsers:** Chrome 114, Firefox 135, Safari 18.4 or later. Only Chrome is tested.
 - **Server:** tested with besh 0.2.0.
-- **`require`** works too, but Node 22.12 prints an `ExperimentalWarning` for it; 22.13 does not.
 - **TypeScript:** the types are included. A CommonJS project with `"module": "node16"` fails with error TS1479: use `"node20"` or `"nodenext"` instead.
 
 ## In Node

@@ -79,7 +79,7 @@ export class BeshClient {
   #running = false;
 
   constructor({ endpoint, headers = {}, credentials = 'same-origin', fetch, vars = {}, limits }: ClientOptions) {
-    if (!('rawJSON' in JSON)) throw new Error('besh-client needs JSON.rawJSON: Node 22.12, Chrome 114, Firefox 135, Safari 18.4 or later');
+    if (!('rawJSON' in JSON)) throw new Error('besh-client needs JSON.rawJSON: Node 22.13, Chrome 114, Firefox 135, Safari 18.4 or later');
     this.#endpoint = endpointOf(endpoint);
     if (typeof headers !== 'function' && (typeof headers !== 'object' || !headers)) throw new TypeError('headers must be an object or a function');
     if (!['omit', 'same-origin', 'include'].includes(credentials)) throw new TypeError('unknown value of credentials');

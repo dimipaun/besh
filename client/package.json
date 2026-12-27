@@ -20,7 +20,7 @@
   },
   "sideEffects": false,
   "engines": {
-    "node": ">=22.12"
+    "node": ">=22.13"
   },
   "files": [
     "dist",

@@ -15,7 +15,7 @@ test('package.json says what the package is and how it resolves', () => {
   // `default`, not `import`: with `import` alone, `require` fails.
   assert.deepEqual(pkg.exports, { '.': { types: './dist/index.d.ts', default: './dist/index.js' } });
   assert.equal(pkg.sideEffects, false);
-  assert.deepEqual(pkg.engines, { node: '>=22.12' });
+  assert.deepEqual(pkg.engines, { node: '>=22.13' });
   assert.deepEqual(pkg.files, ['dist', 'CHANGELOG.md']);
   assert.equal(pkg.license, 'Apache-2.0');
   assert.equal(pkg.author, 'Dimi Paun');
