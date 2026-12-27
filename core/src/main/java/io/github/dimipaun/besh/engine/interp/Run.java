@@ -387,10 +387,10 @@ final class Run {
                 continue; // in --name=$x the option is literal text
             }
             for (Object v : byWord.get(i)) {
-                long mark = ex.pending;
-                boolean option = ex.text(v, w.position()).startsWith("-");
-                ex.releaseTo(mark); // the text is dropped at once
-                if (option) {
+                if (!(v instanceof String || v instanceof Number)) {
+                    continue; // no other JSON value's text starts with '-', and serializing it charges the budget
+                }
+                if (ex.text(v, w.position()).startsWith("-")) {
                     return true;
                 }
             }
@@ -422,7 +422,9 @@ final class Run {
         try {
             Optional<String> prompt = command.confirmPrompt();
             return prompt == null || prompt.isPresent();
-        } catch (RuntimeException e) {
+        } catch (VirtualMachineError e) { // the run's own last line of defence handles it
+            throw e;
+        } catch (Throwable e) {
             return true;
         }
     }

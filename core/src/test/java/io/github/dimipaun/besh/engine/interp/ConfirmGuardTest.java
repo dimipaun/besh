@@ -40,6 +40,7 @@ class ConfirmGuardTest {
         @Override
         public Optional<String> confirmPrompt() {
             if ("throws".equals(company)) throw new IllegalStateException("secret-detail");
+            if ("error".equals(company)) throw new AssertionError("secret-detail");
             if ("null".equals(company)) return null;
             return remove || removeAll || r || force ? Optional.of("Remove secret-detail?") : Optional.empty();
         }
@@ -156,6 +157,21 @@ class ConfirmGuardTest {
     }
 
     @Test
+    void aLargeListIsNeitherRefusedNorChargedByTheCheck() {
+        vars.put("x", Collections.nCopies(6, "y".repeat(100_000)));
+        assertThat(runAsked("cmd $x", "$x")).isZero();
+        assertThat(k.errs).isEmpty();
+        assertThat(k.lines).hasSize(1);
+    }
+
+    @Test
+    void anErrorFromThePromptRefusesOnlyThatCommand() {
+        assertThat(run("cmd --company error; echo next", Set.of(), Set.of())).isZero();
+        assertThat(k.errs).containsExactly("1:1" + CONFIRM);
+        assertThat(k.lines).containsExactly("next");
+    }
+
+    @Test
     void theWordsAfterASpreadKeepTheirOwnValues() {
         vars.putAll(Map.of("l", List.of("a", "b", "c"), "req", "-i", "x", "--remove"));
         assertThat(runAsked("cmd ...$l $req", "...$l")).isZero(); // -i is a known word, not an element of the spread
@@ -240,7 +256,7 @@ class ConfirmGuardTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"--remove", "--company throws", "--company null"})
+    @ValueSource(strings = {"--remove", "--company throws", "--company error", "--company null"})
     void aPromptThePlanDidNotAnnounceIsRefused(String args) {
         String script = "cmd " + args + " > report";
         assertRefused(run(script, Set.of(), Set.of()), script, CONFIRM);
