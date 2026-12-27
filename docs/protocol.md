@@ -1,6 +1,6 @@
 # Besh client protocol (client spec v0.1)
 
-This is the contract between a Besh server and any client. The server is `besh-http`; the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the nineteen fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one (except those under Outside the conformance table).
+This is the contract between a Besh server and any client. The server is `besh-http`; the JavaScript client is [besh-client](../client/README.md), which can be installed from npm once 0.1.0 is published; the example client is `examples/node/besh.mjs`. Where this document and [`server-side-shell/spec.md`](server-side-shell/spec.md) disagree, this one wins (it applies the reconciliation findings cited as D/F numbers). The conformance cases are the nineteen fixtures in [`protocol/fixtures/`](protocol/fixtures); every status code and event below appears in one (except those under Outside the conformance table).
 
 The protocol is stateless. Each request is one `POST` carrying a script; the server keeps nothing between requests. The client is the session store: it sends variables back (F27).
 
@@ -70,7 +70,7 @@ The status is sent before any output.
 
 **Malformed framing.** The transport may refuse malformed HTTP framing (invalid, signed or conflicting `Content-Length` / `Transfer-Encoding`) with a 400 JSON body `{"error":"bad request","where":"header"}`, no CORS headers and `Connection: close`, before the protocol handler runs; the JDK's own HTTP layer may answer some malformed framing first with its own non-JSON 400 or 501.
 
-**Echoed variables.** Every `end.vars` entry the server emits is a valid `Var` under the server's own limits, so a client that echoes them back never locks itself into 400s. If a 400 with `where` = `header` still names a `Var` (an `invalid Var` or `duplicate Var` error), the client drops the `Var` header at the reported body `line` and reposts, without reading the `error` text.
+**Echoed variables.** Every `end.vars` entry the server emits is a valid `Var` under the server's own limits, so a client that echoes them back never locks itself into 400s. If a 400 with `where` = `header` still names a `Var` (an `invalid Var` or `duplicate Var` error), the client may drop that header (the one at the reported body `line`) and post again, or report the variable and stop, in both cases without reading the `error` text. Stopping is safer: without `nounset` a dropped variable is an empty string, and the script runs with it (D34).
 
 Error and 428 bodies are one JSON object, `Content-Type: application/json`.
 

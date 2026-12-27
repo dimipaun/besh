@@ -648,6 +648,7 @@ class DocSnippetsTest {
         Set<String> platform = Set.of(
                 "fetch", "credentials", "redirect", "EventSource", "ReadableStream", "TextDecoder", "response.body", "innerHTML", // browser/JS platform
                 "BESH_URL", "besh.mjs", // the example client's env var and file
+                "besh-client", // the published client's package name
                 "__proto__", "false", "y", "yes", // a refused JS key, a Java literal, the accepted prompt answers
                 "localhost", "localtest.me", // example hostnames
                 "besh", "Name", "RequestOptions"); // the client's marker prefix `besh: server asks:`; the placeholder in the `Name: value` header form
