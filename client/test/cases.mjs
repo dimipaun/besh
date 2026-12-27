@@ -1,27 +1,42 @@
 // How the client replays docs/protocol/fixtures: against the fake server here, against the demo host in e2e/demo.test.mjs.
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
+import { localFiles } from '../dist/files.js';
 import { BeshClient } from '../dist/index.js';
 
-const FILE = 'the client never sends a File header';
+const FILE = 'only the run with files sends this File header';
+const DISCARD = 'the client never discards a file with /dev/null';
+const FOREIGN = 'the client never sends a File handle that the server did not give it';
 const HEADER = 'the client cannot send the wrong header that the fixture sends';
 const end = (vars = {}) => ({ kind: 'end', status: 0, vars, skippedFiles: [] });
 const refused = (httpStatus, body) => ({ kind: 'refused', httpStatus, started: false, body: JSON.stringify(body), ...body });
 const file = (name) => ({ kind: 'unsupported', items: [{ kind: 'file', name }] });
+const USERS = 'name,role\nalice,admin\nbob,viewer\n';
 const out = (...records) => records.map((record) => ({ out: record }));
 
 /**
  * By fixture, its runs in order. `uses` is the number of exchanges a run takes.
+ * A run with `folder`, the files in it by name, has the `files` option and starts again at the first exchange; `saves` is
+ * what it adds to them.
  * `skip` says why the client cannot send a request. `fakeOnly` says why only the fake can give the answer, and with
  * `anyRequest` the fake gives it to a normal request.
  */
 export const CASES = {
   '01-run': [{ events: [...out({ name: 'alice', role: 'admin' }, { name: 'bob', role: 'viewer' }), { err: 'warning: carol has no role' }],
     result: end({ env: 'staging', limit: 2 }) }],
-  '02-missing-file': [{ result: file('./users.csv') }, { skip: FILE }],
+  '02-missing-file': [{ result: file('./users.csv') }, { skip: FILE },
+    { uses: 2, folder: { 'users.csv': USERS },
+      events: out({ name: 'alice', role: 'admin' }, { name: 'bob', role: 'viewer' }), result: { ...end(), files: [] } }],
   '03-missing-var': [{ uses: 2, options: { variable: (name) => (name === 'limit' ? 1 : undefined) },
     events: out({ name: 'alice', role: 'admin' }), result: end({ limit: 1 }) }],
-  '04-confirm': [{ result: file('./old.csv') }, { skip: FILE }, { skip: FILE }],
+  '04-confirm': [{ result: file('./old.csv') }, { skip: FILE }, { skip: FILE },
+    { uses: 3, folder: { 'old.csv': USERS }, options: { confirm: (items) => {
+      assert.deepEqual(items, [{ command: 'purge', prompt: 'Delete every listed user?', repeated: false }]);
+      return true;
+    } }, events: out({ purged: 2 }), result: { ...end(), files: [] } }],
   '05-syntax-error': [{ result: refused(400, { error: 'unterminated single quote', where: 'script', line: 1, column: 14 }) }],
   '06-render-text': [{ events: out({ line: 'name   role' }, { line: 'alice  admin' }, { line: 'bob    viewer' }), result: end() }],
   '07-complete': [
@@ -29,7 +44,9 @@ export const CASES = {
     { result: { kind: 'candidates', candidates: [], localFile: true } },
   ],
   '08-cancel': [{ cancel: true, events: out({ n: 1 }), result: { kind: 'cancelled', started: true } }],
-  '09-download': [{ result: { ...end(), skippedFiles: ['./out.json'] } }, { skip: FILE }],
+  '09-download': [{ result: { ...end(), skippedFiles: ['./out.json'] } }, { skip: DISCARD },
+    { folder: {}, saves: { 'out.json': '{"name":"alice","role":"admin"}\n{"name":"bob","role":"viewer"}\n' },
+      result: { ...end(), files: [{ name: './out.json', saved: true }] } }],
   '10-unauthenticated': [{ result: refused(401, { error: 'authentication required' }) }],
   '11-denied': [{ result: refused(403, { error: 'not available: drop-db, frobnicate', denied: ['drop-db', 'frobnicate'] }) }],
   '12-bad-var': [
@@ -42,7 +59,7 @@ export const CASES = {
     { result: refused(403, { error: 'origin not allowed' }) },
     { fakeOnly: HEADER, anyRequest: true, result: refused(400, { error: 'Content-Type must be application/x-besh', where: 'header' }) },
   ],
-  '14-invalid-handle': [{ skip: FILE }, { result: file('./users.csv') }],
+  '14-invalid-handle': [{ skip: FOREIGN }, { result: file('./users.csv') }],
   '15-too-large': [{ fakeOnly: 'needs a body limit of 64 bytes', result: refused(413, { error: 'request body too large' }) }],
   '16-too-many': [{ fakeOnly: 'needs a limit of one request and another one running',
     result: { ...refused(429, { error: 'too many concurrent requests' }), retryAfter: 1 } }],
@@ -72,13 +89,33 @@ export const left = (fk) => Promise.race([fk.closed, wait(2000, false, { ref: fa
 /** The runs of a fixture that are not skipped, each with the exchanges it takes. */
 export function runsOf(name, exchanges) {
   let from = 0;
-  const runs = CASES[name].map((entry) => ({ entry, exchanges: exchanges.slice(from, from += entry.uses ?? 1) }));
+  const runs = CASES[name].map((entry) => {
+    const start = entry.folder ? 0 : from, stop = start + (entry.uses ?? 1);
+    if (!entry.folder) from = stop;
+    return { entry, exchanges: exchanges.slice(start, stop) };
+  });
   assert.equal(from, exchanges.length, `${name}: every exchange is listed`);
   return runs.filter(({ entry }) => !entry.skip);
 }
 
+/** Calls `work` with a new folder that holds `files`, and gives what the folder holds after it. */
+export async function inFolder(files, work) {
+  const folder = mkdtempSync(join(tmpdir(), 'besh-client-'));
+  try {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(folder, name), text);
+    await work(folder);
+    return Object.fromEntries(readdirSync(folder).map((name) => [name, readFileSync(join(folder, name), 'utf8')]));
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+}
+
 /** Sends the first exchange's request with the client, as `entry` says, and checks what the client gives back. */
-export async function replay(endpoint, { entry, exchanges: [{ req }] }) {
+export async function replay(endpoint, run) {
+  const { folder, saves } = run.entry;
+  if (!folder) return send(endpoint, run);
+  assert.deepEqual(await inFolder(folder, (path) => send(endpoint, run, localFiles({ folder: path }))), { ...folder, ...saves });
+}
+
+async function send(endpoint, { entry, exchanges: [{ req }] }, files) {
   const blank = req.body.indexOf('');
   const lines = req.body.slice(0, blank);
   const vars = Object.fromEntries(lines.filter((l) => l.startsWith('Var: '))
@@ -87,7 +124,7 @@ export async function replay(endpoint, { entry, exchanges: [{ req }] }) {
   delete headers['content-type'];
   const controller = new AbortController();
   const events = [];
-  const client = new BeshClient({ endpoint, headers, vars: entry.vars ?? vars });
+  const client = new BeshClient({ endpoint, headers, vars: entry.vars ?? vars, files });
   const script = req.body.slice(blank + 1).join('\n');
   const complete = lines.find((l) => l.startsWith('Complete: '))?.slice(10);
   const result = complete ? await client.complete(script, Number(complete)) : await client.run(script, {

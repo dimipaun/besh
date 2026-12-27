@@ -1,6 +1,6 @@
 # File transfer for `besh-client` (0.2.0)
 
-**Status: approved by the owner on 2026-12-27. Nothing is implemented.**
+**Status: approved by the owner on 2026-12-27. T54 to T57 of [the plan](implementation-plan.md) are implemented. The release of 0.2.0 and the example (T58) are not.**
 
 ## Goal
 

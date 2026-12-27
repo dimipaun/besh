@@ -17,6 +17,9 @@ const USE = `
   assert.equal(process.versions.node, process.argv[2]);
   assert.equal(clean('a\\u0007b'), 'a?b');
   assert.equal(oneLine('a\\n b'), 'a b');
+  const files = localFiles({ folder: '.' });
+  assert.deepEqual([...files.typed('cat @a').inputs], ['a']);
+  new BeshClient({ endpoint: process.argv[3], files });
   const seen = [];
   new BeshClient({ endpoint: process.argv[3] }).run('users', { onOut: (r) => seen.push(r) }).then((result) => {
     assert.deepEqual(seen, [{ id: 101 }]);
@@ -25,9 +28,11 @@ const USE = `
 `;
 const CONSUMER = `
 import { BeshClient, clean, oneLine, type RunResult } from 'besh-client';
+import { localFiles, type LocalFilesOptions } from 'besh-client/files';
+const options: LocalFilesOptions = { folder: '.', overwrite: async (name) => name === 'a', maxBytes: 10 };
 export async function use(): Promise<string> {
   const seen: unknown[] = [];
-  const client = new BeshClient({ endpoint: 'http://127.0.0.1/besh' });
+  const client = new BeshClient({ endpoint: 'http://127.0.0.1/besh', files: localFiles(options) });
   const result: RunResult = await client.run('users', { onOut: (r) => seen.push(r), confirm: (items) => items.length === 1 });
   return result.kind === 'end' ? clean(String(result.status)) : oneLine(result.kind);
 }
@@ -71,8 +76,8 @@ test('the packed package', { concurrency: true }, async (t) => {
   const runs = NODES.flatMap((version) => ['import', 'require'].map((how) => ({ version, how })));
   const server = await fake(runs.map(() => answer(200, [{ type: 'out', record: { id: 101 } }, { type: 'end', status: 0, vars: { n: 1 } }])));
   t.after(() => server.close());
-  put('app/import.mjs', `import assert from 'node:assert/strict';\nimport { BeshClient, clean, oneLine } from 'besh-client';\n${USE}`);
-  put('app/require.cjs', `const assert = require('node:assert/strict');\nconst { BeshClient, clean, oneLine } = require('besh-client');\n${USE}`);
+  put('app/import.mjs', `import assert from 'node:assert/strict';\nimport { BeshClient, clean, oneLine } from 'besh-client';\nimport { localFiles } from 'besh-client/files';\n${USE}`);
+  put('app/require.cjs', `const assert = require('node:assert/strict');\nconst { BeshClient, clean, oneLine } = require('besh-client');\nconst { localFiles } = require('besh-client/files');\n${USE}`);
   put('app/cjs/package.json', '{ "type": "commonjs" }');
   put('app/esm/package.json', '{ "type": "module" }');
   for (const kind of ['cjs', 'esm']) put(`app/${kind}/use.ts`, CONSUMER);
@@ -98,8 +103,8 @@ test('the packed package', { concurrency: true }, async (t) => {
       assert.ok(!error, `${error?.message}\n${stdout}`);
     })),
     t.test('node16 as CommonJS fails with TS1479 only', async () => {
-      const { stdout } = await compile(['cjs', '--module', 'node16']);
-      assert.deepEqual(stdout.match(/error TS\d+/g), ['error TS1479'], stdout);
+      const { stdout } = await compile(['cjs', '--module', 'node16']); // once for each of the two imports
+      assert.deepEqual(stdout.match(/error TS\d+/g), ['error TS1479', 'error TS1479'], stdout);
     }),
   ]);
 });

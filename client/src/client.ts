@@ -2,8 +2,8 @@ import { NAME, parseJson, readEvents, readText } from './events.js';
 import { buildBody, CONTROL, VarStore } from './request.js';
 import { oneLine } from './text.js';
 import type {
-  Cancelled, Candidates, ClientOptions, CompleteResult, CutOff, HeaderSource, Limits, MissingItem, Refused, RunOptions, RunResult, Vars,
-  WireEvent,
+  Cancelled, Candidates, ClientOptions, CompleteResult, CutOff, FileOutcome, FileTransfer, HeaderSource, Limits, MissingItem, Refused,
+  RunOptions, RunResult, Vars, WireEvent,
 } from './types.js';
 
 const MAX_ASKS = 5;
@@ -22,7 +22,7 @@ interface Call {
   check(): void;
 }
 
-interface Item extends MissingItem { prompt: string; token: string }
+interface Item extends MissingItem { prompt: string; token: string; upload: string }
 
 // The reason is always one of these texts: an error's own message can hold a header value.
 const cutOff = (call: Call, reason: string): CutOff => ({ kind: 'cutOff', started: call.started, reason });
@@ -31,6 +31,9 @@ const NOT_BESH = 'the answer is not a besh answer';
 const BROKEN = 'the answer broke off or is not valid';
 const NO_END = 'the answer stopped without an end event';
 const NO_JOB = 'the answer ended without a detached event';
+const NOT_INPUT = 'the script does not name it as an input';
+const NOT_TARGET = 'the script does not name it as a target';
+const KEPT_ASKING = 'the server kept asking for it';
 
 const discard = (res: Response): void => { res.body?.cancel().catch(() => {}); };
 
@@ -39,25 +42,32 @@ function fieldsOf(text: string, depth: number): Record<string, unknown> {
   try { return Object(parseJson(text, depth)); } catch { return {}; }
 }
 
+/** An http or https URL without a user name or password, or undefined. */
+function webUrl(text: unknown, base?: string): string | undefined {
+  let url: URL | undefined;
+  try { if (typeof text === 'string') url = new URL(text, base); } catch { /* its message can hold the URL */ }
+  return url && /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : undefined;
+}
+
 /** The items of a 428, or undefined when the client cannot use one of them. */
-function itemsOf(missing: unknown): Item[] | undefined {
+function itemsOf(missing: unknown, withFiles: boolean): Item[] | undefined {
   if (!Array.isArray(missing) || !missing.length) return undefined;
   const items = missing.map((item) => Object(item) as Record<string, unknown>);
-  const usable = items.every(({ kind, name, prompt, token }) => typeof kind === 'string' && typeof name === 'string'
+  const usable = items.every(({ kind, name, prompt, token, upload }) => typeof kind === 'string' && typeof name === 'string'
     && (kind !== 'variable' || (NAME.test(name) && name !== '__proto__'))
+    && (kind !== 'file' || !withFiles || webUrl(upload) !== undefined)
     && (kind !== 'confirm' || (typeof prompt === 'string' && typeof token === 'string' && token !== '' && !CONTROL.test(token))));
+  const files = items.filter(({ kind }) => kind === 'file').map(({ name }) => name);
+  if (withFiles && new Set(files).size < files.length) return undefined; // each repeat would be one more upload
   return usable ? items as unknown as Item[] : undefined;
 }
 
 const named = (items: Item[]): MissingItem[] => items.map(({ kind, name }) => ({ kind, name }));
 
 function endpointOf(endpoint: string): string {
-  let url: URL | undefined;
-  try { if (typeof endpoint === 'string') url = new URL(endpoint, globalThis.location?.href); } catch { /* its message can hold the URL */ }
-  if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) {
-    throw new TypeError('endpoint must be an http or https URL without a user name or password');
-  }
-  return url.href;
+  const url = webUrl(endpoint, globalThis.location?.href);
+  if (!url) throw new TypeError('endpoint must be an http or https URL without a user name or password');
+  return url;
 }
 
 function limitsOf({ line = 1024 * 1024, depth = 64, errorBody = 64 * 1024 }: Partial<Limits> = {}): Limits {
@@ -75,19 +85,24 @@ export class BeshClient {
   readonly #credentials: 'omit' | 'same-origin' | 'include';
   readonly #fetch: typeof fetch | undefined;
   readonly #limits: Limits;
+  readonly #files: FileTransfer | undefined;
   #vars = new VarStore();
   #running = false;
 
-  constructor({ endpoint, headers = {}, credentials = 'same-origin', fetch, vars = {}, limits }: ClientOptions) {
+  constructor({ endpoint, headers = {}, credentials = 'same-origin', fetch, vars = {}, limits, files }: ClientOptions) {
     if (!('rawJSON' in JSON)) throw new Error('besh-client needs JSON.rawJSON: Node 22.13, Chrome 114, Firefox 135, Safari 18.4 or later');
     this.#endpoint = endpointOf(endpoint);
     if (typeof headers !== 'function' && (typeof headers !== 'object' || !headers)) throw new TypeError('headers must be an object or a function');
     if (!['omit', 'same-origin', 'include'].includes(credentials)) throw new TypeError('unknown value of credentials');
     if (fetch !== undefined && typeof fetch !== 'function') throw new TypeError('fetch must be a function');
+    if (files !== undefined && !(['typed', 'upload', 'download'] as const).every((name) => typeof files?.[name] === 'function')) {
+      throw new TypeError('files must have the functions typed, upload and download');
+    }
     this.#headers = headers;
     this.#credentials = credentials;
     this.#fetch = fetch;
     this.#limits = limitsOf(limits);
+    this.#files = files;
     this.#vars.set(vars);
   }
 
@@ -171,38 +186,62 @@ export class BeshClient {
     { script, vars, flags }: { script: string; vars: VarStore; flags: Pick<RunOptions, 'set' | 'render' | 'detach'> },
     { onOut, onErr, confirm, variable }: Pick<RunOptions, 'onOut' | 'onErr' | 'confirm' | 'variable'>,
   ): Promise<RunResult> {
+    const files = flags.detach ? undefined : this.#files; // a background job has no files
+    const typed = files?.typed(script);
+    const context = { endpoint: this.#endpoint, signal: call.signal };
+    const uploaded = new Map<string, string>(); // the URL of each file
     let token: string | undefined;
     let repeated = false;
-    for (let asks = 1; ; asks++) {
-      const { body, varAt } = buildBody(script, vars, { ...flags, confirm: token });
+    for (let asks = 0; ;) {
+      const { body, varAt } = buildBody(script, vars, { ...flags, confirm: token, files: uploaded });
       token = undefined;
       const res = await this.#post(call, body);
       if ('kind' in res) return res;
       if (res.status === 200) {
-        const skipped = new Set<string>();
+        const outcomes = new Map<string, FileOutcome>();
+        let untyped = 0;
         return this.#stream<RunResult>(call, res, async (event) => {
           if (event.type === 'out') await onOut?.(event.record);
           else if (event.type === 'err') await onErr?.(event.message);
-          else if (event.type === 'file' && skipped.size < MAX_SKIPPED) skipped.add(event.name);
-          else if (event.type === 'detached' && flags.detach) return { kind: 'detached', id: event.id };
+          else if (event.type === 'file' && !outcomes.has(event.name)) {
+            const { name, download } = event;
+            let reason: string | undefined = NOT_TARGET;
+            if (typed?.targets.has(name)) reason = await files!.download(name, download, context);
+            else if (untyped++ >= MAX_SKIPPED) return undefined;
+            outcomes.set(name, reason === undefined ? { name, saved: true } : { name, saved: false, reason });
+          } else if (event.type === 'detached' && flags.detach) return { kind: 'detached', id: event.id };
           else if (event.type === 'end') {
             if (flags.detach) return cutOff(call, NO_JOB);
             vars.replace(event.vars);
-            return { kind: 'end', status: event.status, vars: vars.get(), skippedFiles: [...skipped] };
+            const all = [...outcomes.values()];
+            const skippedFiles = all.filter(({ saved }) => !saved).map(({ name }) => name);
+            return { kind: 'end', status: event.status, vars: vars.get(), skippedFiles, ...(files && { files: all }) };
           }
           return undefined;
         });
       }
-      if (res.status !== 428) return this.#refused(call, res, varAt);
+      if (res.status !== 428) {
+        const refused = await this.#refused(call, res, varAt);
+        if (res.status === 400 && refused.kind === 'refused' && refused.where === 'header') {
+          const { file } = fieldsOf(refused.body, this.#limits.depth);
+          if (typeof file === 'string' && uploaded.delete(file)) continue; // it has expired: the server asks for it again
+        }
+        return refused;
+      }
 
       const { text, whole } = await readText(res.body, this.#limits.line);
-      const items = whole ? itemsOf(fieldsOf(text, this.#limits.depth).missing) : undefined;
+      const items = whole ? itemsOf(fieldsOf(text, this.#limits.depth).missing, !!files) : undefined;
       if (!items) return this.#refused(call, res, varAt);
-      const unknown = items.filter(({ kind }) => kind !== 'variable' && kind !== 'confirm');
+      const unknown = items.filter(({ kind }) => kind !== 'variable' && kind !== 'confirm' && !(files && kind === 'file'));
       if (unknown.length) return { kind: 'unsupported', items: named(unknown) };
+      const needed = items.filter(({ kind }) => kind === 'file');
+      const foreign = needed.find(({ name }) => !typed!.inputs.has(name));
+      if (foreign) return { kind: 'fileFailed', name: foreign.name, reason: NOT_INPUT };
       const variables = items.filter(({ kind }) => kind === 'variable');
       const declined: RunResult = { kind: 'declined', items: named(variables.length ? variables : items) };
-      if (asks === MAX_ASKS) return declined;
+      if (++asks === MAX_ASKS) {
+        return needed.length && !variables.length ? { kind: 'fileFailed', name: needed[0]!.name, reason: KEPT_ASKING } : declined;
+      }
 
       for (const { name } of variables) {
         call.check();
@@ -210,7 +249,14 @@ export class BeshClient {
         if (value === undefined) return declined;
         vars.put(name, value);
       }
-      if (variables.length) continue; // the server asks again for a confirmation beside them
+      for (const { name, upload } of needed) {
+        call.check();
+        const url = webUrl(upload)!;
+        const reason = await files!.upload(name, url, context);
+        if (reason !== undefined) return { kind: 'fileFailed', name, reason };
+        uploaded.set(name, url);
+      }
+      if (variables.length || needed.length) continue; // the server asks again for a confirmation beside them
       call.check();
       const answer = await confirm?.(items.map(({ name, prompt }) => ({ command: oneLine(name), prompt: oneLine(prompt), repeated })));
       if (answer !== true) return declined;

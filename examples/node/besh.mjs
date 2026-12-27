@@ -34,6 +34,7 @@ export function redact(s) {
 
 // Mirror of the server lexer (core/.../lang/lex/Lexer.java): the same word breaks, quoting and nesting rules.
 // Anything the mirror is unsure of (a lex error, an unterminated quote) means: nothing is typed.
+// It mirrors the lexer, not the parser: a script that lexes but does not parse may still name its `@` words.
 const isBreak = (c) => c === ' ' || c === '\t' || c === '\r' || c === '\n' || c === '|' || c === ';' || c === '&' || c === '<' || c === '>'
   || c < ' ' || c === '\x7f';
 const isControl = (c) => (c < ' ' && c !== '\t' && c !== '\r' && c !== '\n') || c === '\x7f';
@@ -69,6 +70,7 @@ function group(s, from) {
 export function typedPaths(s) {
   const inputs = new Set(), targets = new Set();
   const none = { inputs: new Set(), targets: new Set() };
+  if (/\r(?!\n)/.test(s)) return none; // the server ends a line at a lone CR; this mirror does not
   let prev = null, i = 0;
   const op = (o, n) => { prev = o; i += n; };
   while (i < s.length) {
@@ -78,7 +80,7 @@ export function typedPaths(s) {
     if (c === '\\' && s[i + 1] === '\r' && s[i + 2] === '\n') { i += 3; continue; }
     if (isControl(c)) return none;
     if (c === ' ' || c === '\t' || c === '\r') { i++; continue; }
-    if (c === '\n') { op('\n', 1); continue; }
+    if (c === '\n') { if (prev === '>' || prev === '>>' || prev === '<') return none; op('\n', 1); continue; }
     if (c === '#' && (i === 0 || isBreak(s[i - 1]))) { while (i < s.length && s[i] !== '\n') i++; continue; }
     if (c === '|' || c === ';' || c === '<') { op(c === '|' && s[i + 1] === '|' ? '||' : c, c === '|' && s[i + 1] === '|' ? 2 : 1); continue; }
     if (c === '>') { op(s[i + 1] === '>' ? '>>' : '>', s[i + 1] === '>' ? 2 : 1); continue; }

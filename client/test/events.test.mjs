@@ -49,7 +49,7 @@ test('a stream cut at every byte gives the same events', async () => {
   const expected = [
     { type: 'out', record: { name: 'žluťoučký 😀', n: 1.5 } },
     { type: 'err', message: 'é\n' },
-    { type: 'file', name: 'out.json' },
+    { type: 'file', name: 'out.json', download: 'https://h/SECRET' },
     { type: 'candidate', text: 'cat', description: '' },
     { type: 'localFile' },
     { type: 'detached', id: 'job-1' },

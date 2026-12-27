@@ -59,10 +59,11 @@ export const answer = (status, lines = [], headers = { 'Content-Type': status ==
 /**
  * Answers the n-th POST with the n-th exchange. `posts` holds `{ headers, body }` of each, `failures` what differed from
  * the exchange's request (nothing is compared when `req` is null), and `closed` resolves to true when the client
- * disconnects before a response is complete.
+ * disconnects before a response is complete. Under /stage/ it takes a PUT at an upload URL it gave, and answers a GET at a
+ * download URL it gave with `download`. `stage` holds the method and body of each.
  */
-export async function fake(exchanges) {
-  const binds = new Map(), failures = [], posts = [];
+export async function fake(exchanges, download = '') {
+  const binds = new Map(), failures = [], posts = [], stage = [];
   let closedResolve;
   const closed = new Promise((r) => { closedResolve = r; });
   const server = http.createServer(async (req, res) => {
@@ -71,6 +72,16 @@ export async function fake(exchanges) {
     try {
       const chunks = []; for await (const c of req) chunks.push(c);
       const body = Buffer.concat(chunks).toString('utf8');
+      if (req.url.startsWith('/stage/')) {
+        const kind = { PUT: '<upload-url', GET: '<download-url' }[req.method];
+        const given = [...binds].some(([ph, url]) => ph.startsWith(kind) && url === `http://${req.headers.host}${req.url}`);
+        const { authorization, cookie } = req.headers;
+        stage.push(`${req.method} ${body}`);
+        if (!given || authorization || cookie) { failures.push(`wrong request: ${req.method} ${req.url}`); res.writeHead(404).end(); }
+        else if (req.method === 'PUT') res.writeHead(204).end();
+        else res.end(download);
+        return;
+      }
       const e = exchanges[posts.length];
       const n = posts.push({ headers: req.headers, body });
       if (!e) { failures.push(`unexpected request #${n}`); res.writeHead(500); res.end(); return; }
@@ -100,6 +111,6 @@ export async function fake(exchanges) {
     } catch { broken = req.complete; res.destroy(); }
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { url: `http://127.0.0.1:${server.address().port}/besh`, posts, failures, closed,
+  return { url: `http://127.0.0.1:${server.address().port}/besh`, posts, stage, failures, closed,
     close: () => { server.closeAllConnections(); return new Promise((r) => server.close(r)); } };
 }

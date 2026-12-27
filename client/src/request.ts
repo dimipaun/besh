@@ -76,7 +76,9 @@ export class VarStore {
 export function buildBody(
   script: string,
   vars: VarStore,
-  { set, render, detach, complete, confirm }: { set?: Flag[]; render?: 'text'; detach?: boolean; complete?: number; confirm?: string },
+  { set, render, detach, complete, confirm, files = new Map() }: {
+    set?: Flag[]; render?: 'text'; detach?: boolean; complete?: number; confirm?: string; files?: ReadonlyMap<string, string>;
+  },
 ): { body: string; varAt(line: number): string | undefined } {
   const flags = [...(set ?? [])];
   if (!flags.every((flag) => FLAGS.includes(flag))) throw new TypeError('unknown flag in set');
@@ -89,6 +91,8 @@ export function buildBody(
 
   const names = [...vars.texts().keys()];
   const lines = Array.from(vars.texts(), ([name, text]) => `Var: ${name}=${text}`);
+  // After the Var lines: `varAt` counts on those being first.
+  for (const [path, url] of files) lines.push(`File: ${/[="\s]|[^\x20-\x7e]/.test(path) ? JSON.stringify(path) : path}=${url}`);
   if (flags.length) lines.push(`Set: ${flags.join(' ')}`);
   if (render) lines.push('Render: text');
   if (complete !== undefined) lines.push(`Complete: ${complete}`);

@@ -58,7 +58,9 @@ function eventOf(line: string, depth: number): WireEvent | undefined {
       if (typeof e.message === 'string') return { type: 'err', message: e.message };
       break;
     case 'file':
-      if (typeof e.name === 'string' && typeof e.download === 'string') return { type: 'file', name: e.name };
+      if (typeof e.name === 'string' && typeof e.download === 'string') {
+        return { type: 'file', name: e.name, download: e.download };
+      }
       break;
     case 'candidate':
       if (typeof e.text === 'string' && typeof e.description === 'string') {

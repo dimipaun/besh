@@ -311,6 +311,20 @@ describe('typed @ paths: faithful to the server lexer', () => {
   test('words break only on the lexer set: NBSP, U+2028 and U+3000 stay inside the name', () => {
     for (const ch of [' ', ' ', '　']) assert.deepEqual(T(`cat @a${ch}b`), { i: [`a${ch}b`], t: [] });
   });
+  test('a lone CR is a line end on the server only: nothing typed', () => {
+    assert.deepEqual(T("#\r'\n@a #'"), none);
+    assert.deepEqual(T('x >\\\r@a'), none);
+    assert.deepEqual(T('x >>\\\r@a'), none);
+    assert.deepEqual(T('cat @a\r'), none);
+    assert.deepEqual(T('cat @a\r\nx > @b\r\n'), { i: ['a'], t: ['b'] });
+  });
+  test('a line end right after a redirect is a parse error on the server: nothing typed', () => {
+    assert.deepEqual(T('x >\n@a'), none);
+    assert.deepEqual(T('x > # c\n@a'), none);
+    assert.deepEqual(T('x >>\n@a'), none);
+    assert.deepEqual(T('x <\n@a'), none);
+    assert.deepEqual(T('x > \\\n@a'), { i: [], t: ['a'] });
+  });
   test('a control character is a server lex error: nothing typed', () => {
     assert.deepEqual(T('cat @a\u0001b'), none);
     assert.deepEqual(T('cat @a | cat @b\u0007'), none);
