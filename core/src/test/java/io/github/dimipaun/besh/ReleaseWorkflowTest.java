@@ -72,7 +72,7 @@ class ReleaseWorkflowTest {
 
     @Test
     void theReleaseBuildHasNodeForTheExampleClientTest() throws IOException {
-        // GitHub sets CI=true, and NodeClientE2ETest fails under CI=true without node (22.1+).
+        // GitHub sets CI=true, and NodeClientE2ETest fails under CI=true without node (22.13+).
         String yml = live();
         int node = yml.indexOf("actions/setup-node@");
         assertThat(node).as("a setup-node step").isPositive();
