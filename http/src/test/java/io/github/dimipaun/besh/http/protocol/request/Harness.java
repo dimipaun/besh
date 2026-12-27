@@ -6,6 +6,7 @@ import io.github.dimipaun.besh.http.stub.RecordingEventSink;
 import io.github.dimipaun.besh.http.wire.ProtocolHandler;
 import io.github.dimipaun.besh.security.DefaultLimits;
 import io.github.dimipaun.besh.spi.Authenticator;
+import io.github.dimipaun.besh.spi.Detacher;
 import io.github.dimipaun.besh.spi.Limits;
 import io.github.dimipaun.besh.staging.InMemoryFileStager;
 import java.io.ByteArrayInputStream;
@@ -76,6 +77,12 @@ final class Harness {
 
     Harness(Limits limits, RequestOptions options, java.util.function.UnaryOperator<io.github.dimipaun.besh.spi.FileStager> wrap,
             io.github.dimipaun.besh.http.protocol.request.EventSinkFactory sinks, java.util.function.Consumer<String> log) {
+        this(limits, options, wrap, sinks, null, log);
+    }
+
+    Harness(Limits limits, RequestOptions options, java.util.function.UnaryOperator<io.github.dimipaun.besh.spi.FileStager> wrap,
+            io.github.dimipaun.besh.http.protocol.request.EventSinkFactory sinks, Detacher detacher,
+            java.util.function.Consumer<String> log) {
         stager = new InMemoryFileStager(KEY, limits, "https://host/stage", Duration.ofMinutes(10), clock);
         Authenticator auth = h -> {
             List<String> a = h.get("Authorization");
@@ -84,7 +91,7 @@ final class Harness {
                     : Optional.empty();
         };
         handler = new DefaultProtocolHandler(service, auth, wrap.apply(stager), limits,
-                sinks != null ? sinks : (out, text) -> sink, options.withConfirmKey(KEY).withClock(clock), log);
+                sinks != null ? sinks : (out, text) -> sink, options.withConfirmKey(KEY).withClock(clock), detacher, log);
     }
 
     /** Standard headers of a good request. */

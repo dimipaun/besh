@@ -58,6 +58,14 @@ class HeaderParserTest {
     }
 
     @Test
+    void detachIsItsOwnFieldAndNotAFlag() {
+        ScriptRequest r = ok("Detach: true\nSet: errexit\n\nusers");
+        assertThat(r.detach()).isTrue();
+        assertThat(r.flags()).isEqualTo(Set.of("errexit"));
+        assertThat(ok("\nusers").detach()).isFalse();
+    }
+
+    @Test
     void mixedLineEndsAndVerbatimValuesAndExactScript() {
         ScriptRequest r = ok("Var: s=\"a\"  \r\nSet: errexit\n\r\nline1\r\nline2\n");
         assertThat(r.vars()).isEqualTo(Map.of("s", "a"));
