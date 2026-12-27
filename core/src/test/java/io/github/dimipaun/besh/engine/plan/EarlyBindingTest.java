@@ -99,6 +99,7 @@ class EarlyBindingTest {
                 switch (p) {
                     case Literal l -> b.append(l.text());
                     case DoubleQuoted d -> b.append(text(d.parts(), text));
+                    case Spread s -> b.append(text(List.of(s.operand()), text));
                     case Variable v when v.name().equals("null") -> { return null; }
                     case Variable v when v.name().equals("big") -> b.append("é".repeat(300));
                     default -> b.append(text);
@@ -113,6 +114,7 @@ class EarlyBindingTest {
             return switch (p) {
                 case Variable v -> !Set.of("big", "null").contains(v.name());
                 case DoubleQuoted d -> d.parts().stream().anyMatch(Args::computed);
+                case Spread s -> computed(s.operand());
                 default -> false;
             };
         }
@@ -280,6 +282,28 @@ class EarlyBindingTest {
         assertThat(plan(new Args(), read)).isEqualTo(ok(read, null, x));
         Command remove = cmd("co", lit("--remove"), x);
         assertThat(plan(new Args(), remove)).isEqualTo(ok(remove, GENERIC, x));
+    }
+
+    /** It stands in as one value, but may give none or several, which moves the words after it to other parameters. */
+    @Test
+    void aComputedSpreadNeverShowsTheCommandsOwnText() {
+        Word l = word(new Spread(var("l"), pos()));
+        Command read = cmd("co", lit("--info"), l, lit("7"));
+        assertThat(plan(new Args(), read)).isEqualTo(ok(read, null, l));
+        Command remove = cmd("co", lit("--remove"), l, lit("7"));
+        assertThat(plan(new Args(), remove)).isEqualTo(ok(remove, GENERIC, l));
+        infos.add(info("co", NONE, TEXT, "Really?"));
+        assertThat(plan(new Args(), remove)).as("with @Confirm too").isEqualTo(ok(remove, "Really?", l));
+    }
+
+    @Test
+    void aKnownSpreadKeepsTheOwnText() {
+        Word known = word(new Spread(var("big"), pos()));
+        Command c = cmd("co", lit("--remove"), known, lit("7"));
+        assertThat(plan(new Args(), c)).isEqualTo(ok(c, "Remove 7?"));
+        Word x = word(var("x"));
+        Command mixed = cmd("co", lit("--remove"), known, x);
+        assertThat(plan(new Args(), mixed)).isEqualTo(ok(mixed, "Remove <computed>?", x));
     }
 
     @Test

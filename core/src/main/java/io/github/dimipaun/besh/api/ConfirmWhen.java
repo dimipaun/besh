@@ -14,12 +14,16 @@ import java.util.Optional;
  *       fixed one, because the authorizer may allow them by the time the confirmed request arrives. When some are
  *       computed while running ({@code $(...)}, a variable the script binds, a spread), it is asked with the
  *       placeholder {@code <computed>} in their place, or with {@code 0} where that text does not bind; besh then
- *       shows the returned text or a generic one, or nothing when the method returns empty.</li>
+ *       shows the returned text or a generic one, or nothing when the method returns empty. With a spread among
+ *       them it never shows the returned text, because a spread of no or several values moves the arguments after
+ *       it.</li>
  *   <li>It is asked again on the instance that is about to run. A prompt that planning did not announce for that
  *       place in the script refuses the command: {@code run} is not called.</li>
  *   <li>An argument computed while running cannot smuggle in an option: when it expands to text that starts with
  *       {@code -}, the command is refused. Allowed are {@code --name=$x}, where the literal text before the first
- *       expansion holds a {@code =}, and everything after a literal {@code --}.</li>
+ *       expansion holds a {@code =}, and everything after a literal {@code --}. Such an argument is refused as well
+ *       when its value is no JSON value, for example a {@code Date}, an enum or a {@code UUID} that host code put
+ *       in a record.</li>
  * </ul>
  *
  * <p>What besh does not guard, so the host must:

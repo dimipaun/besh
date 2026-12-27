@@ -186,6 +186,22 @@ class ConfirmWhenE2ETest {
         assertThat(s.errors).containsExactly("1:" + (script.indexOf("cmd") + 1) + OPTION);
     }
 
+    /** The spread stands in as one value; with none or several the literal 101 lands elsewhere, so no text is shown. */
+    @Test
+    void aSpreadGivesTheGenericItemWhateverItHolds() {
+        String script = "cmd --remove --company ...$l 101";
+        Map<List<String>, String> runs = Map.of(List.of(), "removed 101 []", List.of("a"), "removed a [101]",
+                List.of("a", "b"), "removed a [b, 101]");
+        runs.forEach((list, ran) -> {
+            RAN.clear();
+            vars.put("l", list);
+            assertThat(prepare(script)).isEqualTo(asks(GENERIC));
+            assertThat(run(script, true).status).isZero();
+            assertThat(RAN).containsExactly(ran);
+            assertThat(prepare("cmd --info --company ...$l 101")).as("a read").isEqualTo(READY);
+        });
+    }
+
     // ---- acceptance test 7
 
     @Test
@@ -299,6 +315,24 @@ class ConfirmWhenE2ETest {
         vars.put("n", word.contains(".f") ? Map.of("f", 5) : 5);
         assertThat(prepare(script)).isEqualTo(READY);
         assertThat(run(script, false).status).isZero();
+    }
+
+    /** The status of the last command, and a name that the {@code Var} header does not take. */
+    @ParameterizedTest
+    @ValueSource(strings = {"$?", "${?}", "\"a $?\"", "\"a ${?}\"", "[$?]"})
+    void underNounsetNoClientIsAskedForTheLastStatus(String word) {
+        flags = Set.of("nounset");
+        assertThat(prepare("echo a; cmd " + word)).isEqualTo(READY);
+        assertThat(run("echo a; cmd " + word, false).status).isZero();
+        assertThat(RAN).hasSize(1);
+    }
+
+    @Test
+    void underNounsetNoClientIsAskedForANameItCannotSend() {
+        flags = Set.of("nounset");
+        assertThat(prepare("cmd $\u00e9")).isEqualTo(READY);
+        assertThat(run("cmd $\u00e9", false).errors).singleElement().asString().endsWith("unbound variable $\u00e9");
+        assertThat(RAN).isEmpty();
     }
 
     @Test

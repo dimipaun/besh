@@ -6,6 +6,7 @@ import io.github.dimipaun.besh.lang.ast.Node.*;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * What a parsed script reads from outside: {@code @path} inputs and variables. A variable counts as read unless the
@@ -16,6 +17,9 @@ import java.util.Set;
  * the user was shown.
  */
 final class Needs {
+    /** The names a client can send ({@code Var}); an item for any other could never be answered. */
+    private static final Pattern SENDABLE = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+
     final Set<String> paths = new LinkedHashSet<>();
     final Set<String> reads = new LinkedHashSet<>();
     /** The first {@code @path} in script order, input or output; null when there is none. */
@@ -29,6 +33,7 @@ final class Needs {
         Needs n = new Needs();
         n.walk(script, false);
         n.reads.removeAll(n.bound);
+        n.reads.removeIf(name -> !SENDABLE.matcher(name).matches()); // `$?`, and a letter outside ASCII
         return n;
     }
 

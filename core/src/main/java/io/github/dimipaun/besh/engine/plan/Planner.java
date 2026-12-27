@@ -127,6 +127,8 @@ public final class Planner {
                 Optional<ShellCommand> bound = list.flatMap(l -> bind(name, l));
                 if (bound.isPresent()) {
                     prompt = ask(bound.get(), fallback);
+                    // it stands in as one value but may give none or several, and so move the words after it
+                    if (words.stream().anyMatch(Planner::spreads)) prompt = prompt.map(p -> fallback);
                 } else {
                     if (list.isPresent()) list = args.standIn(c, "0"); // an integer option, say (D27)
                     bound = list.flatMap(l -> bind(name, l));
@@ -191,6 +193,10 @@ public final class Planner {
         } catch (Throwable e) { // an Error from host code (AssertionError...) must not count as "no confirmation" either
             return Optional.of(fallback);
         }
+    }
+
+    private static boolean spreads(Word w) {
+        return w.parts().stream().anyMatch(Spread.class::isInstance);
     }
 
     private static boolean literal(Word w) {
