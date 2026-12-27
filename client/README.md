@@ -133,7 +133,7 @@ A complete page. Serve the package's `dist` folder, here as `/besh-client/`, and
 | `declined` | Your `confirm` did not return `true`, your `variable` returned `undefined`, there is no such callback, or the server kept asking. Nothing ran. | Yes, if the user wants to. |
 | `unsupported` | The script needs something this client cannot send, such as a file. Nothing ran. | No, change the script. |
 | `cancelled` | Your `signal` was aborted. | With `started: false`, yes. With `started: true`, **not by yourself**: the script may have run, so check first. |
-| `cutOff` | No complete answer came. `reason` says where it stopped. | With `started: false`, yes. With `started: true`, **not by yourself**: the script may have run, so check first. |
+| `cutOff` | No complete answer came. `reason` says where it stopped. | **Not by yourself.** The script may have run: check first. |
 
 `complete(script, offset)` runs nothing, so you can always ask again. It gives `candidates`, or `refused`, `cancelled` or `cutOff`.
 
@@ -155,6 +155,11 @@ Output and errors reach you exactly as the server sent them, and they can hold c
 - In a page, insert server text with `textContent`, never as HTML. `clean` does not make HTML safe.
 
 ## Good to know
+
+**Options**
+
+- `new BeshClient({ endpoint, headers, credentials, fetch, vars, limits })`. `credentials` is `'same-origin'` by default: a page that signs in with a cookie on another origin needs `'include'`. `vars` are the variables to start with. `limits` caps what the client reads: `line` (1,048,576 characters), `depth` of the JSON (64 levels) and `errorBody` (65,536 bytes).
+- `run(script, { set, render, detach, signal, onOut, onErr, confirm, variable })`. `set` takes shell flags, such as `['errexit']`. With `render: 'text'` the server sends its output as lines of text, `{ line: '…' }`. `variable(name)` gives a value the script lacks.
 
 **Credentials**
 
