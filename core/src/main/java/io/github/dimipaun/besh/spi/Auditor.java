@@ -9,7 +9,8 @@ public interface Auditor {
 
     /**
      * Records a request. A request refused at prepare (denied, invalid or missing items) is audited by
-     * the core, which writes a request entry carrying the denial status; the host does not.
+     * the core, which writes a request entry carrying the denial status; the host does not. A request that
+     * is ready to be detached is audited there with status 0, and its later run separately.
      *
      * @param entry the request entry
      */
