@@ -60,13 +60,16 @@ class ConfirmWhenE2ETest {
         @Option(names = "--confirm") boolean confirm;
         @Option(names = "--limit") int limit;
         @Option(names = {"-o", "--opt"}, arity = "0..1") String opt;
+        @Option(names = "--all", arity = "0..1", negatable = true) boolean all;
+        @Option(names = "--skip", arity = "1..2") List<Integer> skip;
         @Option(names = "--company") String company;
         @Parameters List<String> ids = List.of();
 
         @Override
         public Optional<String> confirmPrompt() {
             boolean asks = (remove || force || late && armed) && !confirm;
-            return asks ? Optional.of("Remove " + (company == null ? "" : company + " ") + ids + "?") : Optional.empty();
+            return asks ? Optional.of("Remove " + (company == null ? "" : company + " ") + (all ? "all " : "") + ids + "?")
+                    : Optional.empty();
         }
 
         @Override
@@ -201,6 +204,15 @@ class ConfirmWhenE2ETest {
             assertThat(RAN).containsExactly(ran);
             assertThat(prepare("cmd --info --company ...$l 101")).as("a read").isEqualTo(READY);
         });
+    }
+
+    /** The user must not read {@code Remove [<computed>, 101]?} when the value may be an option's own. */
+    @Test
+    void aComputedWordThatAnOptionMayTakeGivesTheGenericItem() {
+        assertThat(prepare("x=$(give true); cmd --remove --no-all $x")).isEqualTo(asks(GENERIC));
+        assertThat(prepare("x=$(give 7); cmd --remove --skip 1 $x 101")).isEqualTo(asks(GENERIC));
+        assertThat(prepare("x=$(give 7); cmd --remove --skip 1 --company=$x 101")).isEqualTo(asks("Remove <computed> [101]?"));
+        assertThat(prepare("x=$(give 7); cmd --skip 1 $x 101")).as("a read").isEqualTo(READY);
     }
 
     // ---- acceptance test 7

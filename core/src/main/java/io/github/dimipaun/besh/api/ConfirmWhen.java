@@ -13,10 +13,11 @@ import java.util.Optional;
  *       them, unless the authorizer refuses them: then nothing is bound and besh shows the annotation's text or a
  *       fixed one, because the authorizer may allow them by the time the confirmed request arrives. When some are
  *       computed while running ({@code $(...)}, a variable the script binds, a spread), it is asked with the
- *       placeholder {@code <computed>} in their place, or with {@code 0} where that text does not bind; besh then
- *       shows the returned text or a generic one, or nothing when the method returns empty. With a spread among
- *       them it never shows the returned text, because a spread of no or several values moves the arguments after
- *       it.</li>
+ *       placeholder {@code <computed>} in their place, and with {@code 0} and with {@code true}. besh shows the text
+ *       returned for the placeholder when the others differ from it only in that value, a generic text when any other
+ *       question comes back or neither the placeholder nor {@code 0} binds, and nothing otherwise. With a spread
+ *       among them it never shows the returned text, because a spread of no or several values moves the arguments
+ *       after it.</li>
  *   <li>It is asked again on the instance that is about to run. A prompt that planning did not announce for that
  *       place in the script refuses the command: {@code run} is not called.</li>
  *   <li>An argument computed while running cannot smuggle in an option: when it expands to text that starts with
@@ -34,10 +35,11 @@ import java.util.Optional;
  *       names of picocli subcommands: a computed value can select one.</li>
  *   <li>A host rewrite of the arguments that turns a word without a leading {@code -} into an option, or that drops
  *       a literal {@code --}: the check reads the words as they were before the rewrite.</li>
- *   <li>A computed word after an option that takes an optional or a variable number of values. It may be taken as
- *       one of them, so the words after it may be bound otherwise than the question says ({@code --ids 1 $x 101},
- *       {@code --keep $x}). Let a destructive command take such values joined with {@code =}, or give the option a
- *       fixed arity.</li>
+ *   <li>A computed word after an option that takes an optional or a variable number of values. It may be taken as one
+ *       of them, so the words after it may be bound otherwise than the question says ({@code --ids 1 $x 101},
+ *       {@code --keep $x}), and the option's own value may be another than it says ({@code --no-all $x}). besh shows
+ *       the generic text when it notices, but it tries two values only. Let a destructive command take such values
+ *       joined with {@code =}, or give the option a fixed arity.</li>
  *   <li>The wording. A place in the script that was announced runs even if the question there is now a different one,
  *       or if the user saw only the generic text.</li>
  * </ul>

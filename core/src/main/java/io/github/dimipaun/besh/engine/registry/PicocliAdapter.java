@@ -136,12 +136,19 @@ final class PicocliAdapter {
             if (option == null) {
                 return null;
             }
-            String value = word.substring(i + 1);
-            if (value.equals(separator)) { // picocli drops the empty value and takes the next argument for it
+            boolean separated = word.startsWith(separator, i + 1);
+            if (!separated && option.arity().max() == 0 && option.typeInfo().isBoolean()) {
+                continue; // a flag: the rest is more options
+            }
+            String value = word.substring(separated ? i + 1 + separator.length() : i + 1);
+            if (value.isEmpty()) { // picocli drops the empty value and takes the next argument for it
                 return option;
             }
-            if (optional(option) && isArgument(spec, value.startsWith(separator) ? value.substring(separator.length()) : value)) {
+            if (optional(option) && isArgument(spec, value)) {
                 return option;
+            }
+            if (separated || !optional(option)) {
+                return null;
             }
         }
         return null;

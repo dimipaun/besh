@@ -64,6 +64,37 @@ class AttachedValueTest {
         @Parameters List<String> ids = List.of();
     }
 
+    private abstract static class Quiet implements ShellCommand {
+        @Override
+        public int run(Input in, Output out, Context ctx) {
+            return 0;
+        }
+    }
+
+    @Command(name = "flags", subcommands = Ls.class)
+    static class Flags extends Quiet {
+        @Option(names = "-a") boolean a;
+        @Option(names = "-l") boolean l;
+        @Option(names = "-s") boolean s;
+    }
+
+    @Command(name = "ls")
+    static class Ls {
+    }
+
+    @Command(name = "many", subcommandsRepeatable = true, subcommands = {One.class, Two.class})
+    static class Repeatable extends Quiet {
+    }
+
+    @Command(name = "one")
+    static class One {
+        @Option(names = "--sub", arity = "0..1") String sub;
+    }
+
+    @Command(name = "two")
+    static class Two {
+    }
+
     @Command(name = "five")
     static class Five extends P {
         @Option(names = "-5") boolean five;
@@ -132,6 +163,22 @@ class AttachedValueTest {
         for (String word : List.of("-ra", "-ya", "-na")) {
             assertThat(((P) reg.instantiate("p", List.of(word))).all).as(word).isTrue();
         }
+    }
+
+    /** {@code ls} is a subcommand here, but after the flag {@code -a} it is the flags {@code -l -s}. */
+    @Test
+    void aClusterOfFlagsThatEndsLikeASubcommandStillBinds() {
+        Flags f = (Flags) new DefaultCommandRegistry().register(Flags.class).instantiate("flags", List.of("-als"));
+        assertThat(List.of(f.a, f.l, f.s)).containsOnly(true);
+    }
+
+    /** A repeatable subcommand is recognized after another one, so its name is no value there. */
+    @Test
+    void theNameOfARepeatableSubcommandIsRefused() {
+        DefaultCommandRegistry repeatable = new DefaultCommandRegistry().register(Repeatable.class);
+        assertRefused(repeatable, "many", "one", "--sub=two");
+        assertThatCode(() -> repeatable.instantiate("many", List.of("one", "--sub=x", "two"))).doesNotThrowAnyException();
+        assertThatCode(() -> reg.instantiate("p", List.of("rm", "--sub=rm"))).doesNotThrowAnyException();
     }
 
     /** picocli itself is the reference: what it takes apart is refused, and every other word binds as before. */

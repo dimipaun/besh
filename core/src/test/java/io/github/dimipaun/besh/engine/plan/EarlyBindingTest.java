@@ -306,6 +306,31 @@ class EarlyBindingTest {
         assertThat(plan(new Args(), mixed)).isEqualTo(ok(mixed, "Remove <computed>?", x));
     }
 
+    /** A computed value may be a flag's value or one more value of the option before it: only then the question moves. */
+    @Test
+    void aQuestionThatChangesWithTheStandInIsGeneric() {
+        Word x = word(var("x"));
+        Command c = cmd("co", lit("--remove"), x);
+        for (String moved : List.of("0", "true")) {
+            prompt = a -> Optional.of(a.contains(moved) ? "Remove all?" : "Remove " + a.getLast() + "?");
+            assertThat(plan(new Args(), c)).as(moved).isEqualTo(ok(c, GENERIC, x));
+            prompt = a -> a.contains(moved) ? Optional.of("Remove " + moved + "?") : Optional.empty();
+            assertThat(plan(new Args(), c)).as("asks only with " + moved).isEqualTo(ok(c, GENERIC, x));
+            prompt = a -> a.contains(moved) ? Optional.empty() : Optional.of("Remove " + a.getLast() + "?");
+            assertThat(plan(new Args(), c)).as("asks not with " + moved).isEqualTo(ok(c, GENERIC, x));
+        }
+    }
+
+    @Test
+    void aQuestionThatOnlyRepeatsTheValueStaysTheCommandsOwn() {
+        Word x = word(new Literal("--id=", pos()), var("x"));
+        prompt = a -> Optional.of("Remove 0 of 10, true or not: " + a.getLast() + " " + a.getLast() + "?");
+        Command c = cmd("co", lit("--remove"), x);
+        assertThat(plan(new Args(), c)).isEqualTo(ok(c, "Remove 0 of 10, true or not: --id=<computed> --id=<computed>?", x));
+        binds = a -> !a.contains("--id=0") && !a.contains("--id=true"); // says nothing about the question
+        assertThat(plan(new Args(), c)).isEqualTo(ok(c, "Remove 0 of 10, true or not: --id=<computed> --id=<computed>?", x));
+    }
+
     @Test
     void aRewriteThatRefusesThePlaceholderIsRetriedToo() {
         rewrite = a -> { if (a.contains("<computed>")) throw new IllegalStateException(); return a; };

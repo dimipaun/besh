@@ -33,6 +33,11 @@ import java.util.Set;
 public final class Planner {
     private static final String CONVERTER = "t2r";
     private static final String COMPUTED = "<computed>";
+    /**
+     * What stands in for a computed part, one after the other. {@code 0} binds to an integer option (D27). It and
+     * {@code true} also show whether an option may take the value, so that the command asks something else.
+     */
+    private static final List<String> STAND_INS = List.of(COMPUTED, "0", "true");
     private final CommandRegistry registry;
     private final Authorizer authorizer;
     private final Limits limits;
@@ -122,20 +127,24 @@ public final class Planner {
             } else if (confirmsWhen) {
                 List<Word> words = args.computed(c);
                 words.forEach(w -> computed.add(w.position()));
-                // no computed word: a known part failed to expand, and would again
-                Optional<List<Object>> list = words.isEmpty() ? Optional.empty() : args.standIn(c, COMPUTED);
-                Optional<ShellCommand> bound = list.flatMap(l -> bind(name, l));
-                if (bound.isPresent()) {
-                    prompt = ask(bound.get(), fallback);
-                    // it stands in as one value but may give none or several, and so move the words after it
-                    if (words.stream().anyMatch(Planner::spreads)) prompt = prompt.map(p -> fallback);
-                } else {
-                    if (list.isPresent()) list = args.standIn(c, "0"); // an integer option, say (D27)
-                    bound = list.flatMap(l -> bind(name, l));
-                    // never the command's own text, which would show a false 0
-                    prompt = bound.isPresent() ? ask(bound.get(), fallback).map(p -> fallback) : Optional.of(fallback);
+                boolean expands = !words.isEmpty(); // no computed word: a known part failed to expand, and would again
+                Map<String, Optional<String>> questions = new HashMap<>(); // by stand-in, of those that bind
+                for (String text : STAND_INS) {
+                    Optional<List<Object>> list = expands ? args.standIn(c, text) : Optional.empty();
+                    expands = list.isPresent();
+                    list.flatMap(l -> bind(name, l)).ifPresent(bound -> questions.put(text, ask(bound, fallback)));
                 }
-                if (list.isEmpty()) {
+                // that only `true` binds says nothing about other values (an enum)
+                boolean binds = questions.containsKey(COMPUTED) || questions.containsKey("0");
+                if (!expands || !binds || questions.values().stream().anyMatch(Optional::isPresent)) {
+                    Optional<String> own = questions.getOrDefault(COMPUTED, Optional.empty());
+                    // a spread may give none or several values, and so move the words after it
+                    boolean sure = expands && own.isPresent() && words.stream().noneMatch(Planner::spreads)
+                            && questions.entrySet().stream().allMatch(
+                                    q -> q.getValue().equals(own.map(p -> p.replace(COMPUTED, q.getKey()))));
+                    prompt = sure ? own : Optional.of(fallback);
+                }
+                if (!expands) {
                     c.args().stream().filter(w -> !literal(w)).forEach(w -> computed.add(w.position()));
                 }
             }
