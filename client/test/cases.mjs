@@ -11,7 +11,7 @@ const file = (name) => ({ kind: 'unsupported', items: [{ kind: 'file', name }] }
 const out = (...records) => records.map((record) => ({ out: record }));
 
 /**
- * By fixture, its runs in order; `T47` marks a fixture for that task. `uses` is the number of exchanges a run takes.
+ * By fixture, its runs in order. `uses` is the number of exchanges a run takes.
  * `skip` says why the client cannot send a request. `fakeOnly` says why only the fake can give the answer, and with
  * `anyRequest` the fake gives it to a normal request.
  */
@@ -24,7 +24,10 @@ export const CASES = {
   '04-confirm': [{ result: file('./old.csv') }, { skip: FILE }, { skip: FILE }],
   '05-syntax-error': [{ result: refused(400, { error: 'unterminated single quote', where: 'script', line: 1, column: 14 }) }],
   '06-render-text': [{ events: out({ line: 'name   role' }, { line: 'alice  admin' }, { line: 'bob    viewer' }), result: end() }],
-  '07-complete': 'T47',
+  '07-complete': [
+    { result: { kind: 'candidates', candidates: [{ text: 'cat', description: '' }], localFile: false } },
+    { result: { kind: 'candidates', candidates: [], localFile: true } },
+  ],
   '08-cancel': [{ cancel: true, events: out({ n: 1 }), result: { kind: 'cancelled', started: true } }],
   '09-download': [{ result: { ...end(), skippedFiles: ['./out.json'] } }, { skip: FILE }],
   '10-unauthenticated': [{ result: refused(401, { error: 'authentication required' }) }],
@@ -52,7 +55,10 @@ export const CASES = {
     } }, events: out({ company: 101 }, { removed: 101 }), result: end() },
     { result: refused(400, { error: 'company: invalid arguments', where: 'script', line: 1, column: 21 }) },
   ],
-  '19-detach': 'T47',
+  '19-detach': [
+    { uses: 2, options: { confirm: () => true }, result: { kind: 'detached', id: 'job-1' } },
+    { result: refused(400, { error: 'a detached script cannot use @path', where: 'script', line: 1, column: 5 }) },
+  ],
 };
 
 /** Whether the client left the fake server `fk` before an answer was complete; it does not wait forever. */
@@ -77,9 +83,12 @@ export async function replay(endpoint, { entry, exchanges: [{ req }] }) {
   const controller = new AbortController();
   const events = [];
   const client = new BeshClient({ endpoint, headers, vars: entry.vars ?? vars });
-  const result = await client.run(req.body.slice(blank + 1).join('\n'), {
+  const script = req.body.slice(blank + 1).join('\n');
+  const complete = lines.find((l) => l.startsWith('Complete: '))?.slice(10);
+  const result = complete ? await client.complete(script, Number(complete)) : await client.run(script, {
     set: lines.find((l) => l.startsWith('Set: '))?.slice(5).split(' '),
     render: lines.find((l) => l.startsWith('Render: '))?.slice(8),
+    detach: lines.includes('Detach: true'),
     signal: controller.signal,
     onOut: (record) => { events.push({ out: record }); if (entry.cancel) controller.abort(); },
     onErr: (message) => { events.push({ err: message }); },
