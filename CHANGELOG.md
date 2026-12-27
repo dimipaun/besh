@@ -27,6 +27,6 @@ Every method and constructor of the 0.1.0 API is still there.
 - `ShellBuilder.renameBuiltin(from, to)`: gives a built-in another name, so that a host command can have it. Review the authorizer rules of both names: a rule that allowed the built-in now allows the host's command. `each` cannot be renamed.
 - `Besh.handler()`: serves besh from a server you already have.
 - `Besh.detacher(Detacher)`: scripts sent with the new `Detach: true` header are checked and confirmed, then handed to the host to run in the background. The client gets a new `detached` event with the host's id for the job. Without a `Detacher` the header is a 400. `ShellService.DETACH` is the `prepare` flag behind it.
-- A detached script has two request entries in the audit: one with status 0 when it is ready to be handed over, and one for its later run.
+- A detached script has two request entries in the audit: one with status 0 when it is ready to be handed over, which stays if the `Detacher` then fails, and one for its later run.
 
 See [docs/embedding.md](docs/embedding.md) for how to use them.

@@ -190,7 +190,7 @@ assertThat(broken.mayRun("alice", "greet")).isFalse(); // a failing lookup denie
 ```
 
    Then, against the running endpoint, send a command the user is not granted and a command that does not exist, and assert the two responses are the same apart from the command name echoed back. Also run real scripts (`greet there | head -n 2`, a quoted string, a number from a `Var:` header) and assert the argument rules allow what they should.
-3. **Audit.** The default `LoggingAuditor` writes one request entry per request (two for a detached script) and one command entry per executed command through `System.Logger` named `besh.audit` at INFO (entries vanish if that logger is set above INFO). A throwing authorizer logs a WARNING on `besh.authorizer` (exception class only). See [embedding.md](embedding.md#audit).
+3. **Audit.** The default `LoggingAuditor` writes one request entry per request (two for a detached script: one with status 0 when it is ready to be handed over, which stays if the `Detacher` then fails, and one for its later run) and one command entry per executed command through `System.Logger` named `besh.audit` at INFO (entries vanish if that logger is set above INFO). A throwing authorizer logs a WARNING on `besh.authorizer` (exception class only). See [embedding.md](embedding.md#audit).
 
 ## 9. Build the client
 
@@ -203,7 +203,7 @@ Only if the user wants a client. The Node example (`examples/node/besh.mjs`, REA
    - `out` (`record`): show it. `err` (`message`): show it. `end` (`status`, `vars`): the result, see 3.
    - `file` (`name`, `download`): a `> @name` result, see 5.
    - `candidate` (`text`, `description`) and `localFile`: completion only, see 7.
-   - `detached` (`id`): only after you sent `Detach: true`. The script was queued, not run: show the `id`. If the answer is lost, do not resend by yourself; it may start a second job.
+   - `detached` (`id`): only after you sent `Detach: true`. The script was queued, not run: show the `id`. If the answer is lost, do not resend by yourself; it may start a second job. The Node client never sends `Detach` and ignores this event.
    - `ping`: ignore. Ignore any unknown `type`.
    - A stream that stops without `end` was cut off: report it, trust no partial result.
    - Decode the stream with `TextDecoder` and `{stream: true}`, so a multi-byte character split across chunks stays whole.

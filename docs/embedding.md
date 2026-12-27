@@ -87,7 +87,7 @@ The question is asked before the script runs. What the user sees depends on what
 
 ## Audit
 
-One request entry per request (including requests refused at prepare, which the core audits) and one command entry per executed command, with its resolved arguments. A [detached](#background-runs) script has two request entries: one when it is handed over, with status 0 although nothing ran yet, and one for its later run. The default `LoggingAuditor` writes them through `System.Logger` named `besh.audit` at INFO, escaping and truncating untrusted text; entries vanish if that logger is set above INFO, and resolved arguments are logged verbatim, so a host that passes secrets as arguments should supply its own:
+One request entry per request (including requests refused at prepare, which the core audits) and one command entry per executed command, with its resolved arguments. A [detached](#background-runs) script has two request entries: one with status 0 when it is ready to be handed over, although nothing ran yet (it stays if your `Detacher` then fails), and one for its later run. The default `LoggingAuditor` writes them through `System.Logger` named `besh.audit` at INFO, escaping and truncating untrusted text; entries vanish if that logger is set above INFO, and resolved arguments are logged verbatim, so a host that passes secrets as arguments should supply its own:
 
 ```java
 static class StdoutAuditor implements Auditor {
@@ -240,7 +240,8 @@ interface JobStore {
 
 /**
  * Runs detached scripts, two at a time. Waiting jobs are only in memory, so a restart loses them. It does NOT refuse
- * duplicates: a request that a client repeats becomes a second job.
+ * duplicates: a request that a client repeats becomes a second job. It has no limit per user either: one user can fill
+ * the queue, and everyone else then gets a 500.
  */
 static class BackgroundJobs implements Detacher, AutoCloseable {
     private final ShellService shell; // same commands, policy and authorizer as the shell that serves the requests
@@ -327,10 +328,10 @@ Besh besh = Besh.http(shell).authenticator(authenticator).detacher(jobs);
 ```
 
 - **Same commands, `ParsePolicy` and authorizer in both shells.** The job is planned again by its own shell, and the confirmation covers whatever that plan asks. Share the `Auditor` too, and the `FileStager` if scripts write staged files (`> name`).
-- **Limits.** The request is planned under the limits of the shell that serves it, and the job under those of its own. Set none of the job's lower, or a job can be refused after the client got its id. The job's call to `Shell.run` [does not limit output or concurrency](#limits): bound the output in the `ResultSink`, as above, and the number of waiting jobs, because a detached request stops counting against its user once `detach` returns.
+- **Limits.** The request is planned under the limits of the shell that serves it, and the job under those of its own. Set none of the job's lower, or a job can be refused after the client got its id. The job's call to `Shell.run` [does not limit output or concurrency](#limits): bound the output in the `ResultSink`, as above, and the number of waiting jobs, because a detached request stops counting against its user once `detach` returns. Limit the waiting jobs of each user too, or one user can fill the queue for all.
 - **Cancelling.** Interrupt the thread that called `run`, for example with `cancel(true)` on the `Future` that `submit` returns, or return true from `ResultSink.cancelled()`.
 - **A command that ignores the interrupt goes on** under the default `SyncExecutor`, and `run` returns only when it ends. `VirtualThreadExecutor` abandons it after 5 s. A long command should check `isCancelled()`.
-- **Thread state.** A [`ContextPropagator`](#thread-context-and-transactions-d13) captures the state of the thread that calls `run`, here a worker, not the request thread. Set up what the job needs, such as the tenant, on the worker first.
+- **Thread state.** A [`ContextPropagator`](#thread-context-and-transactions-d13) captures the state of the thread that calls `run`, here a worker, not the request thread. Set up what the job needs, such as the tenant, on the worker first, and clear it in a `finally`: the next job on that thread may be another user's.
 
 ## Proxies and buffering (U5)
 

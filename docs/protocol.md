@@ -118,7 +118,7 @@ With `Detach: true` the server checks the script like any other, 403 and 428 inc
 
 - A server whose host does not run scripts in the background answers 400 with `where` = `header`.
 - A script that uses `@path`, as input or as output, is a 400 with `where` = `script` at the first one: file handles expire before a job may start.
-- A client that gets no `detached` event does not know whether the job was accepted. Sending the request again may start a second job, so ask the user first.
+- After a 4xx nothing was queued. After any other answer without a `detached` event, the client does not know whether the job was accepted. Sending the request again may start a second job, so ask the user first.
 
 ## Events
 

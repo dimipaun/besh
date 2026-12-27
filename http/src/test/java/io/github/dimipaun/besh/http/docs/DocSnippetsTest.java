@@ -1,6 +1,7 @@
 package io.github.dimipaun.besh.http.docs;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.dimipaun.besh.Shell;
 import io.github.dimipaun.besh.api.Accepts;
@@ -11,6 +12,7 @@ import io.github.dimipaun.besh.api.Input;
 import io.github.dimipaun.besh.api.InputKind;
 import io.github.dimipaun.besh.api.Output;
 import io.github.dimipaun.besh.api.OutputKind;
+import io.github.dimipaun.besh.api.Completion;
 import io.github.dimipaun.besh.api.Context;
 import io.github.dimipaun.besh.api.Record;
 import io.github.dimipaun.besh.api.ResultSink;
@@ -47,7 +49,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -352,7 +357,8 @@ class DocSnippetsTest {
 
     /**
      * Runs detached scripts, two at a time. Waiting jobs are only in memory, so a restart loses them. It does NOT refuse
-     * duplicates: a request that a client repeats becomes a second job.
+     * duplicates: a request that a client repeats becomes a second job. It has no limit per user either: one user can fill
+     * the queue, and everyone else then gets a 500.
      */
     static class BackgroundJobs implements Detacher, AutoCloseable {
         private final ShellService shell; // same commands, policy and authorizer as the shell that serves the requests
@@ -456,6 +462,46 @@ class DocSnippetsTest {
             assertThat(queued).contains("{\"type\":\"detached\",\"id\":\"" + job.id() + "\"}").doesNotContain("removed");
             assertThat(job).isEqualTo(new Saved(job.id(), "alice", "{\"line\":\"removed 5\"}\n", 0));
         }
+    }
+
+    @Test
+    void theQueueOfTheExampleIsBoundedAndACancelledJobIsSavedWithoutTheInterrupt() throws Exception {
+        var running = new CountDownLatch(2);
+        ShellService untilInterrupted = new ShellService() {
+            @Override
+            public void run(String user, String script, Map<String, Object> vars, Map<String, String> files,
+                    Set<String> flags, boolean confirmed, ResultSink sink) {
+                running.countDown();
+                try {
+                    new CountDownLatch(1).await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt(); // as Shell.run leaves it
+                }
+            }
+
+            @Override
+            public Prepared prepare(String user, String script, Map<String, Object> vars, Map<String, String> files,
+                    Set<String> flags, boolean confirmed) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public Completion complete(String user, String line, int cursor, Map<String, Object> vars) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        var interruptedInSave = new LinkedBlockingQueue<Boolean>();
+        try (var jobs = new BackgroundJobs(untilInterrupted,
+                (id, user, output, status) -> interruptedInSave.add(Thread.currentThread().isInterrupted()))) {
+            for (int i = 0; i < 102; i++) { // two run and a hundred wait
+                jobs.detach("alice", "x", Map.of(), Set.of());
+            }
+            assertThatThrownBy(() -> jobs.detach("bob", "x", Map.of(), Set.of()))
+                    .isInstanceOf(RejectedExecutionException.class);
+            assertThat(running.await(40, TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(interruptedInSave.poll(40, TimeUnit.SECONDS)).isFalse();
+        assertThat(interruptedInSave.poll(40, TimeUnit.SECONDS)).isFalse();
     }
 
     @Test
