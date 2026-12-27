@@ -77,7 +77,8 @@ public final class Planner {
      * Plans as {@link #plan(String, Node.Script)} does, then binds the arguments known before the run. An argument
      * error is {@link Plan.Invalid} at its command, for every command, and comes only after the whole script was
      * authorized and checked (F50). A {@link ConfirmWhen} command gets an item when its bound options ask, or may
-     * ask once the computed arguments are known.
+     * ask once the computed arguments are known, and also when the authorizer refuses its arguments, which binds
+     * nothing and is no error: the authorizer may allow them when the confirmed request is planned afresh (D28).
      *
      * @param user the authenticated user
      * @param script the parsed script
@@ -102,14 +103,18 @@ public final class Planner {
             // stands in for a prompt that is unknown, misleading or too long
             String fallback = info.confirmPrompt()
                     .orElse(name + ": arguments are computed while running; it may need confirmation");
+            String pastLimit = fallback;
             Optional<String> prompt = Optional.empty();
             Optional<List<Object>> known = args.known(c);
             if (known.isPresent()) {
                 try {
                     List<Object> list = Objects.requireNonNull(registry.rewrite(name, known.get()));
-                    if (mayRun(user, name, list)) { // if not, the run refuses it (D28)
+                    if (mayRun(user, name, list)) {
                         ShellCommand bound = registry.instantiate(name, list);
                         if (confirmsWhen) prompt = ask(bound, fallback);
+                    } else if (confirmsWhen) { // the authorizer may allow it when the confirmed request arrives (D28)
+                        pastLimit = info.confirmPrompt().orElse(name + ": it may need confirmation");
+                        prompt = Optional.of(pastLimit);
                     }
                 } catch (RuntimeException e) {
                     return new Plan.Invalid(name + ": " + explain(name, e), c.position());
@@ -136,7 +141,7 @@ public final class Planner {
                 if (promptBytes <= limits.maxOutputBytes()) {
                     promptBytes += prompt.get().getBytes(StandardCharsets.UTF_8).length;
                 }
-                if (promptBytes > limits.maxOutputBytes()) prompt = Optional.of(fallback);
+                if (promptBytes > limits.maxOutputBytes()) prompt = Optional.of(pastLimit);
             }
             prompt.or(info::confirmPrompt).ifPresent(text -> {
                 confirms.add(new Item(Item.Kind.CONFIRM, name, text));

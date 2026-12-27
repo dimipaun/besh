@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 
 class EarlyBindingTest {
     private static final String GENERIC = "co: arguments are computed while running; it may need confirmation";
+    private static final String REFUSED = "co: it may need confirmation";
 
     @BeforeEach
     void resetPositions() { Fx.reset(); }
@@ -166,17 +167,44 @@ class EarlyBindingTest {
     }
 
     @Test
-    void aRefusedOrThrowingArgumentCheckBindsNothingAndPlanningGoesOn() {
-        binds = a -> false;
+    void aRefusedOrThrowingArgumentCheckBindsNothingButAsksAllTheSame() {
+        binds = a -> { throw new AssertionError("nothing may be bound"); };
+        prompt = a -> { throw new AssertionError("confirmPrompt() may not be asked"); };
         for (boolean throwing : new boolean[] {false, true}) {
             may = (n, a) -> {
                 if (throwing) throw new IllegalStateException("secret");
                 return false;
             };
+            Command refused = cmd("alias", lit("--remove"), lit("7"));
+            Command other = cmd("ok", lit("7"));
             Command after = cmd("wipe");
-            assertThat(plan(new Args(), cmd("co", lit("--remove"), lit("7")), after)).isEqualTo(ok(after, "Wipe everything?"));
+            assertThat(plan(new Args(), refused, other, after)).isEqualTo(new Plan.Ok(
+                    List.of(new Item(Item.Kind.CONFIRM, "co", REFUSED), new Item(Item.Kind.CONFIRM, "wipe", "Wipe everything?")),
+                    Set.of(refused.position(), after.position()), Set.of()));
             assertThat(bound).isEmpty();
         }
+    }
+
+    /** The confirmed request is planned afresh, so a command the authorizer allows only then must have been shown (D28). */
+    @Test
+    void aCommandRefusedAtFirstAndAllowedOnTheConfirmedRequestIsShownBothTimes() {
+        Command company = cmd("co", lit("--remove"), lit("5"));
+        Command wipe = cmd("wipe");
+        for (boolean allowed : new boolean[] {false, true}) {
+            may = (n, a) -> allowed || !n.equals("co");
+            Plan.Ok ok = (Plan.Ok) plan(new Args(), company, wipe);
+            assertThat(ok.confirmations()).extracting(Item::prompt)
+                    .containsExactly(allowed ? "Remove 5?" : REFUSED, "Wipe everything?");
+            assertThat(ok.asked()).containsExactlyInAnyOrder(company.position(), wipe.position());
+        }
+    }
+
+    @Test
+    void aRefusedCommandKeepsItsTextPastTheOutputLimitAndCountsTowardIt() {
+        maxOutputBytes = REFUSED.length();
+        may = (n, a) -> !a.contains("no");
+        Plan.Ok ok = (Plan.Ok) plan(new Args(), cmd("co", lit("no")), cmd("co", lit("--remove"), lit("7")), cmd("co", lit("no")));
+        assertThat(ok.confirmations()).extracting(Item::prompt).containsExactly(REFUSED, GENERIC, REFUSED);
     }
 
     @Test
