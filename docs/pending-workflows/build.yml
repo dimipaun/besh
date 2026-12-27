@@ -21,10 +21,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      # NodeClientE2ETest runs the example client (Node 22+); with CI=true it fails if node is missing.
+      # NodeClientE2ETest runs the example client (Node 22.13+); with CI=true it fails if node is missing.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-          package-manager-cache: false # the example client has no lockfile to cache; a future packageManager field must not switch caching on in a release job
+          package-manager-cache: false # as in release.yml
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - run: ./gradlew build
