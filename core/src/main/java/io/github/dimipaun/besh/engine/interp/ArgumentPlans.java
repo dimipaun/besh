@@ -25,8 +25,8 @@ public final class ArgumentPlans {
     private final Set<Position> inBlocks;
     private final Session session;
     private final Run run;
-    /** What the request's variables charge while an expansion runs, as they do at run time; negative if they do not fit. */
-    private final long held;
+    /** Whether the request's variables fit the budget; if not, the run fails before its first command. */
+    private final boolean fits;
 
     private ArgumentPlans(Interpreter interpreter, Interpreter.Request request, Set<String> bound, Set<Position> inBlocks) {
         this.request = request;
@@ -34,8 +34,8 @@ public final class ArgumentPlans {
         this.inBlocks = Set.copyOf(inBlocks);
         this.session = new Session(interpreter, request);
         Store store = new Store(session.budget);
-        this.held = load(store) ? store.charged() : -1;
-        store.close(); // the variables stay readable; each expansion charges them again
+        this.fits = load(store);
+        store.close(); // the variables stay readable, uncharged: the run may free any of them by reassigning it
         this.run = new Run(session, store, null, 0, 0); // only a command substitution writes output, and none is expanded
     }
 
@@ -111,7 +111,7 @@ public final class ArgumentPlans {
     }
 
     private Optional<List<Object>> expand(List<Word> words) {
-        if (held < 0 || !session.budget.tryCharge(held)) {
+        if (!fits) {
             return Optional.empty();
         }
         try {
@@ -120,7 +120,6 @@ public final class ArgumentPlans {
             return Optional.empty();
         } finally {
             run.ex.releaseTo(0);
-            session.budget.release(held);
         }
     }
 

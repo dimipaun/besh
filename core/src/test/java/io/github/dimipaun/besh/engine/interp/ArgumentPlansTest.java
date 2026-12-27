@@ -170,15 +170,18 @@ class ArgumentPlansTest {
     }
 
     @Test
-    void theRequestVariablesCountAgainstTheExpansion() {
-        k.limits = DefaultLimits.builder().maxVariableBytes(3000).build();
-        vars.put("big", "z".repeat(1500));
-        Command c = parse("cmd \"$big.\"");
+    void aVariableTheScriptReassignsDoesNotCrowdOutTheExpansion() {
+        k.limits = DefaultLimits.builder().maxVariableBytes(1_000_000).build();
+        String y = "y".repeat(200_000);
+        vars.putAll(Map.of("other", "z".repeat(500_000), "y", y, "x", "--force"));
+        Command c = parse("cmd --company=$other \"$y.\" $x");
+        ArgumentPlans plans = ArgumentPlans.of(k.interpreter(), request(Set.of()), Set.of("other"), Set.of());
 
-        assertThat(plans(Set.of()).known(c)).isEmpty();
-        assertClean();
-        k.run(vars, Set.of(), c);
-        assertThat(k.errs).singleElement().asString().endsWith("variable exceeds the size limit");
+        assertThat(plans.computed(c)).containsExactly(c.args().get(0));
+        assertThat(plans.standIn(c, "<computed>")).contains(List.of("--company=<computed>", y + ".", "--force"));
+        k.run(vars, Set.of(), set("other", lit("1")), c); // the run frees the old value, so it has the room
+        assertThat(k.errs).isEmpty();
+        assertThat(got).containsExactly("--company=1", y + ".", "--force");
     }
 
     @Test
