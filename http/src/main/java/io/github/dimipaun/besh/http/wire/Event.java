@@ -21,7 +21,7 @@ public sealed interface Event {
     }
 
     /**
-     * An error message.
+     * A message from the error channel, not always an error: {@code time} sends the elapsed time.
      *
      * @param message the message
      */

@@ -415,7 +415,7 @@ class DocSnippetsTest {
 
         @Override
         public void error(String message) {
-            add("error: " + message);
+            add("err: " + message);
         }
 
         @Override

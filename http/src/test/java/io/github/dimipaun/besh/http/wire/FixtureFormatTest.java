@@ -23,7 +23,7 @@ class FixtureFormatTest {
     static final List<String> NAMES = List.of("01-run", "02-missing-file", "03-missing-var", "04-confirm",
             "05-syntax-error", "06-render-text", "07-complete", "08-cancel", "09-download", "10-unauthenticated",
             "11-denied", "12-bad-var", "13-cross-origin", "14-invalid-handle", "15-too-large", "16-too-many", "17-ping",
-            "18-confirm-option", "19-detach", "20-repeat");
+            "18-confirm-option", "19-detach", "20-repeat", "21-background");
     /** The status of every exchange, pinned so that editing a fixture's status fails here. */
     static final Map<String, List<Integer>> STATUSES = Map.ofEntries(
             Map.entry("01-run", List.of(200)), Map.entry("02-missing-file", List.of(428, 200)),
@@ -35,7 +35,8 @@ class FixtureFormatTest {
             Map.entry("13-cross-origin", List.of(403, 400)), Map.entry("14-invalid-handle", List.of(400, 428)),
             Map.entry("15-too-large", List.of(413)), Map.entry("16-too-many", List.of(429)),
             Map.entry("17-ping", List.of(200)), Map.entry("18-confirm-option", List.of(200, 428, 200, 400)),
-            Map.entry("19-detach", List.of(428, 200, 400)), Map.entry("20-repeat", List.of(428, 200, 409)));
+            Map.entry("19-detach", List.of(428, 200, 400)), Map.entry("20-repeat", List.of(428, 200, 409)),
+            Map.entry("21-background", List.of(428, 200, 400, 400)));
     static final Set<String> HEADERS = Set.of("Var", "File", "Set", "Confirm", "Render", "Complete", "Detach");
     static final Pattern PLACEHOLDER = Pattern.compile("<(upload-url|download-url|token)(:\\d+)?>");
     /** Response field that may hold each placeholder kind. */

@@ -1,0 +1,43 @@
+# 21-background: a script that ends in '&' runs in the background, like one with Detach. It is confirmed first, then the host answers with its id for the job, and nothing runs in the request. An '&' after several statements is a 400, and so is an @path.
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+company --remove 101 &
+<<< 428
+Content-Type: application/json
+
+{"missing":[{"kind":"confirm","name":"company","prompt":"Remove company 101?","token":"<token>"}]}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+Confirm: <token>
+
+company --remove 101 &
+<<< 200
+Content-Type: application/x-ndjson
+
+{"type":"detached","id":"job-1"}
+{"type":"end","status":0,"vars":{}}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+users; users &
+<<< 400
+Content-Type: application/json
+
+{"error":"'&' runs one command in the background; it cannot follow several","where":"script","line":1,"column":14}
+>>> POST /besh
+Content-Type: application/x-besh
+Authorization: Bearer test-token-not-secret
+
+
+cat @./users.csv &
+<<< 400
+Content-Type: application/json
+
+{"error":"a detached script cannot use @path","where":"script","line":1,"column":5}
