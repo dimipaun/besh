@@ -4,13 +4,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.github.dimipaun.besh.Shell;
 import io.github.dimipaun.besh.api.ShellService;
 import io.github.dimipaun.besh.api.ShellService.Item;
 import io.github.dimipaun.besh.api.ShellService.Prepared;
+import io.github.dimipaun.besh.http.demo.Demo;
 import io.github.dimipaun.besh.http.protocol.response.NdjsonEventWriter;
 import io.github.dimipaun.besh.http.wire.Event;
 import io.github.dimipaun.besh.http.wire.EventSink;
+import io.github.dimipaun.besh.security.AllowListAuthorizer;
 import io.github.dimipaun.besh.security.DefaultLimits;
+import io.github.dimipaun.besh.spi.Auditor;
 import io.github.dimipaun.besh.spi.Detacher;
 import io.github.dimipaun.besh.spi.Limits;
 import java.time.Duration;
@@ -263,5 +267,136 @@ class DetachTest {
         assertThat(box[0].post("Detach: true\n\nx").status()).isEqualTo(200);
         assertThat(box[0].post("Detach: true\n\nx").status()).isEqualTo(200);
         assertThat(nested).containsExactly(429, 429, 429);
+    }
+
+    private void scriptError(Harness h, String body, String error, int line, int column) {
+        Harness.Result r = h.post(body);
+        assertThat(r.status()).as(body).isEqualTo(400);
+        assertThat(r.body()).isEqualTo("{\"error\":\"" + error + "\",\"where\":\"script\",\"line\":" + line
+                + ",\"column\":" + column + "}");
+        assertThat(jobs).isEmpty();
+        assertThat(h.service.prepareCalls).isZero();
+        assertThat(h.service.lastRun).isNull();
+    }
+
+    @Test
+    void aTrailingAmpersandIsTheSameRequestAsDetach() {
+        String headers = "Var: n=2\nVar: x=null\nSet: errexit\n";
+        Harness header = harness();
+        Harness.Result expected = header.post(headers + "Detach: true\n\npurge $n");
+        for (String body : List.of("\npurge $n &", "\npurge $n & # nightly\n", "Render: text\n\npurge $n &",
+                "Detach: true\n\npurge $n &")) {
+            Harness h = harness();
+            Harness.Result r = h.post(headers + body);
+            assertThat(r).as(body).isEqualTo(expected);
+            assertThat(h.service.lastPrepare).as(body).isEqualTo(header.service.lastPrepare);
+            assertThat(h.service.prepareCalls).isEqualTo(1);
+            assertThat(h.service.lastRun).as("nothing runs in the request").isNull();
+        }
+        assertThat(expected.status()).isEqualTo(200);
+        assertThat(header.service.lastPrepare.script()).isEqualTo("purge $n");
+        assertThat(jobs).as("one job per request").hasSize(5).containsOnly(jobs.getFirst());
+        assertThat(jobs.getFirst().script()).isEqualTo("purge $n");
+        assertThat(jobs.getFirst().flags()).containsExactly("errexit");
+    }
+
+    @Test
+    void theAuditIsTheSameForBothForms() {
+        List<String> audit = new ArrayList<>();
+        Shell shell = Shell.builder().command(Demo.Company.class).authorizer(AllowListAuthorizer.of("company"))
+                .auditor(new Auditor() {
+                    @Override public void request(RequestEntry e) {
+                        audit.add(e.user() + "|" + e.script() + "|" + e.status());
+                    }
+
+                    @Override public void command(CommandEntry e) {
+                        audit.add("command " + e.command());
+                    }
+                }).build();
+        Harness h = harness();
+        h.service.prepare = c -> shell.prepare(c.user(), c.script(), c.vars(), c.files(), c.flags(), c.confirmed());
+        List<List<String>> entries = new ArrayList<>();
+        for (String body : List.of("Detach: true\n\ncompany --remove 101", "\ncompany --remove 101 &")) {
+            audit.clear();
+            String token = token(h.post(body));
+            assertThat(h.post("Confirm: " + token + "\n" + body).status()).isEqualTo(200);
+            entries.add(List.copyOf(audit));
+        }
+        assertThat(entries.get(1)).isEqualTo(entries.get(0)).hasSize(2);
+        assertThat(entries.get(0).getLast()).isEqualTo("alice|company --remove 101|0");
+        assertThat(jobs).hasSize(2);
+    }
+
+    @Test
+    void aTokenIsGoodForBothBackgroundFormsAndNeverAcrossToTheForeground() {
+        String header = "Detach: true\n\npurge";
+        String ampersand = "\npurge &";
+        String foreground = "\npurge";
+        Harness h = harness();
+        needsConfirmation(h);
+        String fromHeader = "Confirm: " + token(h.post(header)) + "\n";
+        String fromAmpersand = "Confirm: " + token(h.post(ampersand)) + "\n";
+        String fromForeground = "Confirm: " + token(h.post(foreground)) + "\n";
+
+        token(h.post(fromHeader + foreground)); // each is asked again
+        token(h.post(fromAmpersand + foreground));
+        token(h.post(fromForeground + ampersand));
+        token(h.post(fromForeground + header));
+        assertThat(jobs).isEmpty();
+        assertThat(h.service.lastRun).isNull();
+
+        for (String body : List.of(fromHeader + ampersand, fromAmpersand + header, fromAmpersand + ampersand)) {
+            jobs.clear();
+            assertThat(h.post(body).status()).as(body).isEqualTo(200);
+            assertThat(jobs).singleElement().satisfies(j -> assertThat(j.script()).isEqualTo("purge"));
+        }
+        assertThat(h.service.lastRun).isNull();
+    }
+
+    @Test
+    void anAmpersandAfterSeveralStatementsIs400() {
+        String error = "'&' runs one command in the background; it cannot follow several";
+        scriptError(harness(), "\na; b &", error, 1, 6);
+        scriptError(harness(), "Var: n=1\n\na\nb &", error, 2, 3);
+        scriptError(harness(), "Detach: true\n\na; b &", error, 1, 6);
+        scriptError(new Harness(), "\na; b &", error, 1, 6); // before the missing detacher
+    }
+
+    @Test
+    void withoutADetacherAnAmpersandIs400() {
+        scriptError(new Harness(), "\npurge $n &", "background runs are not supported", 1, 10);
+        headerError(new Harness(), "Detach: true\n\nx &", "Detach is not supported", null);
+    }
+
+    @Test
+    void anInvalidFileHandleIsReportedBeforeTheAmpersand() {
+        for (Harness h : List.of(harness(), new Harness())) {
+            for (String script : List.of("a; b &", "a &")) {
+                Harness.Result r = h.post("File: ./a=https://evil.example/x\n\n" + script);
+                assertThat(r.status()).isEqualTo(400);
+                assertThat(r.json().get("where").asText()).isEqualTo("header");
+                assertThat(r.json().get("file").asText()).isEqualTo("./a");
+            }
+            assertThat(h.service.prepareCalls).isZero();
+        }
+        assertThat(jobs).isEmpty();
+    }
+
+    @Test
+    void aCompletionRequestKeepsItsAmpersand() {
+        for (Harness h : List.of(harness(), new Harness())) {
+            for (String script : List.of("us &", "a; us &")) {
+                assertThat(h.post("Complete: 2\n\n" + script).status()).isEqualTo(200);
+                assertThat(h.service.lastCompleteLine).isEqualTo(script);
+                assertThat(h.service.lastCompleteCursor).isEqualTo(2);
+            }
+            assertThat(h.service.prepareCalls).isZero();
+        }
+        assertThat(jobs).isEmpty();
+    }
+
+    @Test
+    void renderStaysRefusedWithDetachAlsoBeforeAnAmpersand() {
+        headerError(harness(), "Detach: true\nRender: text\n\nx &", "Detach cannot be combined with Complete or Render", 1);
     }
 }

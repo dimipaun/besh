@@ -34,7 +34,7 @@ public final class Besh implements AutoCloseable {
     private final Shell shell;
     private Authenticator authenticator;
     private RequestOptions options = RequestOptions.defaults();
-    private Detacher detacher; // null: Detach is refused
+    private Detacher detacher; // null: Detach and a trailing & are refused
     private JdkHttpTransport.Config transport = new JdkHttpTransport.Config(
             java.net.InetAddress.getLoopbackAddress(), 0, "/besh", 1 << 20, 256, 2);
     private String stagingPath = "/staging";
@@ -79,8 +79,9 @@ public final class Besh implements AutoCloseable {
     }
 
     /**
-     * Sets who takes over the scripts that clients send with {@code Detach: true}, to run them in the background.
-     * Without one, the default, that header is a 400. Read what {@link Detacher} asks of the host before setting it.
+     * Sets who takes over the scripts that clients send with {@code Detach: true} or that end in {@code &}, to run
+     * them in the background. Without one, the default, both are a 400. Read what {@link Detacher} asks of the host
+     * before setting it.
      *
      * @param d the detacher, or null for none
      * @return this
