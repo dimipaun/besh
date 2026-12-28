@@ -108,6 +108,11 @@ class ParserHeightTest {
     }
 
     @Test
+    void timeAddsOneLevelAndDoesNotHideItsBody() {
+        assertThat(ScriptParser.height(parse("time echo a"))).isEqualTo(ScriptParser.height(parse("echo a")) + 1);
+    }
+
+    @Test
     void theCeilingIs256() {
         assertThat(ScriptParser.MAX_TREE_HEIGHT).isEqualTo(256);
     }

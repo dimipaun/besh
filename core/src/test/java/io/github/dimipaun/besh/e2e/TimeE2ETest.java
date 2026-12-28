@@ -177,7 +177,7 @@ class TimeE2ETest {
         assertThat(s.errors).hasSize(2);
         // which of the two the executor says depends on whether it or the command sees the deadline first
         assertThat(s.errors.get(0)).isIn("execution time limit exceeded", "cancelled");
-        assertThat(s.errors.get(1)).matches(REAL);
+        assertThat(s.errors.get(1)).as("in seconds: the test ends within 30").matches("real [0-9]{1,2}\\.[0-9]{3}s");
     }
 
     // ---- what is timed, and where the message does not go
