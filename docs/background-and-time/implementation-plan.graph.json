@@ -77,7 +77,8 @@
           "core/src/main/java/io/github/dimipaun/besh/engine/interp/Run.java",
           "core/src/main/java/io/github/dimipaun/besh/complete/DefaultCompleter.java",
           "core/src/test/java/io/github/dimipaun/besh/e2e/TimeE2ETest.java",
-          "core/src/test/java/io/github/dimipaun/besh/complete/CompleterTest.java"
+          "core/src/test/java/io/github/dimipaun/besh/complete/CompleterTest.java",
+          "core/src/test/java/io/github/dimipaun/besh/lang/parse/ParseSupport.java"
         ]
       }
     },
@@ -98,7 +99,9 @@
           "docs/embedding.md",
           "docs/agents.md",
           "http/src/test/java/io/github/dimipaun/besh/http/docs/DocSnippetsTest.java",
-          "CHANGELOG.md"
+          "CHANGELOG.md",
+          "http/src/test/java/io/github/dimipaun/besh/http/e2e/FixtureReplayTest.java",
+          "docs/api.md"
         ]
       }
     },

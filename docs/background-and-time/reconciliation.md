@@ -41,8 +41,8 @@ Two capabilities that ship and are tested apart, as the spec has them. Neither n
 | F125 | Gap | background | The Node example has no case for a `detached` result, and it installs the published `besh-client` 0.2.0. It would print nothing for `cmd &`. | D42. |
 | F126 | Exists | background | The example sends `Render: text` with every script unless started with `--raw`. | Confirms the spec's rule to ignore `Render` with `&`. The answer holds no `out` event. |
 | F127 | Exists | background | `typedPaths` returns nothing for a line with a single `&`. For `cat @./f &` the server answers 400 before it asks for a file. | No change to `client/src/typed.ts`, as the spec says. Its test comment "a server lex error" becomes wrong and is corrected. |
-| F128 | Gap | background | A new protocol fixture must be listed in `FixtureFormatTest` and in `client/test/cases.mjs`, or both builds fail. | The fixture comes in a task after the server and the client parts. |
-| F129 | Gap | time | `Node` is sealed, and four `switch` statements have no default: `ScriptParser.children`, `Planner.walk`, `Needs.walk` and, with a default that refuses, `Run.eval`. | A node `Time` must be added to all four in one task. The compiler finds the first three; a test must cover `Run`. That the planner walks it is what keeps the commands behind `time` authorized. |
+| F128 | Gap | background | A new protocol fixture must be listed in `FixtureFormatTest` and in `client/test/cases.mjs`, and `FixtureReplayTest` counts the fixtures (`hasSize(20)`), or both builds fail. | The fixture comes in a task after the server and the client parts. |
+| F129 | Gap | time | `Node` is sealed, and four `switch` statements have no default: `ScriptParser.children`, `Planner.walk`, `Needs.walk` and, with a default that refuses, `Run.eval`. | A node `Time` must be added to all four in one task. The test helper `ParseSupport.sx` has a fifth such `switch`, without which no core test compiles. The compiler finds all but `Run`; a test must cover that one. That the planner walks it is what keeps the commands behind `time` authorized. |
 | F130 | Gap | time | `a \| time b` would look for a command `time` and answer "not available", which misleads. | Resolution: a parse error that says `time` goes before the whole pipeline. |
 | F131 | Exists | time | The spec's way to call a host's own `time` works: `'time' a` and `'time' a \| head` run the host command, as `'if'` does today. Only a quoted name alone in front of a pipe, `"time" \| head`, is refused, for every command (probed). | No new rule. The changelog names the quoted form. `ShellBuilder.build()` does not refuse a command named `time`, as it does not refuse one named `if`. |
 | F132 | Gap | time | The spec does not say what happens at a cancel or a timeout. | Resolution: the message comes with any status, 124 included, and after the pipeline's own messages. |
@@ -60,9 +60,10 @@ Completeness: the commands and boundaries come from the earlier plans and are re
 
 ## Resolutions on details
 
+- **Nothing before the `&`.** For a script that is only `&`, or only comments and then `&`, `Background.of` finds nothing, and the parser refuses it at the `&` with the third text below. No empty job is queued.
 - **Statements.** `a; b &` and `a` newline `b &` are refused. `a; &` and `a` newline `&` hold one statement and are accepted; Bash refuses them, but nothing is ambiguous.
 - **Texts.** At the `&`: "background runs are not supported" without a `Detacher`, and "'&' runs one command in the background; it cannot follow several" for several statements. Anywhere else, and in a direct call of `Shell`: "'&' is not allowed here; it can only end a script that a client sends".
-- **Order.** Several statements are reported before a missing `Detacher`. Both come before planning, like any syntax error, so neither tells anything about a denied command.
+- **Order.** Several statements are reported before a missing `Detacher`. Both come after the check of the `File` handles and before planning, where `protocol.md` ("Precedence") puts a script that does not parse, like any syntax error, so neither tells anything about a denied command.
 - **Audit.** The request entry has the script without the `&`, the same as for `Detach: true`. A script refused in the handler is not audited, the same as `Detach` without a `Detacher`.
 - **Time format.** `real `, the seconds with three decimals and a dot in every locale, then `s`.
 - **Release order.** Client 0.3.0 before server 0.4.0. An older client starts a job but does not show its id.
