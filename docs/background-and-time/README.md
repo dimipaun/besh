@@ -1,6 +1,6 @@
 # `&` and `time`: background jobs and timing at the prompt
 
-**Status: plan only; nothing is implemented; no task approved.**
+**Status: the owner approved every task on 2026-12-28; nothing is implemented yet.**
 
 - Owner: Dimi Paun
 - Date: 2026-12-28

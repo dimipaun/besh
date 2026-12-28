@@ -4,7 +4,7 @@ This plan builds [`spec.md`](spec.md) as amended by [`reconciliation.md`](reconc
 
 ## Status
 
-Nothing is implemented. **No task is approved**; each needs the owner's explicit go. The answers that shaped it: D41 (one pull request per task), D42 (the example is updated after client 0.3.0).
+**The owner approved every task on 2026-12-28**, on the condition that the reviews of these documents are finished, to be built by local agents. Nothing was implemented at that point. Releases and publishing stay with the owner. The answers that shaped it: D41 (one pull request per task), D42 (the example is updated after client 0.3.0).
 
 ## Conventions every part follows
 
@@ -78,7 +78,7 @@ public final class Background {
 - Files: `CORE/lang/ast/Node.java`, `CORE/lang/parse/Statements.java`, `CORE/lang/parse/ScriptParser.java`, `CORE/engine/plan/Planner.java`, `CORE/Needs.java`, `CORE/engine/interp/Run.java`, `CORE/complete/DefaultCompleter.java`, `CTEST/lang/parse/ParseSupport.java`, `CTEST/e2e/TimeE2ETest.java` (new), `CTEST/complete/CompleterTest.java`. More than five: the sealed `Node` forces them together (F129).
 - Reuses: `Run.exec`, which already turns an error into a status, so the message also comes after a failure; `DefaultCompleter.KEYWORDS`; the helpers of `CTEST/e2e/E2e.java`.
 - Interfaces, produced: `record Time(Node body, Position position) implements Node`. `body` is whatever `Statements.pipeline` returns.
-- Tests: `TimeE2ETest` goes through `Shell`, with one test each for a denied command, a `ConfirmWhen` command and an `@path` behind `time`. It matches the message with a pattern and never compares a duration.
+- Tests: `TimeE2ETest` goes through `Shell`, with one test each behind `time` for a denied command, a `ConfirmWhen` command, an `@path`, a missing variable under `nounset`, and a `ConfirmWhen` command inside `each { time ... }` whose option comes from a block variable: `Needs.walk` must pass `inBlock` on, or the run skips its check of computed options (F65). It matches the message with a pattern and never compares a duration.
 - Command: `./gradlew :core:test --tests '*TimeE2ETest' --tests '*CompleterTest'`
 - Red step: `time echo a` is "not available: time".
 - Depends on: T59 (both edit `Statements.java`, `DefaultCompleter.java` and `CompleterTest.java`).
