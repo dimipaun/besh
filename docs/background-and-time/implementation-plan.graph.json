@@ -1,0 +1,158 @@
+{
+  "schema_version": 3,
+  "plan": "docs/background-and-time/implementation-plan.md",
+  "stream": null,
+  "nodes": [
+    {
+      "id": "T59",
+      "title": "'&' as a token, and Background",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/lang/Token.java",
+          "core/src/main/java/io/github/dimipaun/besh/lang/lex/Lexer.java",
+          "core/src/main/java/io/github/dimipaun/besh/lang/parse/Statements.java",
+          "core/src/main/java/io/github/dimipaun/besh/lang/parse/Background.java",
+          "core/src/main/java/io/github/dimipaun/besh/complete/DefaultCompleter.java",
+          "core/src/test/java/io/github/dimipaun/besh/lang/lex/LexerRobustnessTest.java",
+          "core/src/test/java/io/github/dimipaun/besh/lang/parse/BackgroundTest.java",
+          "core/src/test/java/io/github/dimipaun/besh/complete/CompleterTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T60",
+      "title": "The handler runs 'cmd &' in the background",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "http/src/main/java/io/github/dimipaun/besh/http/protocol/request/DefaultProtocolHandler.java",
+          "http/src/main/java/io/github/dimipaun/besh/http/Besh.java",
+          "core/src/main/java/io/github/dimipaun/besh/spi/Detacher.java",
+          "http/src/test/java/io/github/dimipaun/besh/http/protocol/request/DetachTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T61",
+      "title": "The client reports a job it did not ask for",
+      "run": null,
+      "version": null,
+      "size": 0.5,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "client/src/client.ts",
+          "client/test/detach.test.mjs",
+          "client/test/typed.test.mjs",
+          "client/README.md",
+          "client/CHANGELOG.md"
+        ]
+      }
+    },
+    {
+      "id": "T63",
+      "title": "The time keyword",
+      "run": null,
+      "version": null,
+      "size": 1.5,
+      "tier": "medium",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "core/src/main/java/io/github/dimipaun/besh/lang/ast/Node.java",
+          "core/src/main/java/io/github/dimipaun/besh/lang/parse/Statements.java",
+          "core/src/main/java/io/github/dimipaun/besh/lang/parse/ScriptParser.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/plan/Planner.java",
+          "core/src/main/java/io/github/dimipaun/besh/Needs.java",
+          "core/src/main/java/io/github/dimipaun/besh/engine/interp/Run.java",
+          "core/src/main/java/io/github/dimipaun/besh/complete/DefaultCompleter.java",
+          "core/src/test/java/io/github/dimipaun/besh/e2e/TimeE2ETest.java",
+          "core/src/test/java/io/github/dimipaun/besh/complete/CompleterTest.java"
+        ]
+      }
+    },
+    {
+      "id": "T62",
+      "title": "The fixture, the documents and the changelog",
+      "run": null,
+      "version": null,
+      "size": 1,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "docs/protocol/fixtures/21-background.txt",
+          "http/src/test/java/io/github/dimipaun/besh/http/wire/FixtureFormatTest.java",
+          "client/test/cases.mjs",
+          "docs/protocol.md",
+          "docs/embedding.md",
+          "docs/agents.md",
+          "http/src/test/java/io/github/dimipaun/besh/http/docs/DocSnippetsTest.java",
+          "CHANGELOG.md"
+        ]
+      }
+    },
+    {
+      "id": "T64",
+      "title": "The example shows the job",
+      "run": null,
+      "version": null,
+      "size": 0.5,
+      "tier": "small",
+      "footprint": {
+        "prediction": true,
+        "paths": [
+          "examples/node/besh.mjs",
+          "examples/node/besh.test.mjs",
+          "examples/node/package.json",
+          "examples/node/package-lock.json",
+          "examples/node/README.md"
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "task": "T60",
+      "needs": "T59",
+      "reason": "it calls Background.of, and its tests need the real answers"
+    },
+    {
+      "task": "T63",
+      "needs": "T59",
+      "reason": "both edit Statements.java, DefaultCompleter.java and CompleterTest.java"
+    },
+    {
+      "task": "T62",
+      "needs": "T60",
+      "reason": "the demo host replays the fixture"
+    },
+    {
+      "task": "T62",
+      "needs": "T61",
+      "reason": "the client replays the fixture"
+    },
+    {
+      "task": "T62",
+      "needs": "T63",
+      "reason": "the documents describe time"
+    },
+    {
+      "task": "T64",
+      "needs": "T61",
+      "reason": "the example runs the published client"
+    }
+  ],
+  "decoupling": [],
+  "contract_changes": []
+}
