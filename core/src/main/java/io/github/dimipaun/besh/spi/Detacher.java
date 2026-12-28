@@ -48,7 +48,7 @@ public interface Detacher {
      * queued the job.
      *
      * @param user the authenticated user
-     * @param script the script text
+     * @param script the script text; one that the client ended in {@code &} comes without it
      * @param vars the script variables, unmodifiable; values may be null
      * @param flags the client's own flags, such as {@code errexit}, without {@link ShellService#DETACH}
      * @return the host's id for the job, sent to the client; never null or blank
