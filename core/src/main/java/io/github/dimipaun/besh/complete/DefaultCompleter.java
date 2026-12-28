@@ -75,6 +75,7 @@ public final class DefaultCompleter implements Completer {
             return NONE; // unterminated quote or bracket before the word: no sensible context
         }
         head.removeIf(t -> t.type() == Type.EOF || t.type() == Type.COMMENT);
+        if (head.stream().anyMatch(t -> t.type() == Type.AMPERSAND)) return NONE; // nothing can follow a single '&'
         if (!word.isEmpty() && "\"'".indexOf(word.charAt(0)) >= 0) return NONE; // inside a quote
         boolean afterRedirect = !head.isEmpty() && switch (head.get(head.size() - 1).type()) {
             case REDIRECT_OUT, REDIRECT_IN, REDIRECT_APPEND -> true;

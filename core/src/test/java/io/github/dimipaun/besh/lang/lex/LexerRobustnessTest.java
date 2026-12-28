@@ -79,9 +79,8 @@ class LexerRobustnessTest {
     @Test
     void ampersandAndPipe() {
         assertThat(show("a && b")).containsExactly("WORD:a", "AND_IF:&&", "WORD:b");
-        assertThat(fail("a & b").getMessage()).contains("background");
-        assertThat(fail("a |& b").getMessage()).contains("background");
-        assertThat(fail("a |& b").position().column()).isEqualTo(4);
+        assertThat(show("a & b")).containsExactly("WORD:a", "AMPERSAND:&", "WORD:b");
+        assertThat(show("a |& b")).containsExactly("WORD:a", "PIPE:|", "AMPERSAND:&", "WORD:b");
     }
 
     @Test
