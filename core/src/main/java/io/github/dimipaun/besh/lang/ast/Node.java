@@ -51,6 +51,9 @@ public sealed interface Node {
 
     record While(Node condition, Script body, Position position) implements Node {}
 
+    /** The {@code time} keyword in front of {@code body}: a pipeline, or whatever else may stand in its place. */
+    record Time(Node body, Position position) implements Node {}
+
     /** A word is a sequence of parts that concatenate. */
     record Word(List<WordPart> parts, Position position) implements Node {
         public Word { parts = List.copyOf(parts); }

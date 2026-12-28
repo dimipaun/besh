@@ -69,6 +69,15 @@ class CompleterTest {
     }
 
     @Test
+    void timeIsFollowedByACommand() {
+        assertThat(texts("time ")).containsExactly("echo", "grep", "list-users");
+        for (String s : List.of("time g", "echo hi; time g", "if time g", "time echo hi | g")) {
+            assertThat(texts(s)).as(s).containsExactly("grep");
+        }
+        assertThat(texts("time list-users --role ")).containsExactly("admin", "user");
+    }
+
+    @Test
     void nothingAfterASingleAmpersand() {
         for (String s : List.of("echo hi & ", "echo hi & g", "echo hi &g", "list-users & -", "list-users --role & ",
                 "echo & $o", "echo & @f", "echo hi & echo; g")) {

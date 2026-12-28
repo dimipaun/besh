@@ -55,6 +55,7 @@ final class Needs {
             case If i -> { walk(i.condition(), inBlock); walk(i.then(), inBlock); walk(i.orElse(), inBlock); }
             case For f -> { bound.add(f.variable()); f.items().forEach(x -> walk(x, inBlock)); walk(f.body(), inBlock); }
             case While w -> { walk(w.condition(), inBlock); walk(w.body(), inBlock); }
+            case Time t -> walk(t.body(), inBlock);
             case Word w -> w.parts().forEach(x -> walk(x, inBlock));
             case DoubleQuoted d -> d.parts().forEach(x -> walk(x, inBlock));
             case CommandSubstitution s -> walk(s.body(), inBlock);
