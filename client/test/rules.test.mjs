@@ -151,7 +151,7 @@ test('rule 8: a 200 of another content type is cut off', async (t) => {
 });
 
 test('rule 9: the chunks do not matter, and unknown events and what follows end are ignored', async () => {
-  const text = '{"type":"ping"}\n{"type":"news"}\n{"type":"detached","id":"j"}\n{"type":"candidate","text":"a","description":""}\n'
+  const text = '{"type":"ping"}\n{"type":"news"}\n{"type":"candidate","text":"a","description":""}\n'
     + '{"type":"localFile"}\n{"type":"out","record":{"s":"ž😀"}}\n{"type":"end","status":2,"vars":{}}\nnot json\n{"type":"out","record":{}}';
   const bodies = [text, JSON.stringify(END), JSON.stringify(END).slice(0, -1)];
   // Not over HTTP, which joins small chunks.

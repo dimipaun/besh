@@ -209,7 +209,7 @@ export class BeshClient {
             if (typed?.targets.has(name)) reason = await files!.download(name, download, context);
             else if (untyped++ >= MAX_SKIPPED) return undefined;
             outcomes.set(name, reason === undefined ? { name, saved: true } : { name, saved: false, reason });
-          } else if (event.type === 'detached' && flags.detach) return { kind: 'detached', id: event.id };
+          } else if (event.type === 'detached') return { kind: 'detached', id: event.id };
           else if (event.type === 'end') {
             if (flags.detach) return cutOff(call, NO_JOB);
             vars.replace(event.vars);

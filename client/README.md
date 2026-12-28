@@ -131,7 +131,7 @@ if (result.started) console.log('It may have run. Check before you run it again.
 - A storage server that sends a file compressed (`Content-Encoding`) gives `the download failed`.
 - A server that ends a download early without having sent its length cannot be noticed: the file is then saved incomplete.
 - On a disk without hard links, a new file gives `it cannot be written`.
-- A background job (`detach: true`) cannot use files: the server refuses `@path` there.
+- A background job (`detach: true`, or a script that ends in `&`) cannot use files: the server refuses `@path` there.
 - It is not tested on Windows.
 
 ## In a browser
@@ -173,7 +173,7 @@ A complete page. Serve the package's `dist` folder, here as `/besh-client/`, and
         confirm: (items) => window.confirm(items.map(({ prompt }) => prompt).join('\n')),
       });
       if (result.kind === 'end') print(`Finished with status ${result.status}.`);
-      else print(`${result.kind}: ${result.error ?? result.reason ?? result.body ?? ''}`);
+      else print(`${result.kind}: ${result.error ?? result.reason ?? result.body ?? result.id ?? ''}`);
       if (result.started) print('It may have run. Check before you run it again.');
     } catch (error) {
       print(`Error: ${error.message}`);
@@ -192,7 +192,7 @@ A complete page. Serve the package's `dist` folder, here as `/besh-client/`, and
 | `kind` | What happened | Send it again? |
 | --- | --- | --- |
 | `end` | The script ran. `status` is 0 when it succeeded, `vars` holds its variables, and `skippedFiles` names the files it wrote with `> @path` that were not saved: all of them without the `files` option. With that option, `files` says for each one whether it was saved, and why not. | Not needed. After another `status`, a part of it may have taken effect: check first. The same goes for a file that was not saved: running the script again repeats everything it does. |
-| `detached` | The server accepted the script as a background job. `id` is its name for the job. | No, that can start a second job. |
+| `detached` | The server accepted the script as a background job, because of `detach: true` or because the script ends in `&`. `id` is its name for the job. `&` needs besh 0.4.0 or later: an older server refuses it with a 400. | No, that can start a second job. |
 | `refused`, `started: false` | The server said no and nothing ran. `httpStatus` and `body` say why; `error`, `where`, `line`, `column`, `denied`, `variable` and `retryAfter` are there when the server gave them. | Yes, once you have fixed the cause. After a 429, wait `retryAfter` seconds. |
 | `refused`, `started: true` | The server, or a proxy before it, failed (a 5xx), or the browser sent the request twice and the server refused the second one (a 409, see below). | **Not by yourself.** The script may have run: check first. |
 | `declined` | Your `confirm` did not return `true`, your `variable` returned `undefined`, there is no such callback, or the server kept asking. Nothing ran. | Yes, if the user wants to. |
@@ -205,7 +205,7 @@ A complete page. Serve the package's `dist` folder, here as `/besh-client/`, and
 
 `run` rejects when you use it wrongly, for example for a second script while one is running, and when one of your callbacks throws. An error from `onOut`, `onErr` or `overwrite` comes after the script started, so check before you send it again.
 
-**A background job without an answer.** When a run with `detach: true` ends as `cutOff`, or as anything else with `started: true`, the job may exist. List the jobs on your server before you send it again.
+**A background job without an answer.** When a run with `detach: true`, or of a script that ends in `&` (besh 0.4.0 or later), ends as `cutOff`, or as anything else with `started: true`, the job may exist. List the jobs on your server before you send it again.
 
 **`cutOff` when nothing ran.** A redirect to a login page, an origin the server does not allow and a failed CORS preflight all look like a lost connection. If every run ends as `cutOff`, check these first.
 
