@@ -72,8 +72,18 @@ test('a detached run is cancelled like any other', async (t) => {
   assert.deepEqual(await client.run('x', options), { kind: 'cancelled', started: true });
 });
 
-test('a normal run sends no Detach and ignores a detached event', async (t) => {
-  const { fk, client } = await start(t, [answer(200, [JOB, END])]);
+test('a script that ends in & is detached without the option, as soon as the event arrives', { timeout: 5000 }, async (t) => {
+  const silent = answer(200, (async function* () { yield text(JOB); await new Promise(() => {}); })());
+  for (const exchange of [answer(200, [JOB, END]), silent]) {
+    const { fk, client } = await start(t, [missing({ kind: 'variable', name: 'b' }), exchange]);
+    assert.deepEqual(await client.run('x &', { variable: () => 5 }), detached);
+    assert.deepEqual(fk.posts.map(({ body }) => body), ['Var: a=1\n\nx &', 'Var: a=1\nVar: b=5\n\nx &']);
+    assert.deepEqual(client.vars, { a: 1 });
+  }
+});
+
+test('a normal run sends no Detach, and without a detached event it is an end', async (t) => {
+  const { fk, client } = await start(t, [answer(200, [END])]);
   assert.deepEqual(await client.run('x', { detach: false }), { kind: 'end', status: 0, vars: { a: 2 }, skippedFiles: [] });
   assert.equal(fk.posts[0].body, 'Var: a=1\n\nx');
 });

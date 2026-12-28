@@ -31,7 +31,7 @@ describe('typed @ paths: faithful to the server lexer', () => {
     assert.deepEqual(T("echo 'a @b"), none);
     assert.deepEqual(T('echo $(a] @b'), none);
     assert.deepEqual(T('echo $(a @b'), none);
-    assert.deepEqual(T('cat @a & cat @b'), none); // background jobs are a server lex error
+    assert.deepEqual(T('cat @a & cat @b'), none); // the server refuses commands after a single &, and files in a background job
   });
   test('nothing inside $(...), ${...}, [...] or {"..."} is typed; quotes nest inside them', () => {
     assert.deepEqual(T('echo $(cat @a)'), none);
