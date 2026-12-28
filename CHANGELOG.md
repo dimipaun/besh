@@ -2,7 +2,7 @@
 
 Changes a host can notice, for `besh-core` and `besh-http`.
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-28)
 
 Every public method and constructor of 0.3.0 is still there.
 
