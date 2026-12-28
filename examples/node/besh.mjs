@@ -31,6 +31,7 @@ function report(result, stopped) {
     case 'end':
       for (const { name, saved, reason } of result.files) if (!saved) say(`refused to write ${quoted(name)}: ${reason}`);
       break;
+    case 'detached': say(`runs in the background as ${result.id}`); break;
     case 'refused': {
       const { httpStatus, error, where, line, column, retryAfter, variable } = result;
       const what = error ?? (httpStatus === 428 ? 'the server asked for something this client refuses' : 'error');
