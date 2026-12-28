@@ -2,7 +2,7 @@
 
 Changes you can notice in `besh-client`. The server has [its own changelog](https://github.com/dimipaun/besh/blob/main/CHANGELOG.md).
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-28)
 
 - A script that ends in `&`, such as `slow-count &`, gives a `detached` result with the id of the job, also without `detach: true`. This needs besh 0.4.0 or later: an older server refuses the `&` with a 400. Before, the client ignored the job's id. `client.vars` stays as it was.
 
