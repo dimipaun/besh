@@ -8,6 +8,6 @@
     "node": ">=22.13"
   },
   "dependencies": {
-    "besh-client": "^0.2.0"
+    "besh-client": "^0.3.0"
   }
 }

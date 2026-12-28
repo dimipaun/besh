@@ -138,6 +138,12 @@ describe('output', () => {
     assert.match(r.err, /besh: response cut off \(.+\); any results are partial\nbesh: the script may have run: check before you run it again\n/);
     assert.match(r.bodies[2], /^Var: keep=1$/m);
   });
+  test('a script that ends in & prints the id of its job, cleaned', T, async (t) => {
+    const r = await pipe(t, [answer(200, [{ type: 'detached', id: 'job-1' }, END]), answer(200, [{ type: 'detached', id: '\u001b[2Jj\nbesh> fake' }, END])], 'x &\ny &\n');
+    assert.deepEqual(r.bodies, ['Render: text\n\nx &', 'Render: text\n\ny &']);
+    assert.match(r.err, /^besh> besh: runs in the background as job-1\nbesh> besh: runs in the background as [^\n\u001b]*j besh> fake\nbesh> $/);
+    assert.equal(r.out, '');
+  });
   test('a refusal shows its position and when to retry; only a 5xx may have run', T, async (t) => {
     const r = await pipe(t, [answer(400, [{ error: 'e', where: 'script', line: 2, column: 5 }]), answer(400, [{ error: 'e', where: 'elsewhere', line: 1, column: 1 }]),
       answer(429, [{ error: 'busy' }], { 'Retry-After': '7' }), answer(500)], 'a\nb\nc\nd\n');
@@ -438,7 +444,7 @@ test('the one dependency is besh-client, from the npm registry', async () => {
   assert.match(integrity, /^sha512-/);
 });
 
-test('against a real server: a script, an upload, a download and a confirmation', { ...T, skip: REAL ? false : 'BESH_URL is not set' }, async (t) => {
+test('against a real server: a script, an upload, a download, a background job and a confirmation', { ...T, skip: REAL ? false : 'BESH_URL is not set' }, async (t) => {
   const CSV = 'name,role\nzoë,admin\nyan,viewer\n'; // not the demo's own users
   const p = await start(t, [], { env: { BESH_URL: REAL }, endpoint: [], files: { 'users.csv': CSV } });
   await p.sees(/besh> /);
@@ -446,12 +452,14 @@ test('against a real server: a script, an upload, a download and a confirmation'
     p.type(`${script}\n`);
     await p.sees(/besh> /);
   }
+  p.type('time users | head -n 1 &\n');
+  await p.sees(/besh> /);
   p.type('company --remove 101\n');
   await p.sees(/besh: server asks: Remove company 101\? \[y\/N\] /);
   p.type('y\n');
   await p.sees(/besh> /);
   const r = await p.end();
-  assert.equal(r.err, 'besh> besh> besh> besh: wrote ./out.json\nbesh> besh: server asks: Remove company 101? [y/N] besh> ');
+  assert.equal(r.err, 'besh> besh> besh> besh: wrote ./out.json\nbesh> besh: runs in the background as job-1\nbesh> besh: server asks: Remove company 101? [y/N] besh> ');
   assert.match(r.out, /^name +role\nalice +admin\n[^]*zoë +admin\nyan +viewer\n[^]*101\n$/);
   assert.equal(r.code, 0);
   assert.deepEqual(r.folder, { 'users.csv': CSV, 'out.json': '{"name":"zoë","role":"admin"}\n{"name":"yan","role":"viewer"}\n' });

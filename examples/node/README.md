@@ -7,6 +7,7 @@ This is an **example**: a small terminal program on [`besh-client`](../../client
 - Interactive: one script per line. `node examples/node/besh.mjs <endpoint-url>` (or set `BESH_URL`). Set `BESH_TOKEN` to send `Authorization: Bearer <token>` to the script endpoint (never to upload or download URLs).
 - Options: `--raw` (do not send `Render: text`), `--set "errexit pipefail"` (these two and `nounset`), `--max-bytes N` (cap on each upload and download, default 50 MiB).
 - It carries variables between commands, uploads only `@path` words you typed as inputs, saves a file only to a `> @path` target you typed, in the folder you started it in, and asks before it overwrites a file or confirms a command.
+- A script that ends in `&`, such as `slow-count &`, runs in the background if the server allows it (besh 0.4.0 or later): the program prints `besh: runs in the background as <id>`. How to follow or cancel the job is up to the server.
 
 ## Changed when it moved to `besh-client`
 

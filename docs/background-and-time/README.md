@@ -1,6 +1,6 @@
 # `&` and `time`: background jobs and timing at the prompt
 
-**Status: the owner approved every task on 2026-12-28; nothing is implemented yet.**
+**Status: implemented on 2026-12-28. `besh-client` 0.3.0 is on npm; the server part is in 0.4.0, which the owner releases ([`RELEASING.md`](../../RELEASING.md)).**
 
 - Owner: Dimi Paun
 - Date: 2026-12-28
