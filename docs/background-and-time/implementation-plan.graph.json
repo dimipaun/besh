@@ -55,7 +55,8 @@
           "client/test/detach.test.mjs",
           "client/test/typed.test.mjs",
           "client/README.md",
-          "client/CHANGELOG.md"
+          "client/CHANGELOG.md",
+          "client/test/rules.test.mjs"
         ]
       }
     },

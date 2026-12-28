@@ -8,7 +8,7 @@ Nothing is implemented. **No task is approved**; each needs the owner's explicit
 
 ## Conventions every part follows
 
-- **Paths.** `CORE` is `core/src/main/java/io/github/dimipaun/besh`, `CTEST` is `core/src/test/java/io/github/dimipaun/besh`, `HTTP` and `HTEST` are the same under `http`.
+- **Paths.** `CORE` is `core/src/main/java/io/github/dimipaun/besh`, `CTEST` is `core/src/test/java/io/github/dimipaun/besh`, `HTTP` is `http/src/main/java/io/github/dimipaun/besh/http`, `HTEST` is `http/src/test/java/io/github/dimipaun/besh/http`.
 - **Commands.** Java: `./gradlew build`. Client, in `client/`: `npm ci`, `npm test`. Example, in `examples/node/`: `npm ci && node --test`.
 - **Always:** write the test first and see it fail; before the commit run `./gradlew build` for a Java file or a file in `docs/`, and `npm test` for the client.
 - **Ask first:** a new dependency; a public name this plan does not have.
@@ -30,7 +30,7 @@ What the spec implies and a reviewer must look for, with the task that pins it: 
 Nobody gets either feature before a release, so the order in which T60 and T63 are merged does not matter.
 
 ### T59: `&` as a token, and `Background`
-- Acceptance: `Background.of` finds a trailing `&` as A15 says and gives the script before it, the position of the `&` and whether that script is one statement. It is empty for a script without a trailing `&`, for one that does not lex, and when no statement comes before the `&` (`&` alone, or after comments only). When the script before the `&` does not parse, `single` is true, so that planning reports the real error. Every `&` that reaches the parser is a `ParseException` at the `&` with the third text of "Texts": `a & b`, `a |& b`, `each { a & }`, `"$(a &)"`, `if a & then b; fi`, `&` alone, and `a &` through `Shell.run`. Completion gives nothing after a single `&` (F123).
+- Acceptance: `Background.of` finds a trailing `&` as A15 says and gives the script before it, the position of the `&` and whether that script is one statement. `script` ends right after the last token before the `&` that is neither a line break nor a comment: `purge $n &` gives `purge $n` without the space, because the confirmation token covers the exact text. Take the end from the token and do not trim the text: `a \`, a line break and `&` must give `a`, not `a \`. It is empty for a script without a trailing `&`, for one that does not lex, and when no statement comes before the `&` (`&` alone, or after comments only). When the script before the `&` does not parse, `single` is true, so that planning reports the real error. Every `&` that reaches the parser is a `ParseException` at the `&` with the third text of "Texts": `a & b`, `a |& b`, `each { a & }`, `"$(a &)"`, `if a & then b; fi`, `&` alone, and `a &` through `Shell.run`. Completion gives nothing after a single `&` (F123).
 - Files: `CORE/lang/Token.java`, `CORE/lang/lex/Lexer.java`, `CORE/lang/parse/Statements.java`, `CORE/lang/parse/Background.java` (new), `CORE/complete/DefaultCompleter.java`, `CTEST/lang/lex/LexerRobustnessTest.java`, `CTEST/lang/parse/BackgroundTest.java` (new), `CTEST/complete/CompleterTest.java`. More than five: the new token forces the edits in the parser, the completer and the old test.
 - Reuses: `Lexer.lex`, `ScriptParser.parse`.
 - Interfaces, produced: `Token.Type.AMPERSAND`; in `io.github.dimipaun.besh.lang.parse`:
@@ -63,9 +63,10 @@ public final class Background {
 
 ### T61: the client reports a job it did not ask for
 - Acceptance: `run('x &')` without `detach` returns `{ kind: 'detached', id }` as soon as the event arrives, and `client.vars` stays as it was (F124). With `detach: true` nothing changes. A normal run that gets `end` and no `detached` event returns `end`.
-- Files: `client/src/client.ts`, `client/test/detach.test.mjs`, `client/test/typed.test.mjs` (a comment, F127), `client/README.md`, `client/CHANGELOG.md`.
+- Files: `client/src/client.ts`, `client/test/detach.test.mjs`, `client/test/rules.test.mjs`, `client/test/typed.test.mjs` (a comment, F127), `client/README.md`, `client/CHANGELOG.md`.
+  More than five: two tests pin the old rule (F124). In "rule 9" of `rules.test.mjs`, remove only the `detached` line from the stream; the other unknown events stay.
 - Reuses: the event loop in `#resolve`.
-- Interfaces: produces no new name. The README says at `detached`, at the note on files in a job, and at "A background job without an answer" that a script can end in `&` with besh 0.4.0 or later (an older server answers 400). The changelog gets a section `0.3.0 (unreleased)`; the version in `package.json` stays for the owner's release step.
+- Interfaces: produces no new name. The README says at `detached`, at the note on files in a job, and at "A background job without an answer" that a script can end in `&` with besh 0.4.0 or later (an older server answers 400). Its browser example, which runs what the user types, prints `result.id` for `detached`; today it would print the kind and nothing else. The changelog gets a section `0.3.0 (unreleased)`; the version in `package.json` stays for the owner's release step.
 - Command: `cd client && npm ci && npm test`
 - Red step: the test that now says "ignores a detached event" is rewritten to expect `detached`, and gets `end`.
 - Depends on: none (it runs against the fake server).
