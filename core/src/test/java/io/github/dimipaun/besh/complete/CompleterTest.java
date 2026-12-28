@@ -69,6 +69,14 @@ class CompleterTest {
     }
 
     @Test
+    void nothingAfterASingleAmpersand() {
+        for (String s : List.of("echo hi & ", "echo hi & g", "echo hi &g", "list-users & -", "list-users --role & ",
+                "echo & $o", "echo & @f", "echo hi & echo; g")) {
+            assertThat(at(s)).as(s).isEqualTo(new Completion(List.of(), false));
+        }
+    }
+
+    @Test
     void afterDashOffersOptionsWithDescriptions() {
         Completion c = at("list-users --");
         assertThat(c.candidates()).containsExactly(new Candidate("--limit", "max rows"),

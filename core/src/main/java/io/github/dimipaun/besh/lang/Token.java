@@ -7,7 +7,7 @@ public record Token(Type type, String text, Position position) {
     public enum Type {
         WORD, SINGLE_QUOTED, DOUBLE_QUOTED, VARIABLE, BRACED_VARIABLE, COMMAND_SUBSTITUTION,
         SPREAD, PATH, RECORD_LITERAL, LIST_LITERAL, BLOCK_OPEN, BLOCK_CLOSE,
-        PIPE, SEMICOLON, NEWLINE, AND_IF, OR_IF, REDIRECT_OUT, REDIRECT_IN,
+        PIPE, SEMICOLON, NEWLINE, AND_IF, OR_IF, AMPERSAND, REDIRECT_OUT, REDIRECT_IN,
         /** Lexed only so the parser can reject it: append is not in v1 (F49). */
         REDIRECT_APPEND,
         COMMENT, EOF

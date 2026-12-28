@@ -32,6 +32,11 @@ final class Statements extends TokenCursor {
     }
 
     Script script() {
+        for (Token t : toks) { // up front: an assigned literal skips the tokens it covers
+            if (t.type() == Type.AMPERSAND) {
+                throw err(t, "'&' is not allowed here; it can only end a script that a client sends");
+            }
+        }
         return statements(Set.of(), false);
     }
 

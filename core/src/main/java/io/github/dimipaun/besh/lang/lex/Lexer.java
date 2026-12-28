@@ -80,12 +80,7 @@ public final class Lexer {
                 case ';' -> add(Type.SEMICOLON, i, i + 1);
                 case '<' -> add(Type.REDIRECT_IN, i, i + 1);
                 case '>' -> add(s.startsWith(">>", i) ? Type.REDIRECT_APPEND : Type.REDIRECT_OUT, i, i + (s.startsWith(">>", i) ? 2 : 1));
-                case '&' -> {
-                    if (!s.startsWith("&&", i)) {
-                        throw new ParseException(pos(i), "background jobs ('&') are not supported in v1");
-                    }
-                    add(Type.AND_IF, i, i + 2);
-                }
+                case '&' -> add(s.startsWith("&&", i) ? Type.AND_IF : Type.AMPERSAND, i, i + (s.startsWith("&&", i) ? 2 : 1));
                 case '\'' -> {
                     int e = s.indexOf('\'', i + 1);
                     if (e < 0) {
