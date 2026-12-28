@@ -15,7 +15,7 @@ public interface ResultSink {
     boolean record(Record record);
 
     /**
-     * Receives an error message.
+     * Receives a message from the error channel. It is not always an error: {@code time} sends the elapsed time.
      *
      * @param message the message, with its position when it has one
      */

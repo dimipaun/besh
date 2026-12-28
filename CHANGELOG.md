@@ -2,6 +2,22 @@
 
 Changes a host can notice, for `besh-core` and `besh-http`.
 
+## 0.4.0 (unreleased)
+
+Every public method and constructor of 0.3.0 is still there.
+
+### Check before you upgrade
+
+- **`time` is now a keyword.** If you have a command or an alias named `time`, scripts must call it in quotes, as `'time'`, or as `time''` when it stands without arguments in front of a pipe. Without quotes, `time` measures the command after it.
+- **Users can start jobs by typing `&`**, if you set a `Detacher`. Before, only a client that sent `Detach: true` could. The script is checked and confirmed in the same way, and your `Detacher` gets it without the `&`. Without a `Detacher`, `&` is still a 400.
+- **Update clients first.** `besh-client` before 0.3.0 starts a job for `cmd &` but does not show its id. Move to `besh-client` 0.3.0 before you upgrade the server. A client of your own must show the id of a `detached` event also when it did not send `Detach: true`.
+- **An exhaustive `switch` may not compile.** `Token.Type` has a new constant, `AMPERSAND`, and `Node` a new case, `Node.Time`: add them.
+
+### New
+
+- **`cmd &` runs a command in the background**, the same as sending `cmd` with `Detach: true`. The `&` must end the script and follow one statement; it cannot be used with `@path`. See "Background runs" in [docs/embedding.md](https://github.com/dimipaun/besh/blob/main/docs/embedding.md).
+- **`time cmd` tells how long a command or pipeline took.** When it ends, also after a failure, a message such as `real 12.345s` goes to the error channel. The output and the status do not change.
+
 ## 0.3.0 (2026-12-27)
 
 Every public method and constructor of 0.2.0 is still there, and nothing changes for clients that do not send the new header.

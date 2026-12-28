@@ -52,7 +52,7 @@ If some scripts run longer than a client should wait, ask the user whether they 
 If the host's commands come from an older shell, read [embedding.md "Names and option spellings"](embedding.md#names-and-option-spellings) first:
 
 - Old option spellings, enum values in any case or repeated options: write a `ParsePolicy` and set it with `Shell.builder().parsePolicy(...)`. Do not change the commands for it.
-- `@Command(aliases = ...)` works. A name or alias that equals another one fails `build()`. For a clash with a built-in, call `renameBuiltin("group", "group-by")`; every built-in except `each` can be renamed. Then review the authorizer rules of both names with the user: a rule that allowed the built-in now allows the host's command.
+- `@Command(aliases = ...)` works. A name or alias that equals another one fails `build()`. For a clash with a built-in, call `renameBuiltin("group", "group-by")`; every built-in except `each` can be renamed. Then review the authorizer rules of both names with the user: a rule that allowed the built-in now allows the host's command. `time` is a keyword, not a built-in: `build()` accepts a host command of that name, but scripts must call it as `'time'` ([embedding.md](embedding.md#names-and-option-spellings)), so ask the user whether to rename it.
 - An `interactive = true` option never prompts; it needs its value in the script, where it is audited. Do not expose a command that asks for a password this way.
 
 ## 5. Implement `Authorizer` against the host's permission model
@@ -205,7 +205,7 @@ Follow all the rules below only for a client in another language, or one that tr
    - `out` (`record`): show it. `err` (`message`): show it. `end` (`status`, `vars`): the result, see 3.
    - `file` (`name`, `download`): a `> @name` result, see 5.
    - `candidate` (`text`, `description`) and `localFile`: completion only, see 7.
-   - `detached` (`id`): only after you sent `Detach: true`. The script was queued, not run: show the `id`. If the answer is lost, do not resend by yourself; it may start a second job. The example client never sends `Detach`.
+   - `detached` (`id`): after you sent `Detach: true`, and also after a script that ends in `&`, which a user can type at any time. The script was queued, not run: always show the `id`. If the answer is lost, do not resend by yourself; it may start a second job. The example client never sends `Detach`.
    - `ping`: ignore. Ignore any unknown `type`.
    - A stream that stops without `end` was cut off: report it, trust no partial result.
    - Decode the stream with `TextDecoder` and `{stream: true}`, so a multi-byte character split across chunks stays whole.

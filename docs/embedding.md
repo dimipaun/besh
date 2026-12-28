@@ -15,7 +15,7 @@
 | Files | `FileStager` | in-memory, test-grade |
 | Pipeline execution | `Executor` | `SyncExecutor` |
 | Thread state | `ContextPropagator` | none (identity) |
-| Who runs scripts in the background | `Detacher`, on `Besh.detacher(...)` ([below](#background-runs)) | none: `Detach` is a 400 |
+| Who runs scripts in the background | `Detacher`, on `Besh.detacher(...)` ([below](#background-runs)) | none: `Detach`, or a script that ends in `&`, is a 400 |
 
 ## Authorization
 
@@ -236,7 +236,7 @@ A host that calls `Shell.run` itself and wraps a `ResultSink` in its own class m
 
 ## Background runs
 
-A script that takes longer than a client should wait can run in the background. The client sends `Detach: true`; besh checks and confirms the script as usual, then calls your `Detacher` instead of running it, and the client gets the id you return. You own the job from then on: its queue, status, output and cancelling, normally offered to users as ordinary commands. Without a `Detacher` the header is a 400.
+A script that takes longer than a client should wait can run in the background. The client sends `Detach: true`, or the user ends the script in `&`, as in `cmd &`; besh checks and confirms the script as usual, then calls your `Detacher` instead of running it, and the client gets the id you return. You own the job from then on: its queue, status, output and cancelling, normally offered to users as ordinary commands. The two forms are the same request, and your `Detacher` gets the script without the `&`. Without a `Detacher` both are a 400.
 
 **Read the `Detacher` Javadoc before you write one.** It says what the job must keep unchanged, why a request can arrive twice, and what happens when the client never gets the id. In short, your host must refuse a duplicate itself if running twice does harm, let users list their own jobs, and check again if rights change while jobs wait.
 
@@ -306,7 +306,7 @@ static class JobOutput implements ResultSink {
 
     @Override
     public void error(String message) {
-        add("error: " + message);
+        add("err: " + message);
     }
 
     @Override
@@ -407,6 +407,8 @@ Shell shell = Shell.builder()
 The built-in is then known only by its new name, in rules, audit, completion, its errors and hints. `each` cannot be renamed, because its `{ ... }` block syntax is tied to the name.
 
 **Review the authorizer rules of both names when you rename.** Rules go by name: one that allowed the harmless built-in `group` now allows your own `group`, and nothing allows `group-by` until you add it.
+
+**`time` is a keyword**, like `if`. `time cmd | head` runs the pipeline and then sends one message with the elapsed time, such as `real 12.345s`, to the error channel; the output and the status stay those of the pipeline. `time a && b` times only `a`. No authorizer rule is needed for `time`: the commands behind it are checked as usual. `build()` accepts a host command named `time`, but users must call it in quotes, as `'time'`. Without arguments in front of a pipe, `'time' | head` is refused, as for every quoted name; `time'' | head` works.
 
 ## Migrating an existing picocli REPL (D4)
 
