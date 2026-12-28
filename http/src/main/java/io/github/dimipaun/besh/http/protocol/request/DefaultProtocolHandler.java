@@ -13,6 +13,7 @@ import io.github.dimipaun.besh.http.wire.EventSink;
 import io.github.dimipaun.besh.http.wire.Missing;
 import io.github.dimipaun.besh.http.wire.ProtocolHandler;
 import io.github.dimipaun.besh.http.wire.ScriptRequest;
+import io.github.dimipaun.besh.lang.parse.Background;
 import io.github.dimipaun.besh.spi.Authenticator;
 import io.github.dimipaun.besh.spi.Detacher;
 import io.github.dimipaun.besh.spi.FileStager;
@@ -80,7 +81,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
      * @param limits the request bounds
      * @param sinks builds the event writer of a 200 response
      * @param options the host settings
-     * @param detacher takes the scripts sent with {@code Detach: true}; null refuses that header
+     * @param detacher takes the scripts sent with {@code Detach: true} or ending in {@code &}; null refuses both
      */
     public DefaultProtocolHandler(ShellService service, Authenticator authenticator, FileStager stager, Limits limits,
             EventSinkFactory sinks, RequestOptions options, Detacher detacher) {
@@ -216,6 +217,7 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
             return;
         }
         Map<String, String> handles = handles(user, req.files());
+        req = background(req); // from here on, "cmd &" is the same request as "cmd" with Detach: true
         Map<String, String> landed = new LinkedHashMap<>();
         handles.forEach((path, h) -> {
             if (h.equals(Handles.DEV_NULL) || uploaded(user, h)) {
@@ -249,6 +251,20 @@ public final class DefaultProtocolHandler implements ProtocolHandler {
                 }
             }
         }
+    }
+
+    /** Turns a script that ends in {@code &} into the script before it, with {@code Detach}; any other is unchanged. */
+    private ScriptRequest background(ScriptRequest req) {
+        Background.Split split = Background.of(req.script(), limits).orElse(null);
+        if (split == null) {
+            return req;
+        }
+        String error = !split.single() ? "'&' runs one command in the background; it cannot follow several"
+                : detacher == null ? "background runs are not supported" : null;
+        if (error != null) {
+            throw Refusal.script(error, split.ampersand().line(), split.ampersand().column());
+        }
+        return new ScriptRequest(split.script(), req.vars(), req.files(), req.flags(), req.confirmToken(), false, null, true);
     }
 
     /**
