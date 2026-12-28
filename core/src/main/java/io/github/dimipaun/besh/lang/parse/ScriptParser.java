@@ -98,6 +98,7 @@ public final class ScriptParser implements Parser {
                 yield all;
             }
             case Node.While w -> List.of(w.condition(), w.body());
+            case Node.Time t -> List.of(t.body());
             case Node.Word w -> w.parts();
             case Node.DoubleQuoted d -> d.parts();
             case Node.CommandSubstitution c -> List.of(c.body());

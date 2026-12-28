@@ -333,6 +333,7 @@ public final class Planner {
                 walk(i.orElse(), commands, pipelines); }
             case For f -> { f.items().forEach(x -> walk(x, commands, pipelines)); walk(f.body(), commands, pipelines); }
             case While w -> { walk(w.condition(), commands, pipelines); walk(w.body(), commands, pipelines); }
+            case Time t -> walk(t.body(), commands, pipelines);
             case Word w -> w.parts().forEach(x -> walk(x, commands, pipelines));
             case DoubleQuoted d -> d.parts().forEach(x -> walk(x, commands, pipelines));
             case CommandSubstitution s -> walk(s.body(), commands, pipelines);

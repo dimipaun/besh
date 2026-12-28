@@ -88,6 +88,17 @@ final class Statements extends TokenCursor {
     }
 
     private Node pipeline() {
+        if (!isWord("time")) {
+            return untimed();
+        }
+        Token kw = next();
+        if (!WORDY.contains(peek().type())) {
+            throw err(kw, "expected a command after 'time'");
+        }
+        return new Time(untimed(), at(kw));
+    }
+
+    private Node untimed() {
         Token first = peek();
         Node head = element(true);
         boolean source = head instanceof RecordLiteral || head instanceof ListLiteral;
@@ -130,6 +141,9 @@ final class Statements extends TokenCursor {
                         throw err(t, "'" + w + "' cannot be piped in v1");
                     }
                     return compound(w);
+                }
+                if (w.equals("time")) {
+                    throw err(t, head ? "'time' cannot be repeated" : "'time' goes before the whole pipeline");
                 }
                 if (UNSUPPORTED.contains(w)) {
                     throw err(t, "'" + w + "' is not supported in v1");
