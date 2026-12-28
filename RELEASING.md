@@ -17,12 +17,12 @@ First replace "unreleased" with the date in that version's section of [CHANGELOG
 
 `git tag vX.Y.Z && git push origin vX.Y.Z` (the tag must be `vMAJOR.MINOR.PATCH` on a commit already in `main`; the copy of the workflow on `main` refuses anything else, but a tag on another commit runs that commit's own workflow file, so the `release` environment's `v*` rule and required reviewer are what actually protect the secrets). The `publish` job builds (its tests run `npm ci`, so the npm registry must be reachable), strips the `v` to set the version and runs `publishToMavenCentral` (signs and uploads the bundle as a user-managed deployment and does not release; the Gradle task skips waiting for validation, Central validates after the upload); it holds the secrets and only `contents: read`. The tests in that job run the `besh-client` pinned by hash in `examples/node/package-lock.json`, so a change to that file deserves the same care as a change to the workflow. The `release` job then creates the GitHub release and holds only `contents: write`.
 
-That release holds only the generated list of pull requests. Replace it with the version's section of `CHANGELOG.md`, which says what a host must check before it upgrades. From an up-to-date checkout of `main`, for 0.3.0:
+That release holds only the generated list of pull requests. Replace it with the version's section of `CHANGELOG.md`, which says what a host must check before it upgrades. From an up-to-date checkout of `main`, for 0.4.0:
 
 ```
-awk -v v=0.3.0 '/^## /{p = ($2 == v); next} p' CHANGELOG.md > /tmp/release-notes.md
+awk -v v=0.4.0 '/^## /{p = ($2 == v); next} p' CHANGELOG.md > /tmp/release-notes.md
 cat /tmp/release-notes.md    # read it: it must not be empty
-gh release edit v0.3.0 --notes-file /tmp/release-notes.md
+gh release edit v0.4.0 --notes-file /tmp/release-notes.md
 ```
 
 Then sign in to https://central.sonatype.com, open Deployments, wait for the deployment to pass validation, check it holds `besh-core` and `besh-http` at the right version, signed, and click Publish. The release is manual on purpose: a Central release is irreversible (versions cannot be deleted or replaced), so a human looks at the staged artifacts first. Drop the deployment in the portal instead if something is wrong. The GitHub release is created before this manual Publish, so if you drop the deployment you must also delete the GitHub release and the tag (`gh release delete vX.Y.Z --cleanup-tag`).

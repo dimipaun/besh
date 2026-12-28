@@ -1,6 +1,6 @@
 # Integrating besh into a project (instructions for an AI coding agent)
 
-You were told to "integrate besh into this project". Follow this page. Read it, then read [README.md](../README.md) and [embedding.md](embedding.md) before you write code; consult [api.md](api.md) for what each interface guarantees. If you also build the client, read section 9 and [protocol.md](protocol.md). This page is for release 0.3.0; its coordinates resolve once that release is published.
+You were told to "integrate besh into this project". Follow this page. Read it, then read [README.md](../README.md) and [embedding.md](embedding.md) before you write code; consult [api.md](api.md) for what each interface guarantees. If you also build the client, read section 9 and [protocol.md](protocol.md). This page is for release 0.4.0; its coordinates resolve once that release is published.
 
 ## 1. What besh is
 
@@ -19,12 +19,12 @@ Ask these and wait for answers. Never guess them.
 
 ## 3. Add the dependencies
 
-Group `io.github.dimipaun`, artifacts `besh-core` (shell, API) and `besh-http` (HTTP server, depends on core), version `0.3.0`. Requires Java 21.
+Group `io.github.dimipaun`, artifacts `besh-core` (shell, API) and `besh-http` (HTTP server, depends on core), version `0.4.0`. Requires Java 21.
 
 ```kotlin
 dependencies {
-    implementation("io.github.dimipaun:besh-core:0.3.0")
-    implementation("io.github.dimipaun:besh-http:0.3.0")
+    implementation("io.github.dimipaun:besh-core:0.4.0")
+    implementation("io.github.dimipaun:besh-http:0.4.0")
 }
 ```
 
@@ -32,12 +32,12 @@ dependencies {
 <dependency>
   <groupId>io.github.dimipaun</groupId>
   <artifactId>besh-core</artifactId>
-  <version>0.3.0</version>
+  <version>0.4.0</version>
 </dependency>
 <dependency>
   <groupId>io.github.dimipaun</groupId>
   <artifactId>besh-http</artifactId>
-  <version>0.3.0</version>
+  <version>0.4.0</version>
 </dependency>
 ```
 
