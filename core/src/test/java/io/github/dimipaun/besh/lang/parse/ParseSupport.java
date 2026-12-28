@@ -53,6 +53,7 @@ final class ParseSupport {
             case For f -> "FOR(" + f.variable() + " in" + f.items().stream().map(w -> " " + sx(w)).collect(Collectors.joining())
                     + "; " + sx(f.body()) + ")";
             case While w -> "WHILE(" + sx(w.condition()) + ", " + sx(w.body()) + ")";
+            case Time t -> "TIME(" + sx(t.body()) + ")";
             case Word w -> w.parts().stream().map(ParseSupport::sx).collect(Collectors.joining());
             case Literal l -> l.text();
             case SingleQuoted q -> "'" + q.text() + "'";

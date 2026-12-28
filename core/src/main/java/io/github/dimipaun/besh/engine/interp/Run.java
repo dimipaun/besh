@@ -22,6 +22,7 @@ import io.github.dimipaun.besh.util.SizeBudgetExceeded;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -219,6 +220,12 @@ final class Run {
                     assign(f.variable(), item, f.position(), 0);
                     st = exec(f.body(), checked);
                 }
+                return st;
+            }
+            case Time t -> {
+                long start = System.nanoTime();
+                int st = exec(t.body(), checked);
+                out.err(String.format(Locale.ROOT, "real %.3fs", (System.nanoTime() - start) / 1e9));
                 return st;
             }
             default -> throw new ScriptError(n.position(), "unsupported syntax", true);
